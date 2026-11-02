@@ -106,6 +106,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 	private volatile Predicate<Message> applicationMessageHandler;
 	private volatile InboundLatticeListener inboundLatticeListener;
 	private volatile Predicate<AccountKey> challengerAdmission;
+	private volatile InboundAdmission inboundAdmission;
 
 	LatticeProtocolEndpoint(LatticePropagator propagator,NodeServer<?> node,
 			LatticePropagatorConfig config) {
@@ -137,6 +138,29 @@ final class LatticeProtocolEndpoint implements Closeable {
 	/** Configures which nodes that challenge this group over inbound connections are challenged back. */
 	void setChallengerAdmission(Predicate<AccountKey> admission) {
 		this.challengerAdmission=admission;
+	}
+
+	/** Configures the sender policy for values received through this group. */
+	void setInboundAdmission(InboundAdmission admission) {
+		this.inboundAdmission=admission;
+	}
+
+	/** Whether the group's sender policy lets a value at this path through; true without one. */
+	private boolean admitted(AConnection connection,ACell[] path) {
+		InboundAdmission admission=inboundAdmission;
+		if (admission==null) return true;
+		try {
+			return admission.admits(connection,path);
+		} catch (RuntimeException | StackOverflowError e) {
+			log.warn("Propagation-group inbound admission failed; value refused",e);
+			return false;
+		}
+	}
+
+	/** Answers a refused value as a rejected merge. */
+	private void refuse(Message message,ConnectionStats stats) {
+		recordMergeReject(message.getConnection(),stats);
+		returnLatticeResult(message,Result.error(ErrorCodes.ARGUMENT,"Lattice merge rejected"));
 	}
 
 	/** Starts this group's ordered ingress and maintenance workers. */
@@ -521,6 +545,14 @@ final class LatticeProtocolEndpoint implements Closeable {
 
 	private void prepareLatticeValue(Message message,ConnectionStats stats) {
 		try {
+			// A refused sender's value is neither stored nor fetched; its path is checked
+			// first, as reading an overlong one would not end
+			AVector<?> path=parseLatticeValuePayload(message).path();
+			checkPath(path);
+			if (!admitted(message.getConnection(),path.toCellArray())) {
+				refuse(message,stats);
+				return;
+			}
 			Message complete=completeLatticeMessage(message);
 			processLatticeValue(complete,stats);
 		} catch (MissingDataException e) {
@@ -573,6 +605,10 @@ final class LatticeProtocolEndpoint implements Closeable {
 		ACell value=payload.value();
 
 		ACell[] path=payload.path().toCellArray();
+		if (!admitted(message.getConnection(),path)) {
+			refuse(message,stats);
+			return;
+		}
 		NodeServer.MergeOutcome outcome=node.mergeInbound(path,value);
 		if (!outcome.accepted()) {
 			if (outcome.senderFault()) {
