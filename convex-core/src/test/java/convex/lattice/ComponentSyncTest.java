@@ -44,7 +44,7 @@ class ComponentSyncTest {
 	}
 
 	/** Rebinding recreates editing policies and children around exactly the supplied storage. */
-	private static final class Record extends Timestamped<AHashMap<Keyword,ACell>>
+	private static final class Record extends ATimestampedComponent<AHashMap<Keyword,ACell>>
 			implements TransactionalComponent<AHashMap<Keyword,ACell>,Record> {
 		private final Supplier<CVMLong> clock;
 		private final SetComponent<CVMLong> items;
@@ -59,7 +59,7 @@ class ComponentSyncTest {
 			return new Record(cursor,clock);
 		}
 		@Override protected AHashMap<Keyword,ACell> reconcile(AHashMap<Keyword,ACell> own,AHashMap<Keyword,ACell> other) {
-			return Timestamped.lattice().merge(own,other);
+			return ATimestampedComponent.lattice().merge(own,other);
 		}
 	}
 
@@ -112,7 +112,7 @@ class ComponentSyncTest {
 			};
 			if (locked) record.exclusive().execute(edit); else record.execute(edit);
 			assertEquals(2,ticks.get(),"Only the two changed domain edits should consult the clock");
-			assertEquals(CVMLong.TWO,root.get().get(Timestamped.TIMESTAMP));
+			assertEquals(CVMLong.TWO,root.get().get(ATimestampedComponent.TIMESTAMP));
 			var before=root.get();
 			record.execute(draft -> draft.items.add(CVMLong.ONE));
 			assertSame(before,root.get());
@@ -188,7 +188,7 @@ class ComponentSyncTest {
 		var signed=SignedCursor.create(root,value -> {
 			throw new AssertionError("Sync of a live view must not sign");
 		});
-		var record=new Timestamped<AHashMap<Keyword,ACell>>(signed,Maps.empty(),() -> {
+		var record=new ATimestampedComponent<AHashMap<Keyword,ACell>>(signed,Maps.empty(),() -> {
 			throw new AssertionError("Sync of a live view must not read the clock");
 		},null) {};
 		var items=DefaultCursor.create(record.cursor().path(VALUE),Sets.empty());

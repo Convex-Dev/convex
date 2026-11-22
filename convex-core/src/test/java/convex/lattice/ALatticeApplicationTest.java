@@ -189,8 +189,8 @@ public class ALatticeApplicationTest {
 	public void testIndependentSigningAndStampingThroughExistingChildren() {
 		AKeyPair alice=AKeyPair.createSeeded(6201);
 		AKeyPair bob=AKeyPair.createSeeded(6202);
-		Keyword timestamp=Timestamped.TIMESTAMP;
-		var owners=OwnerKeyLattice.create(Timestamped.lattice());
+		Keyword timestamp=ATimestampedComponent.TIMESTAMP;
+		var owners=OwnerKeyLattice.create(ATimestampedComponent.lattice());
 		var host=LatticeHost.create(owners.zero(),null);
 		var first=new LatticeComponent<>(owners,host.cursor());
 		var second=new LatticeComponent<>(owners,host.cursor());
@@ -203,9 +203,9 @@ public class ALatticeApplicationTest {
 		var bobRecord=new ASignedComponent<>(new IndexComponent<>(second.cursor()).entry(bob.getAccountKey()),
 			owners.signingFor(bob.getAccountKey()),bob::signData) {};
 		var aliceEdits=StampedCursor.create(DefaultCursor.create(aliceRecord.cursor(),Maps.empty()),
-			first.getContext()::currentTimestamp,Timestamped::stamp);
+			first.getContext()::currentTimestamp,ATimestampedComponent::stamp);
 		var bobEdits=StampedCursor.create(DefaultCursor.create(bobRecord.cursor(),Maps.empty()),
-			second.getContext()::currentTimestamp,Timestamped::stamp);
+			second.getContext()::currentTimestamp,ATimestampedComponent::stamp);
 		var aliceItems=new SetComponent<CVMLong>(new MapComponent<>(aliceEdits).entry(ITEMS));
 		var bobItems=new SetComponent<CVMLong>(new MapComponent<>(bobEdits).entry(ITEMS));
 		aliceItems.add(CVMLong.ONE);

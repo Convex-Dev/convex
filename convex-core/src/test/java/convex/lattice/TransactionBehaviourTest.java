@@ -78,7 +78,7 @@ class TransactionBehaviourTest {
 		Ledger(AForkableCursor<AHashMap<Keyword,ACell>> cursor,Supplier<CVMLong> clock) {
 			super(cursor);
 			this.clock=clock;
-			stamped=StampedCursor.create(DefaultCursor.create(cursor,Maps.empty()),clock,Timestamped::stamp);
+			stamped=StampedCursor.create(DefaultCursor.create(cursor,Maps.empty()),clock,ATimestampedComponent::stamp);
 		}
 
 		@Override protected AForkableCursor<AHashMap<Keyword,ACell>> cursor() { return stamped; }
@@ -367,7 +367,7 @@ class TransactionBehaviourTest {
 		var south=bank.value().get(SOUTH);
 		bank.branch(NORTH).execute(draft -> draft.transfer("alice","bob",30));
 		assertSame(south,bank.value().get(SOUTH));
-		assertNull(bank.value().get(Timestamped.TIMESTAMP),"The stamp stays on the branch that changed");
+		assertNull(bank.value().get(ATimestampedComponent.TIMESTAMP),"The stamp stays on the branch that changed");
 	}
 
 	@Test void nestedTransactionIsASavepoint() {
@@ -417,7 +417,7 @@ class TransactionBehaviourTest {
 		long before=ticks.get();
 		north.execute(draft -> draft.transfer("alice","bob",30));
 		assertEquals(before+3,ticks.get(),"Debit, credit and receipt are each stamped once");
-		assertEquals(CVMLong.create(before+3),north.storage().get().get(Timestamped.TIMESTAMP));
+		assertEquals(CVMLong.create(before+3),north.storage().get().get(ATimestampedComponent.TIMESTAMP));
 	}
 
 	@Test void retainedDraftAndItsForksCannotChangeCommittedState() {

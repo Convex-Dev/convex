@@ -30,7 +30,7 @@ class LocalComponentTest {
 	private static final Keyword BETA=Keyword.intern("beta");
 	private static final Keyword A=Keyword.intern("a");
 	private static final Keyword B=Keyword.intern("b");
-	private static final Keyword TS=Timestamped.TIMESTAMP;
+	private static final Keyword TS=ATimestampedComponent.TIMESTAMP;
 
 	/** A minimal service whose signer counts signatures and whose clock the test sets. */
 	private static final class Notes extends ALocalComponent {

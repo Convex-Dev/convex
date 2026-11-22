@@ -17,7 +17,7 @@ import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.ALocalComponent;
-import convex.lattice.Timestamped;
+import convex.lattice.ATimestampedComponent;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Root;
@@ -62,8 +62,8 @@ class LocalComponentRebindTest {
 	@Test void notesKeepTheComponentMergeRules() {
 		var notes=new Notes(new Root<AHashMap<Keyword,ACell>>(),() -> CVMLong.create(5000));
 		assertNull(ComponentChecks.checkCommutingDeliveries(notes,
-			Maps.of(Timestamped.TIMESTAMP,CVMLong.create(1000),VALUE,Strings.create("first")),
-			Maps.of(Timestamped.TIMESTAMP,CVMLong.create(2000),VALUE,Strings.create("second"))));
+			Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(1000),VALUE,Strings.create("first")),
+			Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(2000),VALUE,Strings.create("second"))));
 	}
 
 	@Test void nestedForkReinstallsStampingAndStopsAtItsDestination() {
@@ -76,7 +76,7 @@ class LocalComponentRebindTest {
 		assertSame(supplied,draft.bound(),"Rebinding must not add another fork");
 		assertNull(draft.bound().get(),"Construction must not materialise a record");
 		draft.put(1);
-		assertEquals(CVMLong.create(10),draft.value().get(Timestamped.TIMESTAMP));
+		assertEquals(CVMLong.create(10),draft.value().get(ATimestampedComponent.TIMESTAMP));
 		assertNull(notes.bound().get());
 		draft.sync();
 		assertEquals(draft.value(),notes.value());
@@ -89,7 +89,7 @@ class LocalComponentRebindTest {
 		time.set(20);
 		nested.put(2);
 		nested.sync();
-		assertEquals(CVMLong.create(20),draft.value().get(Timestamped.TIMESTAMP));
+		assertEquals(CVMLong.create(20),draft.value().get(ATimestampedComponent.TIMESTAMP));
 		assertEquals(CVMLong.ONE,notes.value().get(VALUE));
 		assertSame(published,root.get());
 	}
@@ -104,7 +104,7 @@ class LocalComponentRebindTest {
 			assertNull(notes.bound().get());
 		});
 		assertEquals(CVMLong.ONE,notes.value().get(VALUE));
-		assertEquals(CVMLong.create(10),notes.value().get(Timestamped.TIMESTAMP));
+		assertEquals(CVMLong.create(10),notes.value().get(ATimestampedComponent.TIMESTAMP));
 		assertTrue(root.get().isEmpty());
 		assertEquals(0,signatures.get());
 		var before=notes.value();
@@ -116,7 +116,7 @@ class LocalComponentRebindTest {
 		assertSame(before,notes.value());
 		notes.exclusive().execute(draft -> draft.put(3));
 		assertEquals(CVMLong.create(3),notes.value().get(VALUE));
-		assertEquals(CVMLong.create(20),notes.value().get(Timestamped.TIMESTAMP));
+		assertEquals(CVMLong.create(20),notes.value().get(ATimestampedComponent.TIMESTAMP));
 		assertEquals(0,signatures.get());
 		notes.sync();
 		assertEquals(1,signatures.get());

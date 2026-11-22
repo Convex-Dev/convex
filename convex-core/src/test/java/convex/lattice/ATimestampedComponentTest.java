@@ -29,21 +29,21 @@ import convex.lattice.cursor.Root;
 import convex.lattice.cursor.StampedCursor;
 import convex.lattice.generic.OwnerKeyLattice;
 
-class TimestampedTest {
+class ATimestampedComponentTest {
 
 	private static final Keyword A=Keyword.intern("a");
 	private static final Keyword B=Keyword.intern("b");
-	private static final Keyword TS=Timestamped.TIMESTAMP;
+	private static final Keyword TS=ATimestampedComponent.TIMESTAMP;
 
 	/** A hash-map record with no domain operations of its own */
-	private static final class Record extends Timestamped<AHashMap<Keyword,ACell>> {
+	private static final class Record extends ATimestampedComponent<AHashMap<Keyword,ACell>> {
 		Record(AForkableCursor<AHashMap<Keyword,ACell>> storage,Supplier<CVMLong> clock) {
 			super(storage,Maps.empty(),clock,null);
 		}
 	}
 
 	/** An index record with no domain operations of its own */
-	private static final class IndexRecord extends Timestamped<Index<Keyword,ACell>> {
+	private static final class IndexRecord extends ATimestampedComponent<Index<Keyword,ACell>> {
 		IndexRecord(AForkableCursor<Index<Keyword,ACell>> storage,Supplier<CVMLong> clock) {
 			super(storage,Index.none(),clock,null);
 		}
@@ -83,7 +83,7 @@ class TimestampedTest {
 	}
 
 	@Test void wholeRecordSelectionIsIdempotentAndPreservesDeletionAndOwnTies() {
-		var rule=Timestamped.lattice();
+		var rule=ATimestampedComponent.lattice();
 		var older=record(1,1).assoc(B,CVMLong.ONE);
 		var newer=record(2,2);
 		var tied=record(2,3);
@@ -138,7 +138,7 @@ class TimestampedTest {
 	}
 
 	@Test void timestampOrderingIsIndependentOfIntegerRepresentation() {
-		var rule=Timestamped.lattice();
+		var rule=ATimestampedComponent.lattice();
 		long[] times={Long.MIN_VALUE,-1,0,1,Long.MAX_VALUE};
 		for (long ownTime:times) {
 			for (long otherTime:times) {
@@ -159,7 +159,7 @@ class TimestampedTest {
 	}
 
 	@Test void invalidTimestampsNeverCompeteWithValidRecords() {
-		var rule=Timestamped.lattice();
+		var rule=ATimestampedComponent.lattice();
 		var valid=record(1,1);
 		ACell[] invalid={null,Strings.create("2"),CVMBool.TRUE,CVMDouble.create(2),
 			CVMDouble.NaN,Blob.fromHex("02"),Vectors.of(2),Maps.empty(),
@@ -216,13 +216,13 @@ class TimestampedTest {
 
 	@Test void enclosingPublicationUsesTheSameOrderingWithoutRestamping() {
 		var root=Root.create(record(1,0));
-		var staged=new LatticeComponent<>(Timestamped.lattice(),root.fork(),LatticeContext.EMPTY);
+		var staged=new LatticeComponent<>(ATimestampedComponent.lattice(),root.fork(),LatticeContext.EMPTY);
 		var calls=new AtomicInteger();
 		// Edits stamp the staged working copy, which only the staged component's sync publishes
 		var edits=StampedCursor.create(staged.cursor(),() -> {
 			calls.incrementAndGet();
 			return CVMLong.TWO;
-		},Timestamped::stamp);
+		},ATimestampedComponent::stamp);
 		edits.path(A).set(CVMLong.ONE);
 		assertEquals(record(1,0),root.get());
 		var remote=record(3,2);
@@ -235,7 +235,7 @@ class TimestampedTest {
 
 	@Test void signingCoversTheTimestampAndIncomingEnvelopesAreRetained() {
 		var key=AKeyPair.createSeeded(7440);
-		var rule=OwnerKeyLattice.create(Timestamped.lattice()).signingFor(key.getAccountKey());
+		var rule=OwnerKeyLattice.create(ATimestampedComponent.lattice()).signingFor(key.getAccountKey());
 		var root=new Root<SignedData<AHashMap<Keyword,ACell>>>();
 		var signatures=new AtomicInteger();
 		var signed=new ASignedComponent<>(root,rule,value -> {

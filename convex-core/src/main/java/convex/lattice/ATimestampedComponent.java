@@ -30,7 +30,7 @@ import convex.lattice.generic.LWWLattice;
  *
  * @param <V> Record type, a hash map or an index with keyword keys
  */
-public abstract class Timestamped<V extends AMap<Keyword,ACell>> extends ALatticeComponent<V> {
+public abstract class ATimestampedComponent<V extends AMap<Keyword,ACell>> extends ALatticeComponent<V> {
 
 	public static final Keyword TIMESTAMP=LWWLattice.KEY_TIMESTAMP;
 
@@ -60,14 +60,14 @@ public abstract class Timestamped<V extends AMap<Keyword,ACell>> extends ALattic
 	 * @param clock Supplies the {@code :timestamp} for each changed edit
 	 * @param persister Persists the working state, or null if it is never persisted
 	 */
-	protected Timestamped(AForkableCursor<V> storage,V empty,Supplier<CVMLong> clock,Persister persister) {
+	protected ATimestampedComponent(AForkableCursor<V> storage,V empty,Supplier<CVMLong> clock,Persister persister) {
 		super(storage,persister);
 		if (!(empty instanceof AHashMap || empty instanceof Index)) {
 			throw new IllegalArgumentException("A timestamped record is a hash map or an index");
 		}
 		this.empty=empty;
 		unstamped=DefaultCursor.create(storage,empty);
-		edits=StampedCursor.create(unstamped,Objects.requireNonNull(clock,"Clock must not be null"),Timestamped::stamp);
+		edits=StampedCursor.create(unstamped,Objects.requireNonNull(clock,"Clock must not be null"),ATimestampedComponent::stamp);
 	}
 
 	/** The stamped editing view of the record; an absent record reads as the empty record. */

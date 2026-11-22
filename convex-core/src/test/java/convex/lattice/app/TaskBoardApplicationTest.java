@@ -28,7 +28,7 @@ import convex.lattice.LatticeComponent;
 import convex.lattice.IndexComponent;
 import convex.lattice.LatticeHost;
 import convex.lattice.SingleRegion;
-import convex.lattice.Timestamped;
+import convex.lattice.ATimestampedComponent;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.Root;
 import convex.lattice.cursor.AForkableCursor;
@@ -52,7 +52,7 @@ import convex.test.lattice.ComponentChecks;
  * IDs must be unique across the writers of a board; the test IDs are fixtures.</p>
  *
  * <p>The clock is an explicit capability shared by rebound transaction views.
- * {@link Timestamped} handles local stamping and supplies the payload ordering to
+ * {@link ATimestampedComponent} handles local stamping and supplies the payload ordering to
  * the board's index lattice. This example has no signing policy.</p>
  */
 class TaskBoardApplicationTest {
@@ -60,7 +60,7 @@ class TaskBoardApplicationTest {
 	private static final Keyword TITLE=Keyword.intern("title");
 	private static final Keyword DONE=Keyword.intern("done");
 	private static final IndexLattice<ABlobLike<?>,AHashMap<Keyword,ACell>> BOARD_LATTICE=
-		IndexLattice.create(Timestamped.lattice());
+		IndexLattice.create(ATimestampedComponent.lattice());
 
 	/** Makes the board over a working copy of its region, which the application's sync publishes. */
 	static final class TaskBoardApp extends SingleRegion<Board> {
@@ -123,7 +123,7 @@ class TaskBoardApplicationTest {
 	}
 
 	/** Local operations on one timestamped record; no extra fork or publication step. */
-	static final class Task extends Timestamped<AHashMap<Keyword,ACell>> {
+	static final class Task extends ATimestampedComponent<AHashMap<Keyword,ACell>> {
 		Task(AForkableCursor<AHashMap<Keyword,ACell>> storage,Supplier<CVMLong> getTimestamp) {
 			super(storage,Maps.empty(),getTimestamp,null);
 		}
@@ -157,12 +157,12 @@ class TaskBoardApplicationTest {
 		var t1=Strings.create("t1");
 		var t2=Strings.create("t2");
 		assertNull(ComponentChecks.checkCommutingDeliveries(board,
-			Index.of(t1,Maps.of(Timestamped.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("one")),t2,Maps.of(Timestamped.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("two"))),
-			Index.of(t1,Maps.of(Timestamped.TIMESTAMP,CVMLong.create(6),TITLE,Strings.create("one, renamed")))));
+			Index.of(t1,Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("one")),t2,Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("two"))),
+			Index.of(t1,Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(6),TITLE,Strings.create("one, renamed")))));
 		// Two versions of a task at one timestamp tie: the held version stays
 		assertNull(ComponentChecks.checkDeliveries(board,
-			Index.of(t1,Maps.of(Timestamped.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("one"))),
-			Index.of(t1,Maps.of(Timestamped.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("other")))));
+			Index.of(t1,Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("one"))),
+			Index.of(t1,Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("other")))));
 	}
 
 	@Test void taskOperationsPreserveUnfamiliarFields() {
@@ -171,7 +171,7 @@ class TaskBoardApplicationTest {
 		var title=Maps.of("text","A structured title","language","en");
 		var extra=Maps.of("version",2);
 		var extension=Keyword.intern("future-field");
-		AHashMap<Keyword,ACell> record=Maps.of(Timestamped.TIMESTAMP,CVMLong.ONE,
+		AHashMap<Keyword,ACell> record=Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.ONE,
 			TITLE,title,DONE,Strings.create("waiting"),extension,extra);
 		var remoteId=Blob.fromHex("abcd");
 		board.merge(Index.of(Strings.create("remote"),record,remoteId,record));
@@ -179,8 +179,8 @@ class TaskBoardApplicationTest {
 		assertSame(title,task.title());
 		assertFalse(task.isDone());
 		assertTrue(board.pending().contains(remoteId));
-		board.mergeAt(record.assoc(Timestamped.TIMESTAMP,CVMLong.TWO),remoteId);
-		assertEquals(CVMLong.TWO,board.value().get(remoteId).get(Timestamped.TIMESTAMP));
+		board.mergeAt(record.assoc(ATimestampedComponent.TIMESTAMP,CVMLong.TWO),remoteId);
+		assertEquals(CVMLong.TWO,board.value().get(remoteId).get(ATimestampedComponent.TIMESTAMP));
 		task.complete();
 		assertTrue(task.isDone());
 		assertSame(title,task.title());
@@ -310,7 +310,7 @@ class TaskBoardApplicationTest {
 			for (var incoming:deliveries) host.merge(incoming);
 			host.merge(completed);
 			assertEquals(Sets.of("review","other"),replica.board().pending());
-			assertEquals(CVMLong.create(3),replica.board().task("review").value().get(Timestamped.TIMESTAMP));
+			assertEquals(CVMLong.create(3),replica.board().task("review").value().get(ATimestampedComponent.TIMESTAMP));
 			assertTrue(host.cursor().get().isEmpty());
 			replica.sync();
 			assertEquals(replica.board().value(),host.cursor().get().get(BOARD));

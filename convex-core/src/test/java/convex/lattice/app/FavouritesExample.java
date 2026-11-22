@@ -20,7 +20,7 @@ import convex.lattice.MapComponent;
 import convex.lattice.LatticeHost;
 import convex.lattice.SetComponent;
 import convex.lattice.SingleRegion;
-import convex.lattice.Timestamped;
+import convex.lattice.ATimestampedComponent;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.AForkableCursor;
@@ -42,7 +42,7 @@ import convex.lattice.generic.SignedLattice;
  *   <li>{@link FavouritesIndex}, a {@link KeyOwnedIndex}, verifies ownership, stages the
  *       owner collection and opens each owner's record.</li>
  *   <li>{@link Favourites} signs local records with its explicitly supplied user's key.</li>
- *   <li>{@link Timestamped} orders whole records; {@link SetComponent} edits their items.</li>
+ *   <li>{@link ATimestampedComponent} orders whole records; {@link SetComponent} edits their items.</li>
  * </ul>
  *
  * <p>A changed local edit updates the items, stamps the record and signs it in one
@@ -84,7 +84,7 @@ public final class FavouritesExample {
 
 	static final Keyword FAVOURITES=Keyword.intern("favourites");
 	private static final Keyword ITEMS=Keyword.intern("items");
-	static final Keyword TIMESTAMP=Timestamped.TIMESTAMP;
+	static final Keyword TIMESTAMP=ATimestampedComponent.TIMESTAMP;
 
 	/** Runs the complete example using the demo keys and the runtime clock. */
 	public static void main(String[] args) {
@@ -163,7 +163,7 @@ public final class FavouritesExample {
 	 */
 	static final class FavouritesIndex extends KeyOwnedIndex<AHashMap<Keyword,ACell>> {
 		FavouritesIndex(AForkableCursor<Index<AccountKey,SignedData<AHashMap<Keyword,ACell>>>> region) {
-			super(region,Timestamped.lattice());
+			super(region,ATimestampedComponent.lattice());
 		}
 
 		@Override public FavouritesIndex rebind(AForkableCursor<Index<AccountKey,SignedData<AHashMap<Keyword,ACell>>>> cursor) {
@@ -234,7 +234,7 @@ public final class FavouritesExample {
 		/** The record's editing view, which stamps every changed write; an absent record reads as empty */
 		private static AForkableCursor<AHashMap<Keyword,ACell>> stamped(AForkableCursor<AHashMap<Keyword,ACell>> record,
 				Supplier<CVMLong> getTimestamp) {
-			return StampedCursor.create(DefaultCursor.create(record,Maps.empty()),getTimestamp,Timestamped::stamp);
+			return StampedCursor.create(DefaultCursor.create(record,Maps.empty()),getTimestamp,ATimestampedComponent::stamp);
 		}
 
 		/** Direct local edits use the same timestamped path as the embedded set. */

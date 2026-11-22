@@ -39,7 +39,7 @@ import convex.lattice.cursor.AForkableCursor;
  * writes the private copy to the application's store without signing or touching
  * the slot. Sync does not persist this working copy.</p>
  */
-public abstract class ALocalComponent extends Timestamped<AHashMap<Keyword,ACell>> {
+public abstract class ALocalComponent extends ATimestampedComponent<AHashMap<Keyword,ACell>> {
 
 	/**
 	 * Binds a private copy of {@code [:local owner service]} under the supplied root.

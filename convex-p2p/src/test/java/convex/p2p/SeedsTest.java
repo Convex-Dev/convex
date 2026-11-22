@@ -23,7 +23,7 @@ import convex.core.data.prim.CVMLong;
 import convex.core.store.MemoryStore;
 import convex.lattice.LatticeHost;
 import convex.lattice.LocalLattice;
-import convex.lattice.Timestamped;
+import convex.lattice.ATimestampedComponent;
 import convex.lattice.cursor.Root;
 import convex.net.PeerName;
 
@@ -107,7 +107,7 @@ public class SeedsTest {
 		alice.contacts().merge(Maps.of(Seeds.KEY,Index.<AString,ACell>of(Strings.create("not a uri"),Maps.empty(),
 			Strings.create("tcp://bad-key.example:18888"),Maps.of(Seeds.EXPECTED_KEY,CVMLong.create(5)),
 			Strings.create(hub.uri().toString()),Maps.of(Seeds.EXPECTED_KEY,HUB)),
-			Timestamped.TIMESTAMP,CVMLong.ONE));
+			ATimestampedComponent.TIMESTAMP,CVMLong.ONE));
 		assertEquals(List.of(hub),alice.seeds().all());
 	}
 
