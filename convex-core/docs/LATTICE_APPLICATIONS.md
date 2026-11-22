@@ -641,9 +641,8 @@ snapshot. A failed barrier does not roll back publication already performed.
 Component `sync()` reconciles working state into its immediate destination. It
 does not persist intermediate working state, even when the component was given a
 persistence function. The destination owns its update behaviour, which may include
-signing or storage writes. An application that previously relied on automatic
-working-copy persistence must now call `persist()` explicitly when it wants it;
-an extender may also add persistence to its own sync policy.
+signing or storage writes. An extender may add persistence to its own sync
+policy.
 
 A component given a persistence function can persist its working copy explicitly
 with `persist()`, for example when recording a snapshot. An application can enable
