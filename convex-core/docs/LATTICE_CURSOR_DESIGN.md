@@ -208,6 +208,17 @@ The host root switches as part of its own
 sync, even when a write
 [lands during the save](../../convex-peer/docs/PERSISTENCE.md#ordering).
 
+A `PersistingCursor` persists as part of each changed write instead, so its source
+only ever holds stored cells and nothing beneath it needs to know about persistence.
+As the destination of a fork it persists once per commit, and the fork adopts the
+stored cells the commit returns, so persisting at commit also releases the fork's
+memory. It persists within its source's atomic update: a write that retries persists
+again, finding the cells already stored, and a failed persist fails the write with
+nothing changed. Placed nearest the storage, beneath any signing or stamping view, it
+persists the value as stored. On a cursor written directly, every edit pays for the
+store write and leaves its intermediate versions in the store, so the usual place
+for it is beneath a fork. Like any persist, it stores cells without retaining a root.
+
 ## Component-supplied construction
 
 A plain path writes only where its entry exists. Creating a child's place lazily is

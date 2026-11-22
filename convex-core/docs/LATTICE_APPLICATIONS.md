@@ -657,6 +657,13 @@ The component persists through its supplied function without holding a store;
 without a function, `persist()` refuses. Whether to persist a working copy is
 the application's policy.
 
+An application can instead persist at each sync by forking from a persisting view,
+`super(PersistingCursor.create(host.cursor(), host::persist).fork())`. Each commit
+then stores its cells and the working copy adopts them. Components beneath it need
+no persistence function: what they commit into the application's working copy is
+stored when the application syncs
+([cursor persistence](LATTICE_CURSOR_DESIGN.md#persistence)).
+
 State that is not meant to be shared externally, such as configuration or what
 a node has seen of others, lives in the owner's slot in `:local`, one record per
 service; it may still be replicated for backup. An
