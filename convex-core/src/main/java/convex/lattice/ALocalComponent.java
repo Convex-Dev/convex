@@ -13,7 +13,6 @@ import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.Persister;
-import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -40,9 +39,7 @@ import convex.lattice.cursor.AForkableCursor;
  * writes the private copy to the application's store without signing or touching
  * the slot. Sync does not persist this working copy.</p>
  */
-public abstract class ALocalComponent extends ALatticeComponent<AHashMap<Keyword,ACell>> {
-
-	private final Timestamped<AHashMap<Keyword,ACell>> record;
+public abstract class ALocalComponent extends Timestamped<AHashMap<Keyword,ACell>> {
 
 	/**
 	 * Binds a private copy of {@code [:local owner service]} under the supplied root.
@@ -74,8 +71,7 @@ public abstract class ALocalComponent extends ALatticeComponent<AHashMap<Keyword
 	 */
 	protected ALocalComponent(AForkableCursor<AHashMap<Keyword,ACell>> cursor,
 			Supplier<CVMLong> clock,Persister persister) {
-		super(cursor,persister);
-		record=Timestamped.create(DefaultCursor.create(storage,Maps.empty()),clock);
+		super(cursor,Maps.empty(),clock,persister);
 	}
 
 	private static AForkableCursor<AHashMap<Keyword,ACell>> recordPath(AForkableCursor<Index<Keyword,ACell>> root,
@@ -85,28 +81,5 @@ public abstract class ALocalComponent extends ALatticeComponent<AHashMap<Keyword
 			new IndexComponent<Keyword,ACell>(root).<AHashMap<ACell,SignedData<AHashMap<Keyword,ACell>>>>entry(LocalLattice.KEY_LOCAL));
 		var slot=new MapComponent<Keyword,ACell>(slots.authoringCursor(Objects.requireNonNull(owner),signer));
 		return slot.<AHashMap<Keyword,ACell>>entry(Objects.requireNonNull(service));
-	}
-
-	/** The stamped editing view of the private record; an absent record reads as an empty map. */
-	@Override
-	protected AForkableCursor<AHashMap<Keyword,ACell>> cursor() {
-		return record.cursor();
-	}
-
-	/**
-	 * Takes a complete record into the private copy if it is newer. Nothing is re-stamped
-	 * or signed. A value that is not a hash map changes nothing.
-	 */
-	@Override
-	public AHashMap<Keyword,ACell> merge(ACell incoming) {
-		if (incoming!=null && !(incoming instanceof AHashMap)) return cursor().getOrDefault(null);
-		return record.merge(incoming);
-	}
-
-	/** Accepts a complete record at this level only; a path changes nothing. */
-	@Override
-	public AHashMap<Keyword,ACell> mergeAt(ACell incoming,ACell... path) {
-		if (path.length!=0) return cursor().getOrDefault(null);
-		return merge(incoming);
 	}
 }

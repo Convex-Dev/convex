@@ -25,6 +25,7 @@ import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.MemoryStore;
 import convex.lattice.cursor.DefaultCursor;
+import convex.lattice.cursor.StampedCursor;
 import convex.lattice.generic.ADelegatingLattice;
 import convex.lattice.generic.CompareLattice;
 import convex.lattice.generic.KeyedLattice;
@@ -195,16 +196,18 @@ public class ALatticeApplicationTest {
 		var second=new LatticeComponent<>(owners,host.cursor());
 		first.setContext(LatticeContext.create(CVMLong.create(100),null));
 		second.setContext(LatticeContext.create(CVMLong.create(200),null));
-		// Each author receives an explicit signer. The timestamp wrapper captures the
+		// Each author receives an explicit signer. The stamping view captures the
 		// application's current clock supplier; nested set views need neither policy.
 		var aliceRecord=new ASignedComponent<>(new IndexComponent<>(first.cursor()).entry(alice.getAccountKey()),
 			owners.signingFor(alice.getAccountKey()),alice::signData) {};
 		var bobRecord=new ASignedComponent<>(new IndexComponent<>(second.cursor()).entry(bob.getAccountKey()),
 			owners.signingFor(bob.getAccountKey()),bob::signData) {};
-		var aliceEdits=Timestamped.create(DefaultCursor.create(aliceRecord.cursor(),Maps.empty()),first.getContext()::currentTimestamp);
-		var bobEdits=Timestamped.create(DefaultCursor.create(bobRecord.cursor(),Maps.empty()),second.getContext()::currentTimestamp);
-		var aliceItems=new SetComponent<CVMLong>(new MapComponent<>(aliceEdits.cursor()).entry(ITEMS));
-		var bobItems=new SetComponent<CVMLong>(new MapComponent<>(bobEdits.cursor()).entry(ITEMS));
+		var aliceEdits=StampedCursor.create(DefaultCursor.create(aliceRecord.cursor(),Maps.empty()),
+			first.getContext()::currentTimestamp,Timestamped::stamp);
+		var bobEdits=StampedCursor.create(DefaultCursor.create(bobRecord.cursor(),Maps.empty()),
+			second.getContext()::currentTimestamp,Timestamped::stamp);
+		var aliceItems=new SetComponent<CVMLong>(new MapComponent<>(aliceEdits).entry(ITEMS));
+		var bobItems=new SetComponent<CVMLong>(new MapComponent<>(bobEdits).entry(ITEMS));
 		aliceItems.add(CVMLong.ONE);
 		bobItems.add(CVMLong.TWO);
 		var state=host.cursor().get();

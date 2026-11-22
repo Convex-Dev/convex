@@ -10,6 +10,7 @@ import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.IndexComponent;
+import convex.lattice.Timestamped;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.StampedCursor;
@@ -63,7 +64,7 @@ public class SocialUser extends IndexComponent<Keyword, ACell> implements Transa
 	public Follows follows() {
 		AForkableCursor<Index<Keyword, ACell>> following=StampedCursor.create(
 			entry(SocialLattice.KEY_FOLLOWING),
-			clock,(value,time) -> value.assoc(convex.lattice.generic.LWWLattice.KEY_TIMESTAMP,time));
+			clock,Timestamped::stamp);
 		return new Following(following).follows(clock);
 	}
 

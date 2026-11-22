@@ -234,8 +234,7 @@ public final class FavouritesExample {
 		/** The record's editing view, which stamps every changed write; an absent record reads as empty */
 		private static AForkableCursor<AHashMap<Keyword,ACell>> stamped(AForkableCursor<AHashMap<Keyword,ACell>> record,
 				Supplier<CVMLong> getTimestamp) {
-			return StampedCursor.create(DefaultCursor.create(record,Maps.empty()),getTimestamp,
-				(value,time) -> value.assoc(Timestamped.TIMESTAMP,time));
+			return StampedCursor.create(DefaultCursor.create(record,Maps.empty()),getTimestamp,Timestamped::stamp);
 		}
 
 		/** Direct local edits use the same timestamped path as the embedded set. */

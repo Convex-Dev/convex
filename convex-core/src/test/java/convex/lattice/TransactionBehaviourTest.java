@@ -28,6 +28,7 @@ import convex.lattice.cursor.Claim;
 import convex.lattice.cursor.MissingValueException;
 import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
+import convex.lattice.cursor.StampedCursor;
 import convex.lattice.cursor.Transactions;
 
 /**
@@ -72,15 +73,15 @@ class TransactionBehaviourTest {
 	private static final class Ledger extends ALatticeComponent<AHashMap<Keyword,ACell>>
 			implements TransactionalComponent<AHashMap<Keyword,ACell>,Ledger> {
 		private final Supplier<CVMLong> clock;
-		private final Timestamped<AHashMap<Keyword,ACell>> stamped;
+		private final AForkableCursor<AHashMap<Keyword,ACell>> stamped;
 
 		Ledger(AForkableCursor<AHashMap<Keyword,ACell>> cursor,Supplier<CVMLong> clock) {
 			super(cursor);
 			this.clock=clock;
-			stamped=Timestamped.create(DefaultCursor.create(cursor,Maps.empty()),clock);
+			stamped=StampedCursor.create(DefaultCursor.create(cursor,Maps.empty()),clock,Timestamped::stamp);
 		}
 
-		@Override protected AForkableCursor<AHashMap<Keyword,ACell>> cursor() { return stamped.cursor(); }
+		@Override protected AForkableCursor<AHashMap<Keyword,ACell>> cursor() { return stamped; }
 		@Override public Ledger rebind(AForkableCursor<AHashMap<Keyword,ACell>> cursor) { return new Ledger(cursor,clock); }
 
 		void open(String name,long amount) {

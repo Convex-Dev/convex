@@ -1,102 +1,138 @@
 package convex.lattice;
 
 import java.util.Objects;
-import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.AMap;
+import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
+import convex.core.store.Persister;
 import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.StampedCursor;
 import convex.lattice.generic.LWWLattice;
 
 /**
- * A timestamped record over shared storage. Local edits through {@link #cursor()}
- * stamp the whole record before writing it; incoming merges select the record with
- * the higher {@code :timestamp}, retaining the current record on ties. Descendant
- * components use the editing cursor and need no timestamp logic of their own.
+ * Base for a component whose whole value is one timestamped record: a hash map or
+ * an index with keyword keys and a {@code :timestamp} integer in the 64-bit range,
+ * merged whole by last write wins, as
+ * <a href="https://docs.convex.world/docs/cad/lattice_apps">CAD045</a> specifies.
+ * Subclasses add the record's domain operations over {@link #cursor()}.
  *
- * <p>This is a live wrapper, with no independent working copy or publication
- * boundary. Sync does not publish the supplied storage. Enclosing signed or staged
- * components use {@link #getLattice()} for the same ordering during verification
- * and publication conflicts. The standard {@link #create} factory uses hash maps
- * with a {@link CVMLong} timestamp and the shared {@link #lattice()} rule. The
- * wrapper never re-stamps incoming records or accepts partial incoming paths.</p>
+ * <p>Changed edits through {@link #cursor()} stamp the whole record from the clock;
+ * edits that change nothing keep its timestamp, and leave absent storage absent. An
+ * absent record reads as the empty record given at construction. Clearing the record
+ * to null removes it locally but is not replicated; a stamped empty record is.</p>
  *
- * <p>The caller supplies any default container through its storage cursor, for
- * example {@code DefaultCursor.create(storage, Maps.empty())}. Construction and no-op edits
- * leave absent storage absent. Clearing the whole record to null is a local
- * removal, not a replicated tombstone; publish a stamped empty record to retain
- * deletion under merge.</p>
- *
- * @param <V> Record type
+ * @param <V> Record type, a hash map or an index with keyword keys
  */
-public final class Timestamped<V extends ACell> extends ALatticeComponent<V> {
+public abstract class Timestamped<V extends AMap<Keyword,ACell>> extends ALatticeComponent<V> {
 
 	public static final Keyword TIMESTAMP=LWWLattice.KEY_TIMESTAMP;
 
 	private static final ALattice<AHashMap<Keyword,ACell>> ORDER=new ALattice<>() {
-		private final LWWLattice<AHashMap<Keyword,ACell>> ordering=LWWLattice.create(
-			record -> ((AInteger)record.get(TIMESTAMP)).longValue());
-
 		@Override public AHashMap<Keyword,ACell> merge(AHashMap<Keyword,ACell> own,AHashMap<Keyword,ACell> other) {
-			if (!checkForeign(other)) return own;
-			// An unstamped default container does not compete with an incoming record.
-			return checkForeign(own)?ordering.merge(own,other):other;
+			return select(own,other);
 		}
 
 		@Override public boolean checkForeign(AHashMap<Keyword,ACell> value) {
-			return value!=null && AInteger.isLong(value.get(TIMESTAMP));
+			return isStamped(value);
 		}
 
 		@Override public AHashMap<Keyword,ACell> zero() { return null; }
 		@Override public <T extends ACell> ALattice<T> path(ACell key) { return null; }
 	};
 
+	private final V empty;
 	private final AForkableCursor<V> unstamped;
-	private final ALattice<V> ordering;
+	private final AForkableCursor<V> edits;
 
-	/** Wraps a custom record representation with its ordering, clock and stamping rule. */
-	public Timestamped(AForkableCursor<V> storage,ALattice<V> ordering,
-			Supplier<CVMLong> getTimestamp,BiFunction<V,CVMLong,V> stamp) {
-		super(StampedCursor.create(Objects.requireNonNull(storage),getTimestamp,stamp));
-		this.unstamped=storage;
-		this.ordering=Objects.requireNonNull(ordering);
+	/**
+	 * Binds the record's storage, stamping its edits from the clock.
+	 *
+	 * @param storage Storage of the record, bound as this component's own
+	 * @param empty The record read while the storage is absent, an empty hash map or index,
+	 *        which also sets which of the two this component's records are
+	 * @param clock Supplies the {@code :timestamp} for each changed edit
+	 * @param persister Persists the working state, or null if it is never persisted
+	 */
+	protected Timestamped(AForkableCursor<V> storage,V empty,Supplier<CVMLong> clock,Persister persister) {
+		super(storage,persister);
+		if (!(empty instanceof AHashMap || empty instanceof Index)) {
+			throw new IllegalArgumentException("A timestamped record is a hash map or an index");
+		}
+		this.empty=empty;
+		unstamped=DefaultCursor.create(storage,empty);
+		edits=StampedCursor.create(unstamped,Objects.requireNonNull(clock,"Clock must not be null"),Timestamped::stamp);
 	}
 
-	/** Standard hash-map record with a {@code :timestamp} field and whole-record ordering. */
-	public static Timestamped<AHashMap<Keyword,ACell>> create(
-			AForkableCursor<AHashMap<Keyword,ACell>> storage,Supplier<CVMLong> getTimestamp) {
-		return new Timestamped<>(storage,ORDER,getTimestamp,
-			(record,time) -> record.assoc(TIMESTAMP,Objects.requireNonNull(time,"Timestamp must not be null")));
+	/** The stamped editing view of the record; an absent record reads as the empty record. */
+	@Override
+	protected AForkableCursor<V> cursor() {
+		return edits;
 	}
 
-	/** Shared whole-record ordering for this wrapper and its enclosing boundaries. */
+	/**
+	 * Keeps the newer of the held record and a received one by {@code :timestamp}, and
+	 * the held one on a tie, without reading the clock or re-stamping. A held record
+	 * without a timestamp, such as the empty one, gives way to any received record. A
+	 * value that is not a record of this component's kind, or that has no timestamp in
+	 * the 64-bit range, changes nothing.
+	 */
+	@SuppressWarnings("unchecked")
+	@Override
+	public V merge(ACell incoming) {
+		// A hash map and an index holding the same fields are different records
+		if (incoming!=null && !(empty instanceof AHashMap?incoming instanceof AHashMap:incoming instanceof Index)) {
+			return unstamped.getOrDefault(null);
+		}
+		V record=(V)incoming;
+		return unstamped.updateAndGet(own -> select(own,record));
+	}
+
+	/**
+	 * Accepts a complete record at this level only. A delivery below the record changes
+	 * nothing: part of a record carries no timestamp to order it by.
+	 */
+	@Override
+	public V mergeAt(ACell incoming,ACell... path) {
+		return path.length==0?merge(incoming):unstamped.getOrDefault(null);
+	}
+
+	/**
+	 * Returns the record with its {@code :timestamp} set to the given time.
+	 *
+	 * @param <R> Record type
+	 * @param record Record to stamp
+	 * @param time Timestamp to set
+	 * @return The stamped record
+	 */
+	@SuppressWarnings("unchecked")
+	public static <R extends AMap<Keyword,ACell>> R stamp(R record,CVMLong time) {
+		return (R)record.assoc(TIMESTAMP,Objects.requireNonNull(time,"Timestamp must not be null"));
+	}
+
+	/** The merge of hash-map records, for boundaries that hold such records, such as an owner's signed slot. */
 	public static ALattice<AHashMap<Keyword,ACell>> lattice() {
 		return ORDER;
 	}
 
-	public ALattice<V> getLattice() { return ordering; }
-
-	/**
-	 * Selects a complete incoming record without consulting the clock or re-stamping.
-	 * The ordering lattice judges the incoming value.
-	 */
-	@SuppressWarnings("unchecked")
-	@Override public V merge(ACell incoming) {
-		V record=(V)incoming;
-		return unstamped.updateAndGet(own -> getLattice().merge(own,record));
+	private static <R extends AMap<Keyword,ACell>> R select(R own,R other) {
+		if (!isStamped(other)) return own;
+		// An unstamped default container does not compete with an incoming record
+		if (!isStamped(own)) return other;
+		return timestamp(other)>timestamp(own)?other:own;
 	}
 
-	/**
-	 * Incoming updates supply the complete timestamped record. A delivery below the
-	 * record carries no timestamp to order it by, so it is ignored, whether or not a
-	 * record is held yet.
-	 */
-	@Override public V mergeAt(ACell incoming,ACell... path) {
-		return path.length==0?super.mergeAt(incoming):unstamped.getOrDefault(null);
+	private static boolean isStamped(AMap<Keyword,ACell> record) {
+		return record!=null && AInteger.isLong(record.get(TIMESTAMP));
+	}
+
+	private static long timestamp(AMap<Keyword,ACell> record) {
+		return ((AInteger)record.get(TIMESTAMP)).longValue();
 	}
 }

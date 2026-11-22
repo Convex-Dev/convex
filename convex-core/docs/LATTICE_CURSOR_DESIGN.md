@@ -468,19 +468,24 @@ value is committed; later edits to a retained draft or its forks remain private.
 
 ## Signing and stamping composition
 
-Components can opt into authoring every changed write through a wrapper. The
-standard `Timestamped` component owns both the stamp-on-write cursor and the
-ordering used for incoming records. Its `cursor()` is a `StampedCursor`; its merge
-uses the underlying storage and preserves incoming timestamps. Enclosing signed
-or staged boundaries share its lattice for ordering without re-stamping. The
-component creates no additional publication boundary.
+Components can opt into authoring every changed write through a view over their
+storage. A component that maintains a timestamp edits through a `StampedCursor`,
+which stamps each changed write; `Timestamped.stamp` sets a keyword record's
+`:timestamp`. Incoming values are merged through the storage beneath that view,
+so they keep their own timestamps. Stamping does not decide how values merge.
 
-For custom composition, the underlying cursor mechanisms remain available:
+`Timestamped` is the base class for the commonest combination: a component whose
+whole value is one record, stamped on edit and merged whole by last write wins.
+Its `cursor()` is the stamped view, its merge keeps the newer record, and
+`Timestamped.lattice()` gives enclosing signed or staged boundaries the same
+ordering without re-stamping.
+
+The cursor mechanisms compose directly:
 
 ```java
 var rule = owners.signingFor(owner);
 var unsigned = SignedCursor.create(slot, value -> rule.sign(value, signer));
-var edits = StampedCursor.create(storage, getTimestamp, lattice::stamp);
+var edits = StampedCursor.create(storage, getTimestamp, Timestamped::stamp);
 ```
 
 `ATransformCursor` supplies the atomic operations for paths, projections and authored views.

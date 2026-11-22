@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.math.BigInteger;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 
@@ -23,7 +24,6 @@ import convex.core.data.prim.CVMBigInteger;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMDouble;
 import convex.core.data.prim.CVMLong;
-import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Root;
 import convex.lattice.cursor.StampedCursor;
@@ -35,6 +35,26 @@ class TimestampedTest {
 	private static final Keyword B=Keyword.intern("b");
 	private static final Keyword TS=Timestamped.TIMESTAMP;
 
+	/** A hash-map record with no domain operations of its own */
+	private static final class Record extends Timestamped<AHashMap<Keyword,ACell>> {
+		Record(AForkableCursor<AHashMap<Keyword,ACell>> storage,Supplier<CVMLong> clock) {
+			super(storage,Maps.empty(),clock,null);
+		}
+	}
+
+	/** An index record with no domain operations of its own */
+	private static final class IndexRecord extends Timestamped<Index<Keyword,ACell>> {
+		IndexRecord(AForkableCursor<Index<Keyword,ACell>> storage,Supplier<CVMLong> clock) {
+			super(storage,Index.none(),clock,null);
+		}
+	}
+
+	private static Supplier<CVMLong> noClock() {
+		return () -> {
+			throw new AssertionError("Incoming merges must not read the clock");
+		};
+	}
+
 	private static AHashMap<Keyword,ACell> record(long time,long value) {
 		return Maps.of(TS,CVMLong.create(time),A,CVMLong.create(value));
 	}
@@ -42,8 +62,7 @@ class TimestampedTest {
 	@Test void constructionReadsSyncAndNoOpEditsAreInert() {
 		var root=new Root<AHashMap<Keyword,ACell>>();
 		var calls=new AtomicInteger();
-		var component=Timestamped.create(DefaultCursor.create(root,Maps.empty()),
-			() -> CVMLong.create(calls.incrementAndGet()));
+		var component=new Record(root,() -> CVMLong.create(calls.incrementAndGet()));
 		assertInstanceOf(StampedCursor.class,component.cursor());
 		assertTrue(component.cursor().get().isEmpty());
 		component.cursor().set(Maps.empty());
@@ -75,26 +94,22 @@ class TimestampedTest {
 		assertSame(tied,rule.merge(tied,newer));
 		assertSame(newer,rule.merge(newer,null));
 		var root=new Root<AHashMap<Keyword,ACell>>();
-		var component=Timestamped.create(DefaultCursor.create(root,Maps.empty()),() -> {
-			throw new AssertionError("Incoming merges must not read the clock");
-		});
+		var component=new Record(root,noClock());
 		for (var incoming:List.of(older,newer,older,newer,tied)) component.merge(incoming);
 		assertSame(newer,root.get());
 		assertNull(root.get().get(B));
 		component.mergeAt(CVMLong.create(100),A);
 		assertSame(newer,root.get(),"a whole-record register cannot accept partial deliveries");
-		assertSame(rule,component.getLattice());
 	}
 
 	@Test void partialDeliveriesAreIgnoredWhetherOrNotARecordIsHeld() {
 		// The record's slot is a key its parent does not hold yet, so it is absent
 		Root<AHashMap<Keyword,ACell>> parent=Root.create(Maps.empty());
 		AForkableCursor<AHashMap<Keyword,ACell>> slot=new MapComponent<>(parent).entry(B);
-		var component=Timestamped.create(slot,() -> {
-			throw new AssertionError("Incoming merges must not read the clock");
-		});
+		var component=new Record(slot,noClock());
 		assertFalse(slot.exists());
-		assertNull(component.mergeAt(CVMLong.create(100),A));
+		// An absent record reads as the empty one, which the refused delivery leaves virtual
+		assertEquals(Maps.empty(),component.mergeAt(CVMLong.create(100),A));
 		assertFalse(slot.exists());
 		var held=record(1,1);
 		component.merge(held);
@@ -104,7 +119,7 @@ class TimestampedTest {
 
 	@Test void malformedRecordsAreIgnoredAndAllLongTimestampsAreSupported() {
 		var root=new Root<AHashMap<Keyword,ACell>>();
-		var component=Timestamped.create(DefaultCursor.create(root,Maps.empty()),() -> CVMLong.ZERO);
+		var component=new Record(root,() -> CVMLong.ZERO);
 		component.merge(Maps.empty());
 		component.merge(Maps.of(TS,Strings.create("invalid")));
 		assertNull(root.get());
@@ -159,9 +174,7 @@ class TimestampedTest {
 			assertSame(valid,rule.merge(valid,malformed));
 			assertSame(valid,rule.merge(malformed,valid));
 			var root=new Root<AHashMap<Keyword,ACell>>();
-			var component=Timestamped.create(DefaultCursor.create(root,Maps.empty()),() -> {
-				throw new AssertionError("Incoming merges must not read the clock");
-			});
+			var component=new Record(root,noClock());
 			component.mergeAt(malformed);
 			assertNull(root.get());
 			root.set(valid);
@@ -173,7 +186,7 @@ class TimestampedTest {
 	@Test void retriesStampFromALaterClockReadAndPreserveConcurrentFields() {
 		var root=Root.create(record(1,0));
 		var time=new AtomicInteger(1);
-		var component=Timestamped.create(root,() -> {
+		var component=new Record(root,() -> {
 			int now=time.incrementAndGet();
 			if (now==2) root.set(root.get().assoc(B,CVMLong.ONE)); // Force the first candidate to lose its CAS.
 			return CVMLong.create(now);
@@ -182,36 +195,41 @@ class TimestampedTest {
 		assertEquals(record(3,1).assoc(B,CVMLong.ONE),root.get());
 	}
 
-	@Test void customRecordRepresentationSuppliesItsStampAndOrderingRule() {
+	@Test void indexRecordsMergeByTheSameRuleAndKeepTheirKind() {
 		var root=new Root<Index<Keyword,ACell>>();
-		var ordering=convex.lattice.generic.LWWLattice.<Index<Keyword,ACell>>create(
-			value -> ((CVMLong)value.get(TS)).longValue());
-		var component=new Timestamped<>(DefaultCursor.create(root,Index.none()),ordering,
-			() -> CVMLong.ONE,(value,time) -> value.assoc(TS,time));
+		var component=new IndexRecord(root,() -> CVMLong.ONE);
 		component.cursor().assoc(A,CVMLong.ONE);
 		assertEquals(Index.of(TS,CVMLong.ONE,A,CVMLong.ONE),root.get());
+		var held=root.get();
+		component.merge(Maps.of(TS,CVMLong.TWO,B,CVMLong.ONE));
+		assertSame(held,root.get(),"a hash map is not an index record");
 		var remote=Index.<Keyword,ACell>of(TS,CVMLong.TWO,B,CVMLong.ONE);
 		component.merge(remote);
 		assertSame(remote,root.get());
+		var mapRoot=new Root<AHashMap<Keyword,ACell>>();
+		var mapRecord=new Record(mapRoot,noClock());
+		mapRecord.merge(remote);
+		assertNull(mapRoot.get(),"an index is not a hash-map record");
+		mapRecord.merge(CVMLong.ONE);
+		assertNull(mapRoot.get(),"a value that is not a record changes nothing");
 	}
 
 	@Test void enclosingPublicationUsesTheSameOrderingWithoutRestamping() {
 		var root=Root.create(record(1,0));
 		var staged=new LatticeComponent<>(Timestamped.lattice(),root.fork(),LatticeContext.EMPTY);
 		var calls=new AtomicInteger();
-		var component=Timestamped.create(staged.cursor(),() -> {
+		// Edits stamp the staged working copy, which only the staged component's sync publishes
+		var edits=StampedCursor.create(staged.cursor(),() -> {
 			calls.incrementAndGet();
 			return CVMLong.TWO;
-		});
-		component.cursor().path(A).set(CVMLong.ONE);
-		component.sync();
-		assertEquals(record(1,0),root.get(),"the wrapper does not publish its supplied working cursor");
+		},Timestamped::stamp);
+		edits.path(A).set(CVMLong.ONE);
+		assertEquals(record(1,0),root.get());
 		var remote=record(3,2);
 		root.set(remote);
 		staged.sync();
 		assertSame(remote,root.get());
-		assertSame(remote,component.cursor().get());
-		assertSame(staged.getLattice(),component.getLattice());
+		assertSame(remote,edits.get());
 		assertEquals(1,calls.get());
 	}
 
@@ -224,7 +242,7 @@ class TimestampedTest {
 			signatures.incrementAndGet();
 			return key.signData(value);
 		}) {};
-		var component=Timestamped.create(DefaultCursor.create(signed.cursor(),Maps.empty()),() -> CVMLong.ONE);
+		var component=new Record(signed.cursor(),() -> CVMLong.ONE);
 		component.cursor().assoc(A,CVMLong.ONE);
 		assertEquals(record(1,1),root.get().getValue());
 		assertTrue(root.get().checkSignature());
@@ -232,7 +250,6 @@ class TimestampedTest {
 		signed.merge(remote);
 		assertSame(remote,root.get());
 		assertSame(remote.getValue(),component.cursor().get());
-		assertSame(rule.getValueLattice(),component.getLattice());
 		assertEquals(1,signatures.get(),"adopting a remote envelope neither stamps nor signs");
 		signed.merge(key.signData(Maps.of(A,CVMLong.create(100))));
 		assertSame(remote,root.get(),"signed payloads must still have a valid timestamp");

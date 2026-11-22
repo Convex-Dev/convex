@@ -24,17 +24,14 @@ import convex.core.data.Sets;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
-import convex.lattice.ALatticeComponent;
 import convex.lattice.LatticeComponent;
 import convex.lattice.IndexComponent;
 import convex.lattice.LatticeHost;
 import convex.lattice.SingleRegion;
 import convex.lattice.Timestamped;
 import convex.lattice.TransactionalComponent;
-import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.Root;
 import convex.lattice.cursor.AForkableCursor;
-import convex.lattice.cursor.StampedCursor;
 import convex.lattice.generic.IndexLattice;
 import convex.test.lattice.ComponentChecks;
 
@@ -126,10 +123,9 @@ class TaskBoardApplicationTest {
 	}
 
 	/** Local operations on one timestamped record; no extra fork or publication step. */
-	static final class Task extends ALatticeComponent<AHashMap<Keyword,ACell>> {
+	static final class Task extends Timestamped<AHashMap<Keyword,ACell>> {
 		Task(AForkableCursor<AHashMap<Keyword,ACell>> storage,Supplier<CVMLong> getTimestamp) {
-			super(StampedCursor.create(DefaultCursor.create(storage,Maps.empty()),getTimestamp,
-				(record,time) -> record.assoc(Timestamped.TIMESTAMP,time)));
+			super(storage,Maps.empty(),getTimestamp,null);
 		}
 
 		boolean isCreated() { return cursor().get().containsKey(TITLE); }
