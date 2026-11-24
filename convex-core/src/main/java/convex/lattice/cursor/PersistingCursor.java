@@ -54,7 +54,7 @@ public final class PersistingCursor<V extends ACell> extends ATransformCursor<V,
 		}
 	}
 
-	/** An explicit persist goes through the persister it names, not this view's own. */
+	/** Persists the stored value through the persister given, not this view's own. */
 	@Override protected V persistIn(V stored,Persister persister) throws IOException {
 		return (stored==null)?null:persister.persist(stored);
 	}

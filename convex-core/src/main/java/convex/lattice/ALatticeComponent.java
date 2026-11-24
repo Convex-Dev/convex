@@ -504,6 +504,7 @@ public abstract class ALatticeComponent<V extends ACell> {
 	 * @param persister Writes cells and returns the equal, persisted value, such as {@code host::persist}
 	 * @return Persisted working value
 	 * @throws IOException If the persister fails; what was persisted before the failure stays persisted
+	 * @throws convex.lattice.cursor.ReadOnlyCursorException If this component, or a child it manages, is bound read-only
 	 */
 	public V persist(Persister persister) throws IOException {
 		Objects.requireNonNull(persister,"Persister must not be null");

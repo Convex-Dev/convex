@@ -43,7 +43,7 @@ public class SignedCursor<V extends ACell> extends ATransformCursor<V,SignedData
 		return signed;
 	}
 
-	/** The same key and signature around the persisted payload: the value is unchanged, so nothing is signed. */
+	/** Returns the envelope with the same key and signature around the persisted payload. Calls no signer. */
 	@Override protected SignedData<V> persistIn(SignedData<V> stored,Persister persister) throws IOException {
 		if (stored==null) return null;
 		V value=stored.getValue();

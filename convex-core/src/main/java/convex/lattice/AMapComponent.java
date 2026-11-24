@@ -123,7 +123,7 @@ public abstract class AMapComponent<K extends ACell,V extends ACell,M extends AM
 
 		@Override protected ACell construct(ACell stored,V value) { return associate(stored,key,value); }
 
-		/** A write keeps the value held when given an equal one; persisting must hold the persisted cells instead. */
+		/** Holds the persisted cells for the entry, where a write of an equal value keeps the cells held. */
 		@Override protected ACell persistIn(ACell stored,Persister persister) throws IOException {
 			M map=requireMap(stored);
 			if (map==null || !map.containsKey(key)) return stored;

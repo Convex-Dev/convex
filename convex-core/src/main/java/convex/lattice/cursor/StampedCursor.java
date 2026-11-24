@@ -60,7 +60,7 @@ public class StampedCursor<V extends ACell> extends ATransformCursor<V, V> {
 		return value==null?null:stamp.apply(value,clock.get());
 	}
 
-	/** The stored value is the view's own, and persisting it is no edit, so it keeps its timestamp. */
+	/** Persists the stored value as it is, keeping its timestamp. */
 	@Override protected V persistIn(V stored,Persister persister) throws IOException {
 		return (stored==null)?null:persister.persist(stored);
 	}

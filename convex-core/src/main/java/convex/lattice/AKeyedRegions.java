@@ -358,11 +358,7 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 		}
 	}
 
-	/**
-	 * Persists, in registration order, each region this container made from a factory.
-	 * A region made live lies within this container's own storage, which is already
-	 * persisted, so only a region with a working copy of its own has cells to switch.
-	 */
+	/** Persists, in registration order, each region this container made from a factory. */
 	@Override
 	protected void persistChildren(Persister persister) throws IOException {
 		for (Region region:regions().values()) {

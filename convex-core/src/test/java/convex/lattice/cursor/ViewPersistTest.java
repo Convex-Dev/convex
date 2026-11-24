@@ -42,6 +42,7 @@ import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.core.store.AStore;
 import convex.core.store.Persister;
+import convex.lattice.JSONValueComponent;
 import convex.test.Persisters;
 import convex.test.Samples;
 
@@ -191,6 +192,38 @@ public class ViewPersistTest {
 		assertNull(root.<AVector<ACell>>path(A).persist(recording));
 		assertSame(before,root.get());
 		assertTrue(inputs.isEmpty());
+	}
+
+	@Test void lazyAndDefaultViewsPersistAPlaceThatExists() throws IOException {
+		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.of(A,drive(15),B,drive(16)));
+		AHashMap<Keyword,ACell> before=root.get();
+		ACell other=before.get(B);
+
+		LazyCursor.<AVector<ACell>>create(root,A,Vectors.empty()).persist(store);
+
+		assertEquals(before,root.get());
+		assertHeldSoftly(store,root.get().get(A));
+		assertSame(other,root.get().get(B),"Nothing else is persisted or replaced");
+
+		Root<AVector<ACell>> held=Root.create(drive(17));
+		AVector<ACell> value=held.get();
+		DefaultCursor.create(held,Vectors.<ACell>empty()).persist(store);
+		assertEquals(value,held.get());
+		assertHeldSoftly(store,held.get());
+	}
+
+	@Test void aJSONPathPersistsItsOwnPlace() throws IOException {
+		AString a=Strings.create("a");
+		AString b=Strings.create("b");
+		AHashMap<AString,ACell> document=Maps.of(a,Maps.of(b,drive(18)),OTHER,drive(19));
+		Root<AHashMap<AString,ACell>> root=Root.create(document);
+		ACell other=document.get(OTHER);
+
+		new JSONValueComponent<>(root).resolve(a,b).persist(store);
+
+		assertEquals(document,root.get());
+		assertHeldSoftly(store,RT.getIn(root.get(),a,b));
+		assertSame(other,root.get().get(OTHER),"Nothing else is persisted or replaced");
 	}
 
 	@Test void aPersistingViewPersistsThroughThePersisterGiven() throws IOException {

@@ -95,8 +95,8 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	/**
 	 * Persists the value this view reads, where it is: the cursor holding the source
 	 * value switches to the persisted cells at this view's place and keeps the cells
-	 * it holds everywhere else. Nothing is written as a value, so nothing waits for a
-	 * claim, and a view over a read-only cursor refuses.
+	 * it holds everywhere else. No value changes and no claim is waited for. A view
+	 * over a read-only cursor refuses.
 	 *
 	 * @param persister Writes cells and returns the equal, persisted value
 	 * @return Value this view then reads, or null if it reads none
