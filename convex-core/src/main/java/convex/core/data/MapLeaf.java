@@ -240,8 +240,8 @@ public class MapLeaf<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		for (int i = 0; i < len; i++) {
 			MapEntry<K, V> me = entries[i];
 			if (Cells.equals(me.getKey(), key)) {
-				if (Cells.equals(me.getValue(), value)) return this; // check for same value. We can skip if same. Saves new map creation.
 				MapEntry<K, V> newEntry = me.withValue(value);
+				// Only the identical value is no change: an equal value in other cells is held as given
 				if (me == newEntry) return this;
 
 				// need to clone and update array
