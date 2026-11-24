@@ -1,5 +1,6 @@
 package convex.p2p;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiFunction;
@@ -19,6 +20,7 @@ import convex.core.data.Keyword;
 import convex.core.data.Sets;
 import convex.core.data.SignedData;
 import convex.core.data.prim.CVMLong;
+import convex.core.store.Persister;
 import convex.core.util.Utils;
 import convex.lattice.ALatticeApplication;
 import convex.lattice.Regions;
@@ -159,6 +161,12 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	@Override
 	protected void syncChildren() {
 		if (contacts!=null) contacts.sync();
+	}
+
+	/** Persists this node's contact records, which it keeps in a working copy of their own. */
+	@Override
+	protected void persistChildren(Persister persister) throws IOException {
+		if (contacts!=null) contacts.persist(persister);
 	}
 
 	/** The regions this node's record names as its interests: the keys of the root lattice it was connected with, never {@code :local}. */

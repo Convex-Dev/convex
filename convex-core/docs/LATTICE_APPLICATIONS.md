@@ -644,24 +644,36 @@ persistence function. The destination owns its update behaviour, which may inclu
 signing or storage writes. An extender may add persistence to its own sync
 policy.
 
-A component given a persistence function can persist its working copy explicitly
-with `persist()`, for example when recording a snapshot. An application can enable
-this with `super(host.cursor().fork(), host::persist)`. Persisting puts its cells
-in the store and switches the copy to them, so they can leave memory. On its own
-it publishes, signs and retains nothing as the root; recovery also requires
-retaining the snapshot and completing the store's durability barrier. A host save
-does not switch a separate working copy's cells. The application may persist that
-copy explicitly, or an unchanged copy may adopt its destination's saved cells on
-a later sync ([cursor persistence](LATTICE_CURSOR_DESIGN.md#persistence)).
-The component persists through its supplied function without holding a store;
-without a function, `persist()` refuses. Whether to persist a working copy is
-the application's policy.
+Any component can persist its working state explicitly with `persist(persister)`,
+naming the function to persist through, normally `host::persist`. A component over
+a working copy of its own switches that copy to the stored cells, so they can
+leave memory. Before the copy has synced this is an interim save of work in
+progress, such as a large import; after a host save it only switches to cells
+already stored. A component over a path or view persists the value at its own
+place, and the working copy that holds it switches there and nowhere else: to
+persist a whole working copy, persist the component bound to it. The call then
+reaches the children the component manages in working copies of their own, as
+`sync()` does. A child someone else holds, such as a draft or a fork of the
+application, is persisted by whoever holds it. On its own, persisting publishes,
+signs and retains nothing as the root; recovery also requires retaining the
+snapshot and completing the store's durability barrier.
+
+A host save does not switch a separate working copy's cells, so a long-lived
+working copy keeps what is written to it in memory until it is persisted. An
+application that saves through its host can call `persist(host::persist)` on
+itself afterwards. An unchanged copy also adopts its destination's saved cells on
+a later sync ([cursor persistence](LATTICE_CURSOR_DESIGN.md#persistence)). A
+component holds no store. One given a persistence function at construction, as
+with `super(host.cursor().fork(), host::persist)`, can also call `persist()`,
+which persists its own working copy through that function and refuses without
+one. Whether and when to persist a working copy is the application's policy.
 
 An application can instead persist at each sync by forking from a persisting view,
 `super(PersistingCursor.create(host.cursor(), host::persist).fork())`. Each commit
-then stores its cells and the working copy adopts them. Components beneath it need
-no persistence function: what they commit into the application's working copy is
-stored when the application syncs
+then stores its cells and the application's working copy adopts them. Components
+that write straight into that working copy need no persistence call: what they
+write is stored when the application syncs. Nothing is saved before the commit,
+and a component with a working copy of its own is not released by it
 ([cursor persistence](LATTICE_CURSOR_DESIGN.md#persistence)).
 
 State that is not meant to be shared externally, such as configuration or what

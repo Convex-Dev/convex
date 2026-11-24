@@ -43,7 +43,7 @@ public class HostStoresTest {
 		assertSame(value,host.sync());
 		assertSame(value,host.persist());
 		assertSame(value,host.persist(value));
-		assertNull(host.persist(null));
+		assertNull(host.persist((ACell)null));
 		host.flush();
 		assertSame(value,host.cursor().get());
 		assertNull(LatticeHost.create(null).store());

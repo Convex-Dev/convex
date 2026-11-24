@@ -1,5 +1,6 @@
 package convex.lattice;
 
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -12,6 +13,7 @@ import convex.core.data.ACell;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.MapEntry;
+import convex.core.store.Persister;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.BoundaryCursor;
 
@@ -353,6 +355,20 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 			if (region.factory==null) continue;
 			ALatticeComponent<?> made=region.component.get();
 			if (made!=null) made.sync();
+		}
+	}
+
+	/**
+	 * Persists, in registration order, each region this container made from a factory.
+	 * A region made live lies within this container's own storage, which is already
+	 * persisted, so only a region with a working copy of its own has cells to switch.
+	 */
+	@Override
+	protected void persistChildren(Persister persister) throws IOException {
+		for (Region region:regions().values()) {
+			if (region.factory==null) continue;
+			ALatticeComponent<?> made=region.component.get();
+			if (made!=null) made.persist(persister);
 		}
 	}
 

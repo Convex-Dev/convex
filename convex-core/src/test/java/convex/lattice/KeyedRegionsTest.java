@@ -2,6 +2,7 @@ package convex.lattice;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,6 +33,7 @@ import convex.lattice.generic.OwnerKeyLattice;
 import convex.lattice.generic.OwnerLattice;
 import convex.lattice.generic.SetLattice;
 import convex.lattice.generic.SignedLattice;
+import convex.test.Persisters;
 import convex.test.lattice.ComponentChecks;
 
 /** Properties of composition: selection, isolation, convergence and shared state. */
@@ -671,6 +673,20 @@ class KeyedRegionsTest {
 		assertNull(store.getRootData());
 		host.sync();
 		assertEquals(Index.of(A,CVMLong.TWO),store.getRootData());
+	}
+
+	@Test void persistingAContainerPersistsTheRegionsItMadeWithoutPublishingThem() throws Exception {
+		var store=new MemoryStore();
+		var host=LatticeHost.create(store);
+		var app=new TestRegions(host);
+		ASet<CVMLong> members=Sets.of(1,2,3);
+		app.members(A).merge(members);
+		var persisted=new ArrayList<ACell>();
+
+		app.persist(Persisters.after(persisted::add,store));
+
+		assertTrue(persisted.contains(members),"The region's working copy is persisted");
+		assertTrue(host.cursor().get().isEmpty(),"Persisting publishes nothing");
 	}
 
 	@Test void mergeOrderAndPublicationFrequencyDoNotChangeConvergentResults() {

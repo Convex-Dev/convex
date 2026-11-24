@@ -1,7 +1,10 @@
 package convex.lattice;
 
+import java.io.IOException;
+
 import convex.core.data.ACell;
 import convex.core.data.AMap;
+import convex.core.store.Persister;
 import convex.core.util.Utils;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.ALazyCursor;
@@ -119,5 +122,15 @@ public abstract class AMapComponent<K extends ACell,V extends ACell,M extends AM
 		}
 
 		@Override protected ACell construct(ACell stored,V value) { return associate(stored,key,value); }
+
+		/** A write keeps the value held when given an equal one; persisting must hold the persisted cells instead. */
+		@Override protected ACell persistIn(ACell stored,Persister persister) throws IOException {
+			M map=requireMap(stored);
+			if (map==null || !map.containsKey(key)) return stored;
+			V value=map.get(key);
+			if (value==null) return stored;
+			V persisted=persister.persist(value);
+			return (persisted==value)?stored:map.assoc(key,persisted);
+		}
 	}
 }

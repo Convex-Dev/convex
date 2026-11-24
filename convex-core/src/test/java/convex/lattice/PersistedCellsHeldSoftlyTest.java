@@ -265,6 +265,10 @@ public class PersistedCellsHeldSoftlyTest {
 			child.sync();
 		}
 
+		@Override protected void persistChildren(Persister persister) throws IOException {
+			child.persist(persister);
+		}
+
 		/** Top-level keys are regions, each published by one side, so they combine key by key. */
 		@Override protected AHashMap<ACell,ACell> reconcile(
 				AHashMap<ACell,ACell> base,AHashMap<ACell,ACell> own,AHashMap<ACell,ACell> other) {
@@ -572,6 +576,88 @@ public class PersistedCellsHeldSoftlyTest {
 		assertHeldSoftly(store,host.cursor().get());
 		assertTrue(holds(host.cursor().get(),9000));
 		assertTrue(holds(application.child.held(),9001));
+	}
+
+	@Test void aComponentPersistsThroughAPersisterNamedAtTheCall() throws IOException {
+		var host=savedHost();
+		var component=new Working(host.cursor().fork());
+		component.edit(9000);
+
+		component.persist(host::persist);
+
+		assertHeldSoftly(store,component.held());
+		assertFalse(holds(host.cursor().get(),9000),"Persisting publishes nothing");
+	}
+
+	@Test void onePersistReachesAnApplicationAndTheChildrenItManages() throws IOException {
+		AHashMap<ACell,ACell> start=tree().assoc(CHILD,tree());
+		var host=LatticeHost.create(start,hostStore());
+		host.sync();
+		var application=new Application(host);
+		application.edit(9000);
+		application.child.edit(9001);
+
+		application.persist(host::persist);
+
+		assertHeldSoftly(store,application.held());
+		assertHeldSoftly(store,application.child.held());
+		assertTrue(holds(application.child.held(),9001));
+		assertFalse(holds(host.cursor().get(),9000),"Persisting publishes nothing");
+	}
+
+	@Test void aComponentOverAPathPersistsItsOwnPlaceAndNoOther() throws IOException {
+		AHashMap<ACell,ACell> start=tree().assoc(CHILD,tree());
+		var host=LatticeHost.create(start,hostStore());
+		host.sync();
+		var component=new Working(host.cursor().path(CHILD));
+		component.edit(9000);
+		write(host,9001);
+		ACell elsewhere=host.cursor().get().get(GROUP);
+
+		component.persist(host::persist);
+
+		assertHeldSoftly(store,component.held());
+		assertTrue(holds(component.held(),9000));
+		assertSame(elsewhere,host.cursor().get().get(GROUP),"The rest of the root keeps its cells");
+		assertFalse(strongCells(elsewhere).isEmpty());
+	}
+
+	@Test void aComponentOverAMapEntryPersistsItsOwnPlace() throws IOException {
+		AHashMap<ACell,ACell> start=tree().assoc(CHILD,tree());
+		var host=LatticeHost.create(start,hostStore());
+		host.sync();
+		AForkableCursor<AHashMap<ACell,ACell>> entry=new MapComponent<>(host.cursor()).entry(CHILD);
+		var component=new Working(entry);
+		component.edit(9000);
+		assertFalse(strongCells(component.held()).isEmpty());
+
+		component.persist(host::persist);
+
+		assertHeldSoftly(store,component.held());
+		assertTrue(holds(component.held(),9000));
+	}
+
+	@Test void aFailingChildFailsThePersistAfterTheParentIsPersisted() throws IOException {
+		AHashMap<ACell,ACell> start=tree().assoc(CHILD,tree());
+		var host=LatticeHost.create(start,hostStore());
+		host.sync();
+		var application=new Application(host);
+		application.edit(9000);
+		application.child.edit(9001);
+		var failure=new IOException("store failed");
+		ACell childHeld=application.child.held();
+
+		// The parent is persisted first, then the child's working value fails
+		var thrown=assertThrows(IOException.class,() -> application.persist(new Persister() {
+			@Override public <T extends ACell> T persist(T value) throws IOException {
+				if (value==childHeld) throw failure;
+				return host.persist(value);
+			}
+		}));
+
+		assertSame(failure,thrown);
+		assertHeldSoftly(store,application.held());
+		assertFalse(strongCells(application.child.held()).isEmpty());
 	}
 
 	@Test void aLongRunningComponentCanExplicitlyPersistItsWorkingState() throws IOException {

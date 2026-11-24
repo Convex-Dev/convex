@@ -16,6 +16,7 @@ import org.junit.jupiter.api.function.Executable;
 
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
+import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
@@ -24,14 +25,21 @@ import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Ref;
+import convex.core.data.RefDirect;
+import convex.core.data.RefSoft;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.core.store.MemoryStore;
 import convex.dlfs.DLFSApplication;
+import convex.dlfs.DLFSDrive;
 import convex.dlfs.DLFSRegion;
+import convex.etch.EtchStore;
 import convex.lattice.fs.DLFSLattice;
+import convex.lattice.fs.DLFSNode;
+import convex.lattice.fs.DLFileSystem;
+import convex.lattice.fs.DLPath;
 import convex.lattice.LatticeHost;
 import convex.lattice.Regions;
 import convex.lattice.cursor.AForkableCursor;
@@ -296,6 +304,42 @@ public class DLFSApplicationTest {
 			assertThrows(IllegalStateException.class,() -> drives.drive("home"));
 			assertThrows(IllegalStateException.class,() -> drives.createDrive("other"));
 			assertSame(before,host.cursor().get());
+		}
+	}
+
+	/** The content of a file, as the drive holds it */
+	private static ABlob content(DLFSDrive drive,String path) throws IOException {
+		DLFileSystem files=drive.fileSystem();
+		return DLFSNode.getData(files.getNode((DLPath)files.getPath(path)));
+	}
+
+	@SuppressWarnings("unchecked")
+	@Test void aStagedDrivePersistsItsOwnFilesAndTheApplicationPersistsThemAll() throws Exception {
+		// Below the interval at which content is saved as it is written
+		byte[] megabyte=new byte[1024*1024];
+		for (int i=0;i<megabyte.length;i++) megabyte[i]=(byte)(i*31);
+		try (EtchStore store=EtchStore.createTemp("dlfs-staged-persist");
+				LatticeHost<Index<Keyword,ACell>> host=LatticeHost.create(store)) {
+			host.sync();
+			var staged=host.addApplication(new DLFSApplication(host,OWNER::signData,() -> CVMLong.create(100),
+				DLFSLattice.DEFAULT_MAX_FUTURE_TIMESTAMP_SKEW).fork());
+			var drives=staged.drives(OWNER.getAccountKey());
+			DLFSDrive first=drives.createDrive("first");
+			DLFSDrive second=drives.createDrive("second");
+			Files.write(first.fileSystem().getPath("/a.bin"),megabyte);
+			Files.write(second.fileSystem().getPath("/b.bin"),megabyte);
+			assertInstanceOf(RefDirect.class,content(first,"/a.bin").getRef(0));
+
+			first.persist(host::persist);
+			assertInstanceOf(RefSoft.class,content(first,"/a.bin").getRef(0));
+			assertInstanceOf(RefDirect.class,content(second,"/b.bin").getRef(0),"Another drive keeps its cells");
+
+			staged.persist(host::persist);
+			assertInstanceOf(RefSoft.class,content(second,"/b.bin").getRef(0));
+			assertArrayEquals(megabyte,Files.readAllBytes(second.fileSystem().getPath("/b.bin")));
+			var owners=(AHashMap<ACell,SignedData<ACell>>)staged.value().get(Keywords.FS);
+			assertTrue(owners.get(OWNER.getAccountKey()).checkSignature());
+			assertNull(host.cursor().get().get(Keywords.FS),"Persisting publishes nothing");
 		}
 	}
 }

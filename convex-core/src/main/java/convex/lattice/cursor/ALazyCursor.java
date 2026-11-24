@@ -80,9 +80,13 @@ public abstract class ALazyCursor<V extends ACell> extends ATransformCursor<V,AC
 		return construct(current,value);
 	}
 
-	/** A location that does not exist holds nothing to persist, and persisting constructs none. */
+	/**
+	 * A location that does not exist holds nothing to persist, and persisting constructs
+	 * none. A subclass whose {@link #construct} keeps the value held when given an equal
+	 * one overrides this, to hold the persisted cells.
+	 */
 	@SuppressWarnings("unchecked")
-	@Override protected final ACell persistIn(ACell stored,Persister persister) throws IOException {
+	@Override protected ACell persistIn(ACell stored,Persister persister) throws IOException {
 		Object found=locate(stored);
 		if (found==MISSING || found==null) return stored;
 		V value=(V)found;

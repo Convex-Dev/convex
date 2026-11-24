@@ -40,12 +40,13 @@ import convex.lattice.cursor.ThreeWayMerge;
  * rules as implementation details. {@link LatticeComponent} adapts a supplied lattice
  * when its generic merge and navigation are the intended component behaviour.</p>
  *
- * <p>A component never holds a store. One with working state of its own may persist
- * it explicitly with {@link #persist()}, through a function supplied at construction.
- * Whether and when to persist intermediate working state is the application's decision.
- * Sync reconciles into the destination, whose storage behaviour is its own concern.
- * Components which own a store for their own data, such as DLFS drives, manage it
- * themselves.</p>
+ * <p>A component never holds a store. Its working state is persisted explicitly with
+ * {@link #persist(Persister)}, through a function named at the call, or with
+ * {@link #persist()}, through one supplied at construction. Whether and when to
+ * persist intermediate working state is the application's decision. Sync reconciles
+ * into the destination, whose storage behaviour is its own concern. A component that
+ * saves data of its own as it is written, as a DLFS drive saves file content, is
+ * handed a function for that.</p>
  *
  * @param <V> Value type of the wrapped cursor
  */
@@ -488,6 +489,40 @@ public abstract class ALatticeComponent<V extends ACell> {
 	public V persist() throws IOException {
 		if (persister==null) throw new UnsupportedOperationException(getClass().getSimpleName()+" does not know how to persist");
 		return storage.persist(persister);
+	}
+
+	/**
+	 * Persists this component's working state through the supplied function, without
+	 * publishing it, then the working state of the children it manages
+	 * ({@link #persistChildren}). A component over a working copy of its own switches
+	 * that copy to the persisted cells. One over a path or view persists the value at
+	 * its own place, and the working copy holding that value switches to the persisted
+	 * cells there and nowhere else ({@link convex.lattice.cursor.ACursor#persist}).
+	 * Nothing is signed and no destination changes. Persisting alone supplies no
+	 * retention or durability guarantee.
+	 *
+	 * @param persister Writes cells and returns the equal, persisted value, such as {@code host::persist}
+	 * @return Persisted working value
+	 * @throws IOException If the persister fails; what was persisted before the failure stays persisted
+	 */
+	public V persist(Persister persister) throws IOException {
+		Objects.requireNonNull(persister,"Persister must not be null");
+		V persisted=storage.persist(persister);
+		persistChildren(persister);
+		return persisted;
+	}
+
+	/**
+	 * Persists the working state of the children {@link #syncChildren()} syncs: those
+	 * this component made over working copies of their own. {@link #persist(Persister)}
+	 * calls this after persisting its own storage. The default does nothing. A
+	 * component that overrides {@link #syncChildren()} overrides this for the same
+	 * children, in the same order.
+	 *
+	 * @param persister Writes cells and returns the equal, persisted value
+	 * @throws IOException If the persister fails; earlier children stay persisted and later ones are not reached
+	 */
+	protected void persistChildren(Persister persister) throws IOException {
 	}
 
 }

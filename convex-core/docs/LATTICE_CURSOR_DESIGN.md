@@ -220,10 +220,11 @@ sync, even when a write
 [lands during the save](../../convex-peer/docs/PERSISTENCE.md#ordering).
 
 A `PersistingCursor` persists as part of each changed write instead, so its source
-only ever holds stored cells and nothing beneath it needs to know about persistence.
-As the destination of a fork it persists once per commit, and the fork adopts the
-stored cells the commit returns, so persisting at commit also releases the fork's
-memory. It persists within its source's atomic update: a write that retries persists
+only ever holds stored cells. As the destination of a fork it persists once per
+commit, and the fork adopts the stored cells the commit returns, so persisting at
+commit also releases that fork's memory. It saves nothing before the commit, and a
+fork beneath that fork keeps its own cells until it is persisted or syncs with
+nothing edited. It persists within its source's atomic update: a write that retries persists
 again, finding the cells already stored, and a failed persist fails the write with
 nothing changed. Placed nearest the storage, beneath any signing or stamping view, it
 persists the value as stored. On a cursor written directly, every edit pays for the

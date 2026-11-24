@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add lazy cursors, so a component can create a child's location on its first write and give it a default until then. ([Component-supplied construction](convex-core/docs/LATTICE_CURSOR_DESIGN.md#component-supplied-construction))
 - Let applications on one host view a region another application merges, and use it in their own forks and transactions. ([Composition and sharing](convex-core/docs/LATTICE_APPLICATIONS.md#composition-and-sharing))
 - Add `ComponentChecks`, which tests a lattice component's merge and reconcile against the rules every component keeps. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
+- Let any lattice component save its working copy before publishing it, and release saved data from memory. ([Retention, durability and networking](convex-core/docs/LATTICE_APPLICATIONS.md#retention-durability-and-networking))
 
 ### Changed
 
