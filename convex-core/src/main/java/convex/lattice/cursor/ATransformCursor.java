@@ -1,10 +1,12 @@
 package convex.lattice.cursor;
 
+import java.io.IOException;
 import java.util.Objects;
 import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
+import convex.core.store.Persister;
 import convex.core.util.Utils;
 
 /**
@@ -88,6 +90,47 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 
 	@Override public V updateAndGet(UnaryOperator<V> action) {
 		return view(base.updateAndGet(sourceUpdate(action)));
+	}
+
+	/**
+	 * Persists the value this view reads, where it is: the cursor holding the source
+	 * value switches to the persisted cells at this view's place and keeps the cells
+	 * it holds everywhere else. Nothing is written as a value, so nothing waits for a
+	 * claim, and a view over a read-only cursor refuses.
+	 *
+	 * @param persister Writes cells and returns the equal, persisted value
+	 * @return Value this view then reads, or null if it reads none
+	 * @throws IOException If the persister fails
+	 */
+	@Override public V persist(Persister persister) throws IOException {
+		S stored=base.persist(new Persister() {
+			@SuppressWarnings("unchecked")
+			@Override public <T extends ACell> T persist(T held) throws IOException {
+				return (T)persistIn((S)held,persister);
+			}
+		});
+		return (stored==null)?null:view(stored);
+	}
+
+	/**
+	 * Returns source storage with the value this view reads from it replaced by the
+	 * equal value the persister returns, or the storage as given where the view finds
+	 * no value in it. The result equals the storage given: an implementation signs,
+	 * stamps and constructs nothing.
+	 *
+	 * @param stored Source storage, or null
+	 * @param persister Writes cells and returns the equal, persisted value
+	 * @return Equal source storage holding the persisted cells
+	 * @throws IOException If the persister fails
+	 */
+	@SuppressWarnings("unchecked")
+	protected S persistIn(S stored,Persister persister) throws IOException {
+		if (stored==null) return null;
+		Object found=viewValue(stored);
+		if (found==MISSING || found==null) return stored;
+		V value=(V)found;
+		V persisted=persister.persist(value);
+		return (persisted==value)?stored:write(stored,persisted);
 	}
 
 	@Override public V getAndAccumulate(V value,BinaryOperator<V> action) {

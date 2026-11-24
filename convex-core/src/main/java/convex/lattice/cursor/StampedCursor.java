@@ -1,11 +1,13 @@
 package convex.lattice.cursor;
 
+import java.io.IOException;
 import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
 import convex.core.data.ACell;
 import convex.core.data.prim.CVMLong;
+import convex.core.store.Persister;
 import convex.core.util.Utils;
 
 /**
@@ -56,5 +58,10 @@ public class StampedCursor<V extends ACell> extends ATransformCursor<V, V> {
 
 	@Override protected V write(V current,V value) {
 		return value==null?null:stamp.apply(value,clock.get());
+	}
+
+	/** The stored value is the view's own, and persisting it is no edit, so it keeps its timestamp. */
+	@Override protected V persistIn(V stored,Persister persister) throws IOException {
+		return (stored==null)?null:persister.persist(stored);
 	}
 }

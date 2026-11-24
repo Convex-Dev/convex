@@ -1,10 +1,12 @@
 package convex.lattice.cursor;
 
+import java.io.IOException;
 import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
 import convex.core.data.ACell;
+import convex.core.store.Persister;
 
 /**
  * Atomic view defined by caller-supplied read and write functions.
@@ -40,4 +42,14 @@ public final class ProjectionCursor<S extends ACell,V extends ACell> extends ATr
 
 	@Override protected V view(S stored) { return read.apply(stored); }
 	@Override protected S write(S current,V value) { return write.apply(current,value); }
+
+	/**
+	 * Stores the projected value and leaves the source as it is: a supplied write
+	 * function gives no promise of rebuilding an equal source around equal cells.
+	 */
+	@Override protected S persistIn(S stored,Persister persister) throws IOException {
+		V value=view(stored);
+		if (value!=null) persister.persist(value);
+		return stored;
+	}
 }

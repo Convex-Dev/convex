@@ -1,0 +1,250 @@
+package convex.lattice.cursor;
+
+import static convex.test.HeldCells.assertHeldSoftly;
+import static convex.test.HeldCells.strongCells;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.junit.jupiter.api.Test;
+
+import convex.core.crypto.AKeyPair;
+import convex.core.data.ACell;
+import convex.core.data.AHashMap;
+import convex.core.data.AString;
+import convex.core.data.AVector;
+import convex.core.data.AccountKey;
+import convex.core.data.Blobs;
+import convex.core.data.Index;
+import convex.core.data.Keyword;
+import convex.core.data.Maps;
+import convex.core.data.Sets;
+import convex.core.data.SignedData;
+import convex.core.data.Strings;
+import convex.core.data.Vectors;
+import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
+import convex.core.store.AStore;
+import convex.core.store.Persister;
+import convex.test.Persisters;
+import convex.test.Samples;
+
+/**
+ * Persisting through a view persists the value at the view's own place: the cursor
+ * holding that value switches to the persisted cells there and keeps its cells
+ * everywhere else, and no value changes.
+ */
+public class ViewPersistTest {
+
+	private static final Keyword FS=Keyword.intern("fs");
+	private static final Keyword A=Keyword.intern("a");
+	private static final Keyword B=Keyword.intern("b");
+	private static final Keyword TIME=Keyword.intern("time");
+	private static final AString BIG=Strings.create("big");
+	private static final AString OTHER=Strings.create("other");
+	private static final AKeyPair KEY=AKeyPair.createSeeded(4401);
+
+	private final AStore store=Samples.TEST_STORE;
+	private final List<ACell> inputs=new ArrayList<>();
+	private final List<ACell> outputs=new ArrayList<>();
+
+	/** Persists into the test store, recording what it was given and what it returned */
+	private final Persister recording=new Persister() {
+		@Override public <T extends ACell> T persist(T value) throws IOException {
+			inputs.add(value);
+			T persisted=store.persist(value);
+			outputs.add(persisted);
+			return persisted;
+		}
+	};
+
+	/** Content of several cells, each too large to embed */
+	private static AVector<ACell> drive(long seed) {
+		AVector<ACell> drive=Vectors.empty();
+		for (int i=0;i<5;i++) drive=drive.conj(Blobs.createRandom(new Random(seed*100+i),1000));
+		return drive;
+	}
+
+	private static <T> T result(Future<T> work) {
+		try { return work.get(10,TimeUnit.SECONDS); }
+		catch (Exception e) { throw new AssertionError(e); }
+	}
+
+	@Test void aPathPersistsItsOwnPlaceAndTheRootKeepsItsCellsElsewhere() throws IOException {
+		AHashMap<AString,AVector<ACell>> drives=Maps.of(BIG,drive(1),OTHER,drive(2));
+		Root<Index<Keyword,ACell>> root=Root.create(Index.of(FS,drives));
+		Index<Keyword,ACell> before=root.get();
+		AVector<ACell> other=drives.get(OTHER);
+
+		AVector<ACell> persisted=root.<AVector<ACell>>path(FS,BIG).persist(store);
+
+		assertEquals(before,root.get());
+		assertSame(persisted,RT.getIn(root.get(),FS,BIG));
+		assertHeldSoftly(store,persisted);
+		assertSame(other,RT.getIn(root.get(),FS,OTHER),"Nothing else is persisted or replaced");
+		assertFalse(strongCells(other).isEmpty());
+	}
+
+	@Test void throughAForkAndASignedViewThePlaceIsPersistedInTheWorkingValueAndTheBaseline() throws IOException {
+		AccountKey owner=KEY.getAccountKey();
+		AHashMap<AString,AVector<ACell>> drives=Maps.of(BIG,drive(3),OTHER,drive(4));
+		AHashMap<ACell,ACell> owners=Maps.of(owner,KEY.signData(drives));
+		Root<Index<Keyword,ACell>> root=Root.create(Index.of(FS,owners));
+		var fork=root.fork();
+		var signings=new AtomicInteger();
+		SignedCursor<AHashMap<AString,AVector<ACell>>> owned=SignedCursor.create(
+			fork.<SignedData<AHashMap<AString,AVector<ACell>>>>path(FS,owner),
+			value -> { signings.incrementAndGet(); return KEY.signData(value); });
+		AForkableCursor<AVector<ACell>> big=owned.path(BIG);
+		big.updateAndGet(drive -> drive.conj(Blobs.createRandom(new Random(77),1000)));
+		fork.reconcile((base,own,theirs) -> own);
+		AVector<ACell> other=owned.<AVector<ACell>>path(OTHER).get();
+		Index<Keyword,ACell> before=fork.get();
+
+		big.persist(recording);
+
+		assertEquals(1,signings.get(),"Persisting signs nothing");
+		assertEquals(2,inputs.size(),"The place in the working value, then in the baseline");
+		assertSame(outputs.get(0),big.get());
+		assertHeldSoftly(store,big.get());
+		assertSame(other,owned.<AVector<ACell>>path(OTHER).get(),"Nothing else is persisted or replaced");
+		assertEquals(before,fork.get());
+		assertEquals(before,root.get(),"The destination is not written");
+		assertTrue(fork.<SignedData<ACell>>path(FS,owner).get().checkSignature());
+
+		big.persist(recording);
+		assertSame(outputs.get(0),inputs.get(2),"The working value held the persisted cells");
+		assertSame(outputs.get(1),inputs.get(3),"The baseline held the persisted cells");
+	}
+
+	@Test void aPlaceTheBaselineLacksIsPersistedInTheWorkingValueAlone() throws IOException {
+		Root<AHashMap<AString,AVector<ACell>>> root=Root.create(Maps.empty());
+		var fork=root.fork();
+		fork.updateAndGet(drives -> drives.assoc(BIG,drive(5)));
+
+		fork.<AVector<ACell>>path(BIG).persist(recording);
+
+		assertEquals(1,inputs.size());
+		assertHeldSoftly(store,fork.get().get(BIG));
+		assertEquals(Maps.empty(),root.get());
+	}
+
+	@Test void aSignedViewKeepsItsSignatureAndCallsNoSigner() throws IOException {
+		var root=new Root<SignedData<AVector<ACell>>>();
+		var signed=new AtomicBoolean();
+		SignedCursor<AVector<ACell>> view=SignedCursor.create(root,value -> {
+			assertTrue(signed.compareAndSet(false,true),"Signed more than once");
+			return KEY.signData(value);
+		});
+		view.set(drive(6));
+		SignedData<AVector<ACell>> before=root.get();
+
+		view.persist(store);
+
+		assertEquals(before,root.get());
+		assertNotSame(before,root.get());
+		assertEquals(before.getSignature(),root.get().getSignature());
+		assertTrue(root.get().checkSignature());
+		assertHeldSoftly(store,view.get());
+	}
+
+	@Test void aStampedViewKeepsItsTimestamp() throws IOException {
+		var time=new AtomicLong(1);
+		var root=new Root<AHashMap<Keyword,ACell>>();
+		StampedCursor<AHashMap<Keyword,ACell>> stamped=StampedCursor.create(root,
+			() -> CVMLong.create(time.get()),(value,now) -> value.assoc(TIME,now));
+		stamped.set(Maps.of(A,drive(7)));
+		time.set(2);
+
+		stamped.persist(store);
+
+		assertEquals(CVMLong.ONE,root.get().get(TIME));
+		assertHeldSoftly(store,root.get());
+	}
+
+	@Test void aPlaceThatDoesNotExistPersistsNothingAndIsNotConstructed() throws IOException {
+		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.empty());
+		AHashMap<Keyword,ACell> before=root.get();
+		LazyCursor.<AVector<ACell>>create(root,A,Vectors.empty()).persist(recording);
+		assertSame(before,root.get());
+
+		var absent=new Root<AVector<ACell>>();
+		assertNull(DefaultCursor.create(absent,Vectors.<ACell>empty()).persist(recording));
+		assertNull(absent.get());
+
+		assertNull(root.<AVector<ACell>>path(A).persist(recording));
+		assertSame(before,root.get());
+		assertTrue(inputs.isEmpty());
+	}
+
+	@Test void aPersistingViewPersistsThroughThePersisterGiven() throws IOException {
+		var root=Root.create(Sets.<ACell>of(Blobs.createRandom(new Random(8),1000)));
+		var view=PersistingCursor.create(root,Persisters.failing(new IOException("Not the persister given")));
+
+		view.persist(store);
+
+		assertHeldSoftly(store,root.get());
+	}
+
+	@Test void aProjectionStoresItsValueAndLeavesItsSource() throws IOException {
+		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.of(A,drive(9)));
+		AHashMap<Keyword,ACell> before=root.get();
+		var projection=ProjectionCursor.<AHashMap<Keyword,ACell>,ACell>create(root,
+			map -> map.get(A),(map,value) -> map.assoc(A,value));
+
+		projection.persist(recording);
+
+		assertEquals(List.of(before.get(A)),inputs);
+		assertSame(before,root.get());
+	}
+
+	@Test void anEditLandingDuringThePersistIsKept() throws IOException {
+		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.of(A,drive(10)));
+		var edited=new AtomicBoolean();
+
+		root.<AVector<ACell>>path(A).persist(Persisters.after(value -> {
+			if (edited.compareAndSet(false,true)) root.updateAndGet(map -> map.assoc(B,CVMLong.ONE));
+		},store));
+
+		assertEquals(CVMLong.ONE,root.get().get(B));
+		assertHeldSoftly(store,root.get().get(A));
+	}
+
+	@Test void persistingThroughAViewDoesNotWaitForAClaim() {
+		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.of(A,CVMLong.ZERO,B,drive(11)));
+		try (var other=Executors.newVirtualThreadPerTaskExecutor()) {
+			Transactions.executeExclusively(root.<CVMLong>path(A),draft -> {
+				// Completes inside the callback, so it did not wait for the claim.
+				assertNotNull(result(other.submit(() -> root.<AVector<ACell>>path(B).persist(store))));
+				draft.set(CVMLong.ONE);
+			});
+		}
+		assertEquals(CVMLong.ONE,root.get().get(A));
+		assertHeldSoftly(store,root.get().get(B));
+	}
+
+	@Test void aViewOverAReadOnlyCursorRefuses() {
+		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.of(A,drive(12)));
+		AHashMap<Keyword,ACell> before=root.get();
+
+		assertThrows(ReadOnlyCursorException.class,() -> root.readOnly().<AVector<ACell>>path(A).persist(store));
+
+		assertSame(before,root.get());
+	}
+}

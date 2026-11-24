@@ -195,10 +195,21 @@ persist on the edited value; persisting again only finds the cells already store
 After three attempts the cursor keeps the value as it stands, so writes that never
 pause cannot hold a persist up, and a later persist switches what is then held. A
 fork persists its working value, then its reconciled baseline without taking a claim,
-replacing the baseline only if no sync has moved it meanwhile. Views hold no value of
-their own: to them the persisted value is a write of an equal value, so the cells are
-stored and their source is left to its owner. A read-only view refuses to persist, as
-it refuses any write.
+replacing the baseline only if no sync has moved it meanwhile.
+
+Views hold no value of their own, so a view persists the value at its own place. It
+hands its source the persister narrowed to that place, and the cursor that holds the
+value switches to the persisted cells there and keeps the cells it holds everywhere
+else. To persist a whole working copy, persist the cursor that holds it. This travels
+as a persist, never as a write, because a write of an equal value changes nothing: a
+signed view keeps its key and signature and calls no signer, a stamped view keeps its
+timestamp, and a place that does not exist is not constructed. A projection, whose
+write is a supplied function, stores its value and leaves its source as it is. A
+read-only view refuses to persist, as it refuses any write.
+
+Data structures support this by holding the cells they are given: an assoc returns the
+same structure only for the identical value, and for an equal value in other cells it
+returns an equal structure holding those cells.
 
 Saving a value switches nobody else. A fork is separate storage, so a host sync that
 saves its destination leaves the fork on the cells it already held. A long-lived fork

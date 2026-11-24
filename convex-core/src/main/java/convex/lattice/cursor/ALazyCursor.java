@@ -1,6 +1,9 @@
 package convex.lattice.cursor;
 
+import java.io.IOException;
+
 import convex.core.data.ACell;
+import convex.core.store.Persister;
 
 /**
  * A cursor at a location that its first changed write constructs, with the
@@ -75,5 +78,15 @@ public abstract class ALazyCursor<V extends ACell> extends ATransformCursor<V,AC
 
 	@Override protected final ACell write(ACell current,V value) {
 		return construct(current,value);
+	}
+
+	/** A location that does not exist holds nothing to persist, and persisting constructs none. */
+	@SuppressWarnings("unchecked")
+	@Override protected final ACell persistIn(ACell stored,Persister persister) throws IOException {
+		Object found=locate(stored);
+		if (found==MISSING || found==null) return stored;
+		V value=(V)found;
+		V persisted=persister.persist(value);
+		return (persisted==value)?stored:construct(stored,persisted);
 	}
 }

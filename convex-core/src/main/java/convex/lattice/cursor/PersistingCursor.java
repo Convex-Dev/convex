@@ -53,4 +53,9 @@ public final class PersistingCursor<V extends ACell> extends ATransformCursor<V,
 			throw new StoreException("Unable to persist a written value",e);
 		}
 	}
+
+	/** An explicit persist goes through the persister it names, not this view's own. */
+	@Override protected V persistIn(V stored,Persister persister) throws IOException {
+		return (stored==null)?null:persister.persist(stored);
+	}
 }

@@ -262,8 +262,8 @@ public abstract class ACursor<V extends ACell> {
 	 * the cursor keeps the value as it stands, so writes that never pause cannot hold
 	 * this up, and a later persist switches what is then held. The cursor knows no
 	 * store. Only a cursor that holds a value switches: a {@link Root} and a fork do.
-	 * A view holds no value of its own and, as with any write of an equal value, leaves
-	 * its source as it is, so the cells are stored but the source keeps what it holds.
+	 * A view holds no value of its own: it persists the value at its own place, and the
+	 * cursor holding that value switches to the persisted cells there and nowhere else.
 	 *
 	 * @param persister Writes cells and returns the equal, persisted value
 	 * @return Value now held: persisted unless the attempts ran out; null if the cursor holds none
