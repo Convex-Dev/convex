@@ -207,9 +207,8 @@ timestamp, and a place that does not exist is not constructed. A projection, who
 write is a supplied function, stores its value and leaves its source as it is. A
 read-only view refuses to persist, as it refuses any write.
 
-Data structures support this by holding the cells they are given: an assoc returns the
-same structure only for the identical value, and for an equal value in other cells it
-returns an equal structure holding those cells.
+Data structures support this by holding the cells they are given: an assoc of an
+equal value in other cells returns an equal structure holding those cells.
 
 Saving a value switches nobody else. A fork is separate storage, so a host sync that
 saves its destination leaves the fork on the cells it already held. A long-lived fork
