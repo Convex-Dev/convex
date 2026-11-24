@@ -687,7 +687,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 				// just add entry at this position
 				return new Index<K, V>(getDepth(), e, (Ref[]) children, mask, count + 1);
 			}
-			if (entry == e) return this;
+			if (sameEntry(entry, e)) return this;
 
 			// swap entry, no need to change count
 			return new Index<K, V>(getDepth(), e, (Ref[]) children, mask, count);
@@ -769,7 +769,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 			if (newKeyLength==node.getDepth()) {
 				if (node.entry==null) {
 					result=new Index<K,V>(node.getDepth(),e,(Ref[])node.children,node.mask,node.count+1);
-				} else if (node.entry==e) {
+				} else if (sameEntry(node.entry,e)) {
 					result=node;
 				} else {
 					result=new Index<K,V>(node.getDepth(),e,(Ref[])node.children,node.mask,node.count);
@@ -996,6 +996,24 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 	@Override
 	protected MapEntry<K, V> getEntryByHash(Hash hash) {
 		throw new UnsupportedOperationException();
+	}
+
+	/** Whether an entry given to assoc has the identical key and the identical value as the entry held. */
+	private static <K extends ACell, V extends ACell> boolean sameEntry(MapEntry<K, V> held, MapEntry<K, V> e) {
+		if (held == e) return true;
+		return identical(held.getKeyRef(), e.getKeyRef()) && identical(held.getValueRef(), e.getValueRef());
+	}
+
+	/** Whether two references hold the identical object. Reads nothing from a store. */
+	private static <T extends ACell> boolean identical(Ref<T> held, Ref<T> given) {
+		if (held == given) return true;
+		// Not read back: a value that has left memory cannot be the object the other reference holds
+		if (unloaded(held) || unloaded(given)) return false;
+		return held.getValue() == given.getValue();
+	}
+
+	private static boolean unloaded(Ref<?> ref) {
+		return (ref instanceof RefSoft<?> soft) && !soft.hasReference();
 	}
 
 	private static long effectiveLength(ABlobLike<?> prefix) {
