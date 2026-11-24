@@ -1004,10 +1004,10 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 		return identical(held.getKeyRef(), e.getKeyRef()) && identical(held.getValueRef(), e.getValueRef());
 	}
 
-	/** Whether two references hold the identical object. Reads nothing from a store. */
+	/** Whether two references are known, without a store read, to hold the identical object. */
 	private static <T extends ACell> boolean identical(Ref<T> held, Ref<T> given) {
 		if (held == given) return true;
-		// Not read back: a value that has left memory cannot be the object the other reference holds
+		// Not read back: an unloaded reference counts as a change, though a read might find the identical object
 		if (unloaded(held) || unloaded(given)) return false;
 		return held.getValue() == given.getValue();
 	}
