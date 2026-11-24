@@ -240,6 +240,7 @@ public class MapLeaf<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		for (int i = 0; i < len; i++) {
 			MapEntry<K, V> me = entries[i];
 			if (Cells.equals(me.getKey(), key)) {
+				// The key held stays, whichever equal object was given: a fresh key object must not defeat the no-change case
 				MapEntry<K, V> newEntry = me.withValue(value);
 				// Only the identical value is no change: an equal value in other cells is held as given
 				if (me == newEntry) return this;

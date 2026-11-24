@@ -416,6 +416,8 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 			// child exists, so assoc in new ref at lower shift level
 			AHashMap<K, V> child = children[i].getValue();
 			AHashMap<K, V> newChild = child.assocRef(keyRef, value);
+			// Compared as objects: a loaded child's own reference is not the one this tree holds
+			if (child == newChild) return this;
 			return replaceChild(i, newChild.getRef());
 		}
 	}

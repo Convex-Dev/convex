@@ -5,18 +5,22 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
+import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Random;
 
 import org.junit.jupiter.api.Test;
 
 import convex.core.data.prim.CVMLong;
 import convex.core.store.MemoryStore;
+import convex.etch.EtchStore;
 
 /**
  * Which cells a hash map holds after an assoc. Only the identical value is no change;
  * an equal value in other cells replaces the cells held, so that a holder can switch
- * to a persisted copy of the same data.
+ * to a persisted copy of the same data. A key is matched by value and the map keeps
+ * the key it holds.
  */
 public class MapAssocCellsTest {
 
@@ -42,6 +46,45 @@ public class MapAssocCellsTest {
 				ACell key=CVMLong.create(i);
 				assertSame(map,map.assoc(key,map.get(key)));
 				assertSame(persisted,persisted.assoc(key,persisted.get(key)));
+			}
+		}
+	}
+
+	/** A map read back from a store returns itself too, whatever reference the tree holds each child by */
+	@Test public void assocOfTheIdenticalValueReturnsTheSameMapLoadedFromAStore() throws IOException {
+		int[] sizes={1,MapLeaf.MAX_ENTRIES,MapLeaf.MAX_ENTRIES+1,MAX_SIZE};
+		ArrayList<Hash> hashes=new ArrayList<>();
+		File file;
+		try (EtchStore store=EtchStore.createTemp("map-assoc-cells")) {
+			file=store.getFile();
+			for (int size:sizes) hashes.add(store.persist(map(size)).getHash());
+			store.flush();
+		}
+		try (EtchStore store=EtchStore.create(file)) {
+			for (int n=0;n<sizes.length;n++) {
+				AHashMap<ACell,ACell> loaded=store.<AHashMap<ACell,ACell>>refForHash(hashes.get(n)).getValue();
+				for (int i=0;i<sizes[n];i++) {
+					ACell key=CVMLong.create(i);
+					assertSame(loaded,loaded.assoc(key,loaded.get(key)),"size "+sizes[n]+" key "+i);
+				}
+			}
+		}
+	}
+
+	@Test public void assocUnderAnEqualKeyInOtherCellsKeepsTheKeyHeld() {
+		for (int size=1;size<=MAX_SIZE;size++) {
+			AHashMap<ACell,ACell> map=Maps.empty();
+			for (int i=0;i<size;i++) map=map.assoc(value(2000+i),value(i));
+			for (int i=0;i<size;i++) {
+				ACell held=map.getEntry(value(2000+i)).getKey();
+				ACell copy=value(2000+i);
+				assertNotSame(held,copy);
+
+				// The identical value: no change, whichever object names the key
+				assertSame(map,map.assoc(copy,map.get(held)));
+
+				AHashMap<ACell,ACell> result=map.assoc(copy,value(3000+i));
+				assertSame(held,result.getEntry(copy).getKey());
 			}
 		}
 	}
