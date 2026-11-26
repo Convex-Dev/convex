@@ -134,7 +134,10 @@ public class SigningServiceTest {
 			try (LatticeHost<Index<Keyword, ACell>> host = LatticeHost.create(store)) {
 				SigningApplication app = new SigningApplication(host, peerKP);
 				pk = app.signing.createKey(alice, s("pass"));
+				var record = app.signing.value();
+				assertNull(store.refForHash(record.getHash()));
 				app.signing.persist(host::persist);
+				assertNotNull(store.refForHash(record.getHash()), "Persisting stores the record");
 				assertNull(store.getRootData(), "Persisting the working copy retains no root");
 				app.sync();
 			}

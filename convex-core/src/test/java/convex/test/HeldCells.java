@@ -1,5 +1,6 @@
 package convex.test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -67,6 +68,32 @@ public final class HeldCells {
 			if (child!=null) checked+=checkSoft(store,child,seen);
 		}
 		return checked;
+	}
+
+	/**
+	 * The whole value can be read from this store: its top cell by hash, then every
+	 * cell below it, each read through the store. A cell the store lacks fails the read.
+	 */
+	public static void assertReadableFrom(AStore store,ACell expected) {
+		Ref<ACell> top=store.refForHash(expected.getHash());
+		assertNotNull(top,"Top cell not in the store");
+		ACell read=top.getValue();
+		assertEquals(expected,read);
+		assertTrue(readAll(read,new HashSet<>())>0,"Nothing to read");
+	}
+
+	private static int readAll(ACell cell,Set<Hash> seen) {
+		int read=0;
+		for (int i=0;i<Cells.refCount(cell);i++) {
+			Ref<ACell> ref=Cells.getRef(cell,i);
+			if (!ref.isEmbedded()) {
+				if (!seen.add(ref.getHash())) continue;
+				read++;
+			}
+			ACell child=ref.getValue();
+			if (child!=null) read+=readAll(child,seen);
+		}
+		return read;
 	}
 
 	/** Whether this cell is the target or leads to it through strong references. */

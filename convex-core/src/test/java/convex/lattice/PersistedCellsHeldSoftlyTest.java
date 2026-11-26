@@ -2,6 +2,7 @@ package convex.lattice;
 
 import static convex.test.HeldCells.assertHeldSoftly;
 import static convex.test.HeldCells.assertOnlyStrongAround;
+import static convex.test.HeldCells.assertReadableFrom;
 import static convex.test.HeldCells.strongCells;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -17,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
@@ -58,6 +60,7 @@ public class PersistedCellsHeldSoftlyTest {
 	private static final CVMLong GROUP=CVMLong.create(0);
 	private static final Keyword SIGNED=Keyword.intern("signed");
 	private static final Keyword CHILD=Keyword.intern("child");
+	private static final AKeyPair SIGNER=AKeyPair.createSeeded(1234);
 
 	private EtchStore store=Samples.TEST_STORE;
 
@@ -188,6 +191,32 @@ public class PersistedCellsHeldSoftlyTest {
 			}))));
 	}
 
+	/** One way of binding a component to storage: sharing it, or over a working copy of its own. */
+	private record Binding(String name,boolean ownCopy,Function<LatticeHost<AHashMap<ACell,ACell>>,Working> bind) {
+		@Override public String toString() { return name; }
+	}
+
+	static Stream<Binding> bindings() {
+		return Stream.of(
+			new Binding("live over the host root",false,host -> new Working(host.cursor())),
+			new Binding("over a path",false,host -> new Working(host.cursor().path(CHILD))),
+			new Binding("over a map entry",false,host -> new Working(new MapComponent<>(host.cursor()).entry(CHILD))),
+			new Binding("over a signed view",false,host -> new Working(signed(host))),
+			new Binding("over a root of its own",true,host -> new Working(Cursors.root(host.cursor().get()))),
+			new Binding("over a fork",true,host -> new Working(host.cursor().fork())),
+			new Binding("over a fork of a path",true,host -> new Working(host.cursor().<AHashMap<ACell,ACell>>path(CHILD).fork())),
+			new Binding("over a fork of a fork",true,host -> new Working(host.cursor().fork().fork())),
+			new Binding("over a fork of a signed view",true,host -> new Working(signed(host).fork())),
+			new Binding("made by fork()",true,host -> new Working(host.cursor()).fork()),
+			new Binding("made by fork() of a forked component",true,host -> new Working(host.cursor().fork()).fork()));
+	}
+
+	/** A signing view of the value in the host's signed slot. */
+	private static AForkableCursor<AHashMap<ACell,ACell>> signed(LatticeHost<AHashMap<ACell,ACell>> host) {
+		AForkableCursor<SignedData<AHashMap<ACell,ACell>>> slot=new MapComponent<>(host.cursor()).entry(SIGNED);
+		return SignedCursor.create(slot,SIGNER);
+	}
+
 	/** One way of writing a whole value. */
 	private record Write(String name,BiConsumer<AForkableCursor<AHashMap<ACell,ACell>>,AHashMap<ACell,ACell>> action) {
 		@Override public String toString() { return name; }
@@ -212,6 +241,10 @@ public class PersistedCellsHeldSoftlyTest {
 		Working(AForkableCursor<AHashMap<ACell,ACell>> cursor) {
 			super(cursor);
 		}
+
+		@Override public Working rebind(AForkableCursor<AHashMap<ACell,ACell>> cursor) { return new Working(cursor); }
+
+		@Override public Working fork() { return rebind(storage.fork()); }
 
 		void edit(long seed) {
 			cursor().updateAndGet(root -> with(root,seed));
@@ -571,15 +604,35 @@ public class PersistedCellsHeldSoftlyTest {
 		assertTrue(holds(application.child.held(),9001));
 	}
 
-	@Test void persistingBeforeASyncSavesTheWorkingCopyAndPublishesNothing() throws IOException {
-		var host=savedHost();
-		var component=new Working(host.cursor().fork());
+	@ParameterizedTest(name="{0}")
+	@MethodSource("bindings")
+	void persistingAComponentStoresItsWholeStateHoweverItIsBound(Binding binding) throws IOException {
+		var host=LatticeHost.create(tree().assoc(CHILD,tree()),hostStore());
+		signed(host).set(tree());
+		host.sync();
+		var retained=store.getRootData();
+		Working component=binding.bind().apply(host);
 		component.edit(9000);
+		var state=component.held();
+		var destination=host.cursor().get();
+		assertNull(store.refForHash(blob(9000).getHash()),"The edit is not yet in the store");
 
 		component.persist(host::persist);
 
+		assertEquals(state,component.held(),"The same state");
 		assertHeldSoftly(store,component.held());
-		assertFalse(holds(host.cursor().get(),9000),"Persisting publishes nothing");
+		if (binding.ownCopy()) assertSame(destination,host.cursor().get(),"Persisting a working copy publishes nothing");
+		else assertEquals(destination,host.cursor().get(),"The shared storage keeps its value");
+		assertEquals(retained,store.getRootData(),"Persisting retains no root");
+		assertReadableAfterReopening(state);
+	}
+
+	/** Closes the store and reads the value back from its file alone. */
+	private void assertReadableAfterReopening(ACell value) throws IOException {
+		File file=store.getFile();
+		store.close();
+		store=EtchStore.create(file);
+		assertReadableFrom(store,value);
 	}
 
 	@Test void onePersistReachesAnApplicationAndTheChildrenItManages() throws IOException {
@@ -613,21 +666,6 @@ public class PersistedCellsHeldSoftlyTest {
 		assertTrue(holds(component.held(),9000));
 		assertSame(elsewhere,host.cursor().get().get(GROUP),"The rest of the root keeps its cells");
 		assertFalse(strongCells(elsewhere).isEmpty());
-	}
-
-	@Test void aComponentOverAMapEntryPersistsItsOwnPlace() throws IOException {
-		AHashMap<ACell,ACell> start=tree().assoc(CHILD,tree());
-		var host=LatticeHost.create(start,hostStore());
-		host.sync();
-		AForkableCursor<AHashMap<ACell,ACell>> entry=new MapComponent<>(host.cursor()).entry(CHILD);
-		var component=new Working(entry);
-		component.edit(9000);
-		assertFalse(strongCells(component.held()).isEmpty());
-
-		component.persist(host::persist);
-
-		assertHeldSoftly(store,component.held());
-		assertTrue(holds(component.held(),9000));
 	}
 
 	@Test void aFailingChildFailsThePersistAfterTheParentIsPersisted() throws IOException {
@@ -695,6 +733,18 @@ public class PersistedCellsHeldSoftlyTest {
 	}
 
 	// ===== Persist: the holder switches to the saved cells =====
+
+	@Test void persistingTheHostAsAComponentStoresItsRootSwitchesItAndRetainsNothing() throws IOException {
+		var host=LatticeHost.create(tree(),hostStore());
+		var state=host.cursor().get();
+
+		host.persist(store);
+
+		assertEquals(state,host.cursor().get());
+		assertHeldSoftly(store,host.cursor().get());
+		assertNull(store.getRootData(),"Persisting retains no root");
+		assertReadableAfterReopening(state);
+	}
 
 	@Test void persistingARootSwitchesItToTheSavedCells() throws IOException {
 		Root<AHashMap<ACell,ACell>> root=Cursors.root(tree());

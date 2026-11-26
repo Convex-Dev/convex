@@ -2,7 +2,6 @@ package convex.lattice;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -33,7 +32,6 @@ import convex.lattice.generic.OwnerKeyLattice;
 import convex.lattice.generic.OwnerLattice;
 import convex.lattice.generic.SetLattice;
 import convex.lattice.generic.SignedLattice;
-import convex.test.Persisters;
 import convex.test.lattice.ComponentChecks;
 
 /** Properties of composition: selection, isolation, convergence and shared state. */
@@ -679,13 +677,17 @@ class KeyedRegionsTest {
 		var store=new MemoryStore();
 		var host=LatticeHost.create(store);
 		var app=new TestRegions(host);
-		ASet<CVMLong> members=Sets.of(1,2,3);
-		app.members(A).merge(members);
-		var persisted=new ArrayList<ACell>();
+		// Too large to embed, so the store holds it under its own hash
+		ASet<CVMLong> members=Sets.empty();
+		for (long i=0;i<200;i++) members=members.include(CVMLong.create(1000+i));
+		var region=app.members(A);
+		region.merge(members);
+		assertNull(store.refForHash(members.getHash()));
 
-		app.persist(Persisters.after(persisted::add,store));
+		app.persist(host::persist);
 
-		assertTrue(persisted.contains(members),"The region's working copy is persisted");
+		assertNotNull(store.refForHash(members.getHash()),"The region's working copy is in the store");
+		assertEquals(members,region.value());
 		assertTrue(host.cursor().get().isEmpty(),"Persisting publishes nothing");
 	}
 

@@ -123,6 +123,25 @@ public class ContactRecordsTest {
 		}
 	}
 
+	@Test void persistingTheApplicationStoresItsContactRecordsWithoutSigningOrPublishing() throws Exception {
+		try (var store=new MemoryStore();
+				var host=LatticeHost.create(store)) {
+			var application=alice(host);
+			application.contacts().contacted(BOB,Strings.create("tcp://bob.example:18888"));
+			application.contacts().failed(CAROL);
+			var records=application.contacts().value();
+			var root=host.cursor().get();
+			assertNull(store.refForHash(records.getHash()));
+
+			application.persist(host::persist);
+
+			assertNotNull(store.refForHash(records.getHash()),"The contact records are in the store");
+			assertEquals(records,application.contacts().value());
+			assertEquals(0,signatures.get(),"Persisting signs nothing");
+			assertEquals(root,host.cursor().get(),"Persisting publishes nothing");
+		}
+	}
+
 	@Test void aNodeWithoutAKeyKeepsNoContactRecords() {
 		var host=LatticeHost.create();
 		var relay=host.addApplication(P2PApplication.connect(P2PLattice.ROOT,host));
