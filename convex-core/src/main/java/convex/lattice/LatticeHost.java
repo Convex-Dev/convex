@@ -280,15 +280,18 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	}
 
 	/**
-	 * Persists the current root value without changing the cursor or publishing.
-	 * Unlike a component's working state, the root stays on its current cells until
-	 * {@link #sync()} switches it to persisted ones.
+	 * Persists the root through the host store, as {@link #persist(Persister)} does
+	 * through a function given: the root switches to the persisted cells, so they need
+	 * not stay in memory. Publishes nothing and retains no root. Without a store the
+	 * root is left as it is.
 	 *
-	 * @return Persisted current root value
+	 * @return Root value now held
 	 * @throws IOException If persistence fails
 	 */
 	public V persist() throws IOException {
-		return persist(cursor().get());
+		// Named as a Persister: a bare method reference also fits persist(value)
+		Persister own=this::persist;
+		return persist(own);
 	}
 
 	/**

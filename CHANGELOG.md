@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep each lattice component's storage behind its domain operations, and give defaults only through lazy cursors; see [Composition and sharing](convex-core/docs/LATTICE_APPLICATIONS.md#composition-and-sharing) when upgrading.
 - Merge mail through its `Mail` and `Mailbox` components, which take the receipt authoriser; the mail lattice classes are removed. ([Lattice mail](docs/proposals/lattice-mail.md#merge-rule))
 - A lattice component's `merge` takes a value of any type and ignores one it does not accept. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
+- `LatticeHost.persist()` switches the host root to its stored cells, so they can leave memory before the next host sync. ([Persistence](convex-peer/docs/PERSISTENCE.md#logical-publication-and-durability))
 - Name the function a lattice component's working copy is persisted through at each `persist` call; the component base classes no longer take one at construction. ([Retention, durability and networking](convex-core/docs/LATTICE_APPLICATIONS.md#retention-durability-and-networking))
 
 ### Fixed

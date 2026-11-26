@@ -734,11 +734,11 @@ public class PersistedCellsHeldSoftlyTest {
 
 	// ===== Persist: the holder switches to the saved cells =====
 
-	@Test void persistingTheHostAsAComponentStoresItsRootSwitchesItAndRetainsNothing() throws IOException {
+	@Test void persistingTheHostStoresItsRootSwitchesItAndRetainsNothing() throws IOException {
 		var host=LatticeHost.create(tree(),hostStore());
 		var state=host.cursor().get();
 
-		host.persist(store);
+		host.persist();
 
 		assertEquals(state,host.cursor().get());
 		assertHeldSoftly(store,host.cursor().get());

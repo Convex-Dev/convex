@@ -1,7 +1,9 @@
 package convex.lattice;
 
+import static convex.test.HeldCells.assertHeldSoftly;
+import static convex.test.HeldCells.strongCells;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -21,7 +23,6 @@ import convex.core.data.ACell;
 import convex.core.data.ASet;
 import convex.core.data.Blobs;
 import convex.core.data.Keyword;
-import convex.core.data.RefSoft;
 import convex.core.data.Sets;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.AStore;
@@ -75,20 +76,20 @@ public class HostStoresTest {
 	}
 
 	@Test
-	public void testLocalStorePersistenceDoesNotMoveCursor() throws Exception {
+	public void testLocalStorePersistenceSwitchesTheRootToStoredCells() throws Exception {
 		// This contract only adds cells: it does not need a private root or file.
 		EtchStore store=Samples.TEST_STORE;
 		LatticeHost<ASet<ACell>> root=LatticeHost.create(SetLattice.create().zero(),store);
 		ABlob blob=Blobs.createRandom(new Random(1234),5000);
 		root.cursor().updateAndGet(values->values.include(blob));
 		ASet<ACell> before=root.cursor().get();
+		assertFalse(strongCells(before).isEmpty(),"A fresh write is held in memory");
 
 		ASet<ACell> persisted=root.persist();
 
-		assertSame(before,root.cursor().get(),"store persistence must not move the cursor");
+		assertSame(persisted,root.cursor().get(),"The root holds the stored cells");
 		assertEquals(before,persisted);
-		ABlob persistedBlob=(ABlob)persisted.getRef(0).getValue();
-		assertInstanceOf(RefSoft.class,persistedBlob.getRef(0));
+		assertHeldSoftly(store,root.cursor().get());
 		assertSame(store,root.store());
 	}
 
@@ -196,8 +197,9 @@ public class HostStoresTest {
 			var blob=Blobs.createRandom(new Random(7310),5000);
 			var updated=initial.include(blob);
 			fresh.cursor().set(updated);
-			assertEquals(updated,fresh.persist());
-			assertSame(updated,fresh.cursor().get(),"Persist does not replace the working cursor");
+			var persisted=fresh.persist();
+			assertEquals(updated,persisted);
+			assertSame(persisted,fresh.cursor().get(),"Persist switches the root to the stored cells");
 			var branch=blob.getRef(0);
 			assertEquals(branch.getValue(),store.refForHash(branch.getHash()).getValue());
 			assertEquals(initial,store.getRootData(),"Persist stores cells without selecting the root");
