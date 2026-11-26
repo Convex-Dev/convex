@@ -665,8 +665,8 @@ rather than before: a sync that merges changes from both sides builds new cells,
 which stay in memory until the next persist. An unchanged copy also adopts its
 destination's saved cells on a later sync
 ([cursor persistence](LATTICE_CURSOR_DESIGN.md#persistence)). A component holds no
-store and no persistence function: each call names the one to persist through.
-Whether and when to persist a working copy is the application's policy.
+store, and each `persist` call names the function its working copy is persisted
+through. Whether and when to persist a working copy is the application's policy.
 
 An application can instead persist at each sync by forking from a persisting view,
 `super(PersistingCursor.create(host.cursor(), host::persist).fork())`. Each commit
