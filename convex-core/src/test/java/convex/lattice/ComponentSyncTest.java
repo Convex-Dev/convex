@@ -50,7 +50,7 @@ class ComponentSyncTest {
 		private final SetComponent<CVMLong> items;
 
 		Record(AForkableCursor<AHashMap<Keyword,ACell>> cursor,Supplier<CVMLong> clock) {
-			super(cursor,Maps.empty(),clock,null);
+			super(cursor,Maps.empty(),clock);
 			this.clock=clock;
 			items=new SetComponent<>(new MapComponent<>(cursor()).entry(VALUE));
 		}
@@ -190,7 +190,7 @@ class ComponentSyncTest {
 		});
 		var record=new ATimestampedComponent<AHashMap<Keyword,ACell>>(signed,Maps.empty(),() -> {
 			throw new AssertionError("Sync of a live view must not read the clock");
-		},null) {};
+		}) {};
 		var items=DefaultCursor.create(record.cursor().path(VALUE),Sets.empty());
 		var view=new ALatticeComponent<>(items) {};
 		assertSame(items.get(),view.sync());

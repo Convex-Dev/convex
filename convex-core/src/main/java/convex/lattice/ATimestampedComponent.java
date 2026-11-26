@@ -10,7 +10,6 @@ import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
-import convex.core.store.Persister;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.StampedCursor;
@@ -58,10 +57,9 @@ public abstract class ATimestampedComponent<V extends AMap<Keyword,ACell>> exten
 	 * @param empty The record read while the storage is absent, an empty hash map or index,
 	 *        which also sets which of the two this component's records are
 	 * @param clock Supplies the {@code :timestamp} for each changed edit
-	 * @param persister Persists the working state, or null if it is never persisted
 	 */
-	protected ATimestampedComponent(AForkableCursor<V> storage,V empty,Supplier<CVMLong> clock,Persister persister) {
-		super(storage,persister);
+	protected ATimestampedComponent(AForkableCursor<V> storage,V empty,Supplier<CVMLong> clock) {
+		super(storage);
 		if (!(empty instanceof AHashMap || empty instanceof Index)) {
 			throw new IllegalArgumentException("A timestamped record is a hash map or an index");
 		}

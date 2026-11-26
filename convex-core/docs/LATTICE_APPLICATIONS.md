@@ -639,10 +639,9 @@ barrier. It excludes private application drafts and writes arriving after that
 snapshot. A failed barrier does not roll back publication already performed.
 
 Component `sync()` reconciles working state into its immediate destination. It
-does not persist intermediate working state, even when the component was given a
-persistence function. The destination owns its update behaviour, which may include
-signing or storage writes. An extender may add persistence to its own sync
-policy.
+does not persist intermediate working state. The destination owns its update
+behaviour, which may include signing or storage writes. An extender may add
+persistence to its own sync policy.
 
 Any component can persist its working state explicitly with `persist(persister)`,
 naming the function to persist through, normally `host::persist`. A component over
@@ -661,12 +660,13 @@ snapshot and completing the store's durability barrier.
 A host save does not switch a separate working copy's cells, so a long-lived
 working copy keeps what is written to it in memory until it is persisted. An
 application that saves through its host can call `persist(host::persist)` on
-itself afterwards. An unchanged copy also adopts its destination's saved cells on
-a later sync ([cursor persistence](LATTICE_CURSOR_DESIGN.md#persistence)). A
-component holds no store. One given a persistence function at construction, as
-with `super(host.cursor().fork(), host::persist)`, can also call `persist()`,
-which persists its own working copy through that function and refuses without
-one. Whether and when to persist a working copy is the application's policy.
+itself afterwards. To release a copy's memory each cycle, persist after its sync
+rather than before: a sync that merges changes from both sides builds new cells,
+which stay in memory until the next persist. An unchanged copy also adopts its
+destination's saved cells on a later sync
+([cursor persistence](LATTICE_CURSOR_DESIGN.md#persistence)). A component holds no
+store and no persistence function: each call names the one to persist through.
+Whether and when to persist a working copy is the application's policy.
 
 An application can instead persist at each sync by forking from a persisting view,
 `super(PersistingCursor.create(host.cursor(), host::persist).fork())`. Each commit

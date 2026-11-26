@@ -636,8 +636,8 @@ component is one constructed over a fork of its destination, `destination.fork()
 and a component fork is `rebind(storage.fork())`, the same class over a forked
 cursor. There is no second constructor form and no ownership flag. Applications
 follow the same rule: one holding a private copy of the root is built over
-`host.cursor().fork()` with `host::persist`, and no application constructor takes
-a host.
+`host.cursor().fork()`, and no application constructor takes a host or a
+persistence function.
 
 `sync()` publishes the bound storage with the component's own reconciliation,
 `storage.reconcile` given its `reconcile(base, own, other)`. On a fork that reconciles and publishes into

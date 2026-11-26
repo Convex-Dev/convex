@@ -20,7 +20,6 @@ import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.MemoryStore;
-import convex.core.store.Persister;
 import convex.lattice.cursor.AForkableCursor;
 
 class LocalComponentTest {
@@ -35,15 +34,10 @@ class LocalComponentTest {
 	/** A minimal service whose signer counts signatures and whose clock the test sets. */
 	private static final class Notes extends ALocalComponent {
 		Notes(AForkableCursor<Index<Keyword,ACell>> root,Keyword service,AtomicInteger signatures,AtomicLong time) {
-			this(root,service,signatures,time,null);
-		}
-
-		Notes(AForkableCursor<Index<Keyword,ACell>> root,Keyword service,AtomicInteger signatures,AtomicLong time,
-				Persister persister) {
 			super(root,service,KEY.getAccountKey(),value -> {
 				signatures.incrementAndGet();
 				return KEY.signData(value);
-			},() -> CVMLong.create(time.get()),persister);
+			},() -> CVMLong.create(time.get()));
 		}
 
 		void put(Keyword key,long value) {
@@ -171,11 +165,11 @@ class LocalComponentTest {
 		var host=LatticeHost.create(store);
 		var root=host.cursor().get();
 		var signatures=new AtomicInteger();
-		var notes=new Notes(host.cursor(),ALPHA,signatures,new AtomicLong(10),host::persist);
+		var notes=new Notes(host.cursor(),ALPHA,signatures,new AtomicLong(10));
 		ABlob blob=Blobs.createRandom(new Random(7531),1000);
 		notes.put(A,blob);
 
-		var persisted=notes.persist();
+		var persisted=notes.persist(host::persist);
 		assertNotNull(store.refForHash(blob.getHash()));
 		assertEquals(0,signatures.get());
 		assertSame(root,host.cursor().get());
@@ -184,10 +178,5 @@ class LocalComponentTest {
 		notes.sync();
 		assertEquals(1,signatures.get());
 		assertEquals(persisted,slot(host.cursor().get()).getValue().get(ALPHA));
-	}
-
-	@Test void persistNeedsAFunction() {
-		var notes=new Notes(LatticeHost.create().cursor(),ALPHA,new AtomicInteger(),new AtomicLong(10));
-		assertThrows(UnsupportedOperationException.class,notes::persist);
 	}
 }

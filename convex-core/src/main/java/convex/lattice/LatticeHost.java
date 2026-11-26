@@ -287,7 +287,6 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 * @return Persisted current root value
 	 * @throws IOException If persistence fails
 	 */
-	@Override
 	public V persist() throws IOException {
 		return persist(cursor().get());
 	}

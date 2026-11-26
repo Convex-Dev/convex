@@ -30,6 +30,7 @@ import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
 import convex.lattice.cursor.StampedCursor;
 import convex.lattice.cursor.Transactions;
+import convex.test.Persisters;
 
 /**
  * Transactions on lattice components, one behaviour per test. A bank holds branch
@@ -498,7 +499,7 @@ class TransactionBehaviourTest {
 		assertThrows(ReadOnlyCursorException.class,() -> exclusive.cursor().set(Maps.empty()));
 		assertThrows(ReadOnlyCursorException.class,exclusive::sync);
 		assertThrows(UnsupportedOperationException.class,exclusive::fork);
-		assertThrows(UnsupportedOperationException.class,exclusive::persist);
+		assertThrows(ReadOnlyCursorException.class,() -> exclusive.persist(Persisters.UNCHANGED));
 		assertThrows(UnsupportedOperationException.class,() -> exclusive.merge(Maps.empty()));
 		assertSame(before,bank.value());
 	}

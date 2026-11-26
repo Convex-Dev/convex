@@ -850,11 +850,11 @@ class PeerApplication extends ALatticeApplication<Index<Keyword, ACell>> {
 
     PeerApplication(LatticeHost<Index<Keyword, ACell>> host, AKeyPair peerKeyPair) {
         super(host.cursor());
-        signing = new SigningService(cursor(), peerKeyPair, Utils::getCurrentTimestampCell, host::persist);
+        signing = new SigningService(cursor(), peerKeyPair, Utils::getCurrentTimestampCell);
     }
 
     @Override
-    public Index<Keyword, ACell> merge(Index<Keyword, ACell> incoming) {
+    public Index<Keyword, ACell> merge(ACell incoming) {
         return cursor().get();  // a peer's :local slot is never taken from other nodes
     }
 
@@ -873,7 +873,7 @@ List<AccountKey> keys = app.signing.listKeys(Strings.create("did:key:alice"));
 
 ### Durability
 
-Until synced into a host that retains its root, the record exists only in the service's private copy. `persist()` writes that copy's cells to the host's store through the function supplied at construction, without signing or publishing it; the record survives a restart only once synced and checkpointed. Each key operation is a separate edit, so an application wanting every key durable before answering syncs and checkpoints after each one.
+Until synced into a host that retains its root, the record exists only in the service's private copy. `persist(host::persist)` writes that copy's cells to the host's store, without signing or publishing it; the record survives a restart only once synced and checkpointed. Each key operation is a separate edit, so an application wanting every key durable before answering syncs and checkpoints after each one.
 
 ### Concurrency
 
@@ -960,7 +960,7 @@ Crypto and lattice primitives used by the service layer. These exist (or will be
 The signing service backend. Owns key lifecycle and encryption. An `ALocalComponent` over the peer's `:signing` record — decoupled from sync, persistence and replication, which are the hosting application's responsibility ([Local Component](#local-component)).
 
 **SigningService** — `convex.peer.signing.SigningService`:
-- Constructor: `SigningService(root, peerKeyPair, clock)`, or with a persistence function such as `host::persist` as a fourth argument
+- Constructor: `SigningService(root, peerKeyPair, clock)`
 - Key lifecycle: `createKey`, `listKeys`, `importKey`, `exportKey`, `deleteKey`, `changePassphrase`
 - Sign bytes, build self-issued JWTs
 - `encryptionSecret` management: generate random 256-bit key with the first stored key, store encrypted with peer key in the record

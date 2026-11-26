@@ -38,14 +38,14 @@ class ATimestampedComponentTest {
 	/** A hash-map record with no domain operations of its own */
 	private static final class Record extends ATimestampedComponent<AHashMap<Keyword,ACell>> {
 		Record(AForkableCursor<AHashMap<Keyword,ACell>> storage,Supplier<CVMLong> clock) {
-			super(storage,Maps.empty(),clock,null);
+			super(storage,Maps.empty(),clock);
 		}
 	}
 
 	/** An index record with no domain operations of its own */
 	private static final class IndexRecord extends ATimestampedComponent<Index<Keyword,ACell>> {
 		IndexRecord(AForkableCursor<Index<Keyword,ACell>> storage,Supplier<CVMLong> clock) {
-			super(storage,Index.none(),clock,null);
+			super(storage,Index.none(),clock);
 		}
 	}
 

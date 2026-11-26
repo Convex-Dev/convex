@@ -37,7 +37,7 @@ class NodeApplicationIngressTest {
 		int preparations;
 		int merges;
 		boolean ignore;
-		App(LatticeHost<Index<Keyword,ACell>> host) { super(host.cursor().fork(),host::persist); }
+		App(LatticeHost<Index<Keyword,ACell>> host) { super(host.cursor().fork()); }
 		@SuppressWarnings("unchecked")
 		@Override public Index<Keyword,ACell> merge(ACell incoming) {
 			merges++;

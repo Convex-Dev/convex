@@ -41,9 +41,8 @@ import convex.lattice.cursor.ThreeWayMerge;
  * when its generic merge and navigation are the intended component behaviour.</p>
  *
  * <p>A component never holds a store. Its working state is persisted explicitly with
- * {@link #persist(Persister)}, through a function named at the call, or with
- * {@link #persist()}, through one supplied at construction. Whether and when to
- * persist intermediate working state is the application's decision. Sync reconciles
+ * {@link #persist(Persister)}, through a function named at the call. Whether and when
+ * to persist intermediate working state is the application's decision. Sync reconciles
  * into the destination, whose storage behaviour is its own concern. A component that
  * saves data of its own as it is written, as a DLFS drive saves file content, is
  * handed a function for that.</p>
@@ -55,21 +54,12 @@ public abstract class ALatticeComponent<V extends ACell> {
 	/** Working storage bound at construction; editing views do not move this boundary. */
 	protected final AForkableCursor<V> storage;
 
-	/** Optional function used by explicit {@link #persist()} calls for this working state. */
-	private final Persister persister;
-
 	/** This component's {@link #reconcile(ACell,ACell,ACell)}, made once rather than at each sync or commit. */
 	private final ThreeWayMerge<V> reconciler=this::reconcile;
 
 	/** Binds the supplied storage directly, without creating another fork. */
 	protected ALatticeComponent(AForkableCursor<V> cursor) {
-		this(cursor,null);
-	}
-
-	/** Binds the supplied storage with the function that persists it, for working state of its own. */
-	protected ALatticeComponent(AForkableCursor<V> cursor,Persister persister) {
 		this.storage=Objects.requireNonNull(cursor,"Component cursor must not be null");
-		this.persister=persister;
 	}
 
 	/**
@@ -461,34 +451,17 @@ public abstract class ALatticeComponent<V extends ACell> {
 	 * Editing-view overrides cannot hide this boundary, and descendant views never
 	 * publish enclosing storage. No host persistence is implied.
 	 *
-	 * <p>The base implementation does not persist working state or call the supplied
-	 * persistence function. The destination owns its update behaviour, which may
-	 * include signing or storage writes. Applications choose when to call
-	 * {@link #persist()} separately; subclasses may add persistence to their sync
-	 * policy, with their own completion and failure semantics.</p>
+	 * <p>The base implementation does not persist working state. The destination owns
+	 * its update behaviour, which may include signing or storage writes. Applications
+	 * choose when to call {@link #persist(Persister)} separately; subclasses may add
+	 * persistence to their sync policy, with their own completion and failure
+	 * semantics.</p>
 	 *
 	 * @return Published value
 	 */
 	public V sync() {
 		syncChildren();
 		return storage.reconcile(reconciler);
-	}
-
-	/**
-	 * Persists this component's working state through the function supplied at
-	 * construction, without publishing it. Its storage replaces the working value
-	 * with the persisted equal in one atomic update
-	 * ({@link convex.lattice.cursor.ACursor#persist}), and a fork persists its
-	 * baseline too, so the cells need not stay in memory. Nothing is
-	 * signed and no destination changes. Persisting alone supplies no retention or
-	 * durability guarantee. A component without a persistence function refuses.
-	 *
-	 * @return Persisted working value
-	 * @throws IOException If the store fails
-	 */
-	public V persist() throws IOException {
-		if (persister==null) throw new UnsupportedOperationException(getClass().getSimpleName()+" does not know how to persist");
-		return storage.persist(persister);
 	}
 
 	/**

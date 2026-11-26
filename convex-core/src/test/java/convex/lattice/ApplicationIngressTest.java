@@ -38,7 +38,7 @@ class ApplicationIngressTest {
 		int preparations;
 		boolean ignore;
 		App(KeyedLattice rule,LatticeHost<Index<Keyword,ACell>> host) {
-			super(host.cursor().fork(),host::persist);
+			super(host.cursor().fork());
 			this.rule=rule;
 		}
 		@SuppressWarnings("unchecked")

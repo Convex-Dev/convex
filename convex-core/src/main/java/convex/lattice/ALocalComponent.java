@@ -12,7 +12,6 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.prim.CVMLong;
-import convex.core.store.Persister;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -35,9 +34,9 @@ import convex.lattice.cursor.AForkableCursor;
  * into the private copy, for the next sync to publish. Where records come from is the
  * application's decision: {@code :local} is not exchanged with other nodes.</p>
  *
- * <p>Given a persistence function, such as the host's, an explicit {@link #persist()}
- * writes the private copy to the application's store without signing or touching
- * the slot. Sync does not persist this working copy.</p>
+ * <p>An explicit {@link #persist(convex.core.store.Persister)}, through a function
+ * such as the host's, writes the private copy to the application's store without
+ * signing or touching the slot. Sync does not persist this working copy.</p>
  */
 public abstract class ALocalComponent extends ATimestampedComponent<AHashMap<Keyword,ACell>> {
 
@@ -51,12 +50,10 @@ public abstract class ALocalComponent extends ATimestampedComponent<AHashMap<Key
 	 * @param owner Key that owns, and signs, the slot
 	 * @param signer Signs the owner's slot when the record is synced
 	 * @param clock Supplies the record's {@code :timestamp} for each edit
-	 * @param persister Persists the private copy, such as {@code host::persist}, or null if it is never persisted
 	 */
 	protected ALocalComponent(AForkableCursor<Index<Keyword,ACell>> root,Keyword service,AccountKey owner,
-			Function<AHashMap<Keyword,ACell>,SignedData<AHashMap<Keyword,ACell>>> signer,Supplier<CVMLong> clock,
-			Persister persister) {
-		this(recordPath(root,service,owner,signer).fork(),clock,persister);
+			Function<AHashMap<Keyword,ACell>,SignedData<AHashMap<Keyword,ACell>>> signer,Supplier<CVMLong> clock) {
+		this(recordPath(root,service,owner,signer).fork(),clock);
 	}
 
 	/**
@@ -67,11 +64,9 @@ public abstract class ALocalComponent extends ATimestampedComponent<AHashMap<Key
 	 *
 	 * @param cursor Working storage to bind directly
 	 * @param clock Supplies the record's timestamp for each changed local edit
-	 * @param persister Persists this working copy, or null when it needs no separate persistence
 	 */
-	protected ALocalComponent(AForkableCursor<AHashMap<Keyword,ACell>> cursor,
-			Supplier<CVMLong> clock,Persister persister) {
-		super(cursor,Maps.empty(),clock,persister);
+	protected ALocalComponent(AForkableCursor<AHashMap<Keyword,ACell>> cursor,Supplier<CVMLong> clock) {
+		super(cursor,Maps.empty(),clock);
 	}
 
 	private static AForkableCursor<AHashMap<Keyword,ACell>> recordPath(AForkableCursor<Index<Keyword,ACell>> root,

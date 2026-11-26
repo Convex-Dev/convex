@@ -1186,7 +1186,7 @@ public class NodeServerTest {
 		try (AStore ingressStore=new MemoryStore();
 				LatticeHost<ASet<ACell>> host=LatticeHost.create(Sets.empty(),ingressStore)) {
 			ASet<ACell> value=Sets.of(Blobs.createRandom(400));
-			var indifferent=new ALatticeApplication<ASet<ACell>>(host.cursor().fork(),host::persist) {
+			var indifferent=new ALatticeApplication<ASet<ACell>>(host.cursor().fork()) {
 				@Override public ASet<ACell> merge(ACell incoming) { return cursor().get(); }
 			};
 			host.addApplication(indifferent);

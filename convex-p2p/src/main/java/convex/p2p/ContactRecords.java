@@ -66,7 +66,7 @@ public final class ContactRecords extends ALocalComponent {
 
 	ContactRecords(AForkableCursor<Index<Keyword,ACell>> root,AccountKey owner,
 			Function<AHashMap<Keyword,ACell>,SignedData<AHashMap<Keyword,ACell>>> signer,Supplier<CVMLong> clock) {
-		super(root,P2PLattice.KEY_P2P,owner,signer,clock,null);
+		super(root,P2PLattice.KEY_P2P,owner,signer,clock);
 		this.clock=clock;
 		this.contacts=field(CONTACTS,Maps.empty());
 	}

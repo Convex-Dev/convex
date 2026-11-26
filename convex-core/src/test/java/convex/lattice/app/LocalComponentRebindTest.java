@@ -38,12 +38,12 @@ class LocalComponentRebindTest {
 			super(root,SERVICE,KEY.getAccountKey(),value -> {
 				signatures.incrementAndGet();
 				return KEY.signData(value);
-			},clock,null);
+			},clock);
 			this.clock=clock;
 		}
 
 		Notes(AForkableCursor<AHashMap<Keyword,ACell>> cursor,Supplier<CVMLong> clock) {
-			super(cursor,clock,null);
+			super(cursor,clock);
 			this.clock=clock;
 		}
 

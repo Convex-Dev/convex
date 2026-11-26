@@ -100,7 +100,7 @@ public class ALatticeApplicationTest {
 	public void testPreparationFailureLeavesCheckpointsLocalForRetry() {
 		var host=LatticeHost.create(LATTICE.zero(),null);
 		AtomicInteger calls=new AtomicInteger();
-		var app=new ALatticeApplication<Index<Keyword,ACell>>(host.cursor().fork(),host::persist) {
+		var app=new ALatticeApplication<Index<Keyword,ACell>>(host.cursor().fork()) {
 			@SuppressWarnings("unchecked")
 			@Override public Index<Keyword,ACell> merge(ACell other) {
 				return cursor().updateAndGet(own -> LATTICE.merge(own,(Index<Keyword,ACell>)other));

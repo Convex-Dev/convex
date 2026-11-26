@@ -1,7 +1,6 @@
 package convex.lattice;
 
 import convex.core.data.ACell;
-import convex.core.store.Persister;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -10,10 +9,9 @@ import convex.lattice.cursor.AForkableCursor;
  * <p>Applications define incoming merge and routing through their domain components.
  * No abstract lattice or parallel structure declaration is required. An application
  * binds the storage it is given: a live application shares {@code host.cursor()},
- * and one holding a private copy of the root is given a fork with the function that
- * persists it, {@code super(host.cursor().fork(), host::persist)}.
- * Children may share that state or own separate publication boundaries. Which
- * children are given such a function is the application's policy.</p>
+ * and one holding a private copy of the root is given a fork,
+ * {@code super(host.cursor().fork())}. Children may share that state or own separate
+ * publication boundaries.</p>
  *
  * <p>Sync prepares the application, syncs any children it manages in forks of their
  * own ({@link #syncChildren()}; none by default), then publishes its own working
@@ -25,17 +23,12 @@ import convex.lattice.cursor.AForkableCursor;
  */
 public abstract class ALatticeApplication<V extends ACell> extends ALatticeComponent<V> {
 
-	/** Shares working storage, for live applications, nested containers and transaction views. */
+	/**
+	 * Binds the storage given: shared, for a live application, nested container or
+	 * transaction view, or a fork, for a private copy such as {@code host.cursor().fork()}.
+	 */
 	protected ALatticeApplication(AForkableCursor<V> cursor) {
 		super(cursor);
-	}
-
-	/**
-	 * Binds working state of its own with the function that persists it, normally a
-	 * private copy of the root, {@code host.cursor().fork()}, with {@code host::persist}.
-	 */
-	protected ALatticeApplication(AForkableCursor<V> cursor,Persister persister) {
-		super(cursor,persister);
 	}
 
 	/**

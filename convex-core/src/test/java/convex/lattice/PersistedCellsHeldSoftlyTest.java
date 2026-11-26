@@ -23,7 +23,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ABlob;
@@ -214,10 +213,6 @@ public class PersistedCellsHeldSoftlyTest {
 			super(cursor);
 		}
 
-		Working(AForkableCursor<AHashMap<ACell,ACell>> cursor,Persister persister) {
-			super(cursor,persister);
-		}
-
 		void edit(long seed) {
 			cursor().updateAndGet(root -> with(root,seed));
 		}
@@ -244,9 +239,9 @@ public class PersistedCellsHeldSoftlyTest {
 		final Working child;
 
 		Application(LatticeHost<AHashMap<ACell,ACell>> host) {
-			super(host.cursor().fork(),host::persist);
+			super(host.cursor().fork());
 			AForkableCursor<AHashMap<ACell,ACell>> subtree=host.cursor().path(CHILD);
-			child=new Working(subtree.fork(),host::persist);
+			child=new Working(subtree.fork());
 		}
 
 		void edit(long seed) {
@@ -412,14 +407,14 @@ public class PersistedCellsHeldSoftlyTest {
 
 	@Test void afterExplicitPersistAComponentHoldsItsWorkingStateSoftly() throws IOException {
 		var host=savedHost();
-		var component=new Working(host.cursor().fork(),host::persist);
+		var component=new Working(host.cursor().fork());
 		var saved=store.getRootData();
 		component.edit(9000);
 		assertFalse(strongCells(component.held()).isEmpty(),"An unsynced edit is strong");
 
 		component.sync();
 		assertFalse(strongCells(component.held()).isEmpty(),"Sync does not persist the working copy");
-		component.persist();
+		component.persist(host::persist);
 
 		assertHeldSoftly(store,component.held());
 		assertTrue(holds(component.held(),9000));
@@ -429,10 +424,10 @@ public class PersistedCellsHeldSoftlyTest {
 
 	@Test void explicitPersistHoldsTheReconciledBaselineSoftlyToo() throws IOException {
 		var host=savedHost();
-		var component=new Working(host.cursor().fork(),host::persist);
+		var component=new Working(host.cursor().fork());
 		component.edit(9000);
 		component.sync();
-		component.persist();
+		component.persist(host::persist);
 
 		component.edit(9001);
 		write(host,9002);
@@ -444,7 +439,7 @@ public class PersistedCellsHeldSoftlyTest {
 
 	@Test void aForkTakenBeforeTheFirstSaveLeavesTheHostSoftAfterTheNextSave() {
 		var host=LatticeHost.create(tree(),hostStore());
-		var component=new Working(host.cursor().fork(),host::persist);
+		var component=new Working(host.cursor().fork());
 		host.sync();
 		assertFalse(strongCells(component.held()).isEmpty(),"The fork still holds what it was given");
 
@@ -492,12 +487,12 @@ public class PersistedCellsHeldSoftlyTest {
 
 	@Test void cellsBuiltByAMergeAreHeldSoftlyAfterExplicitPersist() throws IOException {
 		var host=savedHost();
-		var component=new Working(host.cursor().fork(),host::persist);
+		var component=new Working(host.cursor().fork());
 		component.edit(9000);
 		write(host,9001);
 
 		component.sync();
-		component.persist();
+		component.persist(host::persist);
 
 		assertNotNull(component.mergedOwn,"Both sides changed");
 		assertHeldSoftly(store,component.held());
@@ -507,27 +502,26 @@ public class PersistedCellsHeldSoftlyTest {
 
 	@Test void anEditDuringThePersistIsKeptAndHeldSoftly() throws IOException {
 		var host=savedHost();
-		var component=new AtomicReference<Working>();
+		var component=new Working(host.cursor().fork());
 		var edited=new AtomicReference<Boolean>(false);
-		component.set(new Working(host.cursor().fork(),Persisters.after(value -> {
-			if (edited.compareAndSet(false,true)) component.get().edit(9001);
-		},host::persist)));
-		component.get().edit(9000);
+		component.edit(9000);
 
-		component.get().sync();
-		component.get().persist();
+		component.sync();
+		component.persist(Persisters.after(value -> {
+			if (edited.compareAndSet(false,true)) component.edit(9001);
+		},host::persist));
 
-		assertHeldSoftly(store,component.get().held());
-		assertTrue(holds(component.get().held(),9001),"The edit is kept");
+		assertHeldSoftly(store,component.held());
+		assertTrue(holds(component.held(),9001),"The edit is kept");
 		assertFalse(holds(host.cursor().get(),9001),"The edit came after the publication");
 	}
 
 	@Test void anEditAfterExplicitPersistIsTheOnlyPathHeldStrongly() throws IOException {
 		var host=savedHost();
-		var component=new Working(host.cursor().fork(),host::persist);
+		var component=new Working(host.cursor().fork());
 		component.edit(9000);
 		component.sync();
-		component.persist();
+		component.persist(host::persist);
 
 		component.edit(9001);
 
@@ -541,11 +535,11 @@ public class PersistedCellsHeldSoftlyTest {
 		var signed=SignedCursor.create(slot,key);
 		signed.set(tree());
 		host.sync();
-		var component=new Working(signed.fork(),host::persist);
+		var component=new Working(signed.fork());
 		component.edit(9000);
 
 		component.sync();
-		component.persist();
+		component.persist(host::persist);
 		assertHeldSoftly(store,component.held());
 
 		host.sync();
@@ -567,8 +561,7 @@ public class PersistedCellsHeldSoftlyTest {
 		application.sync();
 		assertFalse(strongCells(application.held()).isEmpty());
 		assertFalse(strongCells(application.child.held()).isEmpty());
-		application.persist();
-		application.child.persist();
+		application.persist(host::persist);
 		assertHeldSoftly(store,application.held());
 		assertHeldSoftly(store,application.child.held());
 
@@ -578,7 +571,7 @@ public class PersistedCellsHeldSoftlyTest {
 		assertTrue(holds(application.child.held(),9001));
 	}
 
-	@Test void aComponentPersistsThroughAPersisterNamedAtTheCall() throws IOException {
+	@Test void persistingBeforeASyncSavesTheWorkingCopyAndPublishesNothing() throws IOException {
 		var host=savedHost();
 		var component=new Working(host.cursor().fork());
 		component.edit(9000);
@@ -662,11 +655,11 @@ public class PersistedCellsHeldSoftlyTest {
 
 	@Test void aLongRunningComponentCanExplicitlyPersistItsWorkingState() throws IOException {
 		var host=savedHost();
-		var component=new Working(host.cursor().fork(),host::persist);
+		var component=new Working(host.cursor().fork());
 		for (long cycle=0;cycle<10;cycle++) {
 			for (long write=0;write<10;write++) component.edit(1000+cycle*100+write);
 			component.sync();
-			component.persist();
+			component.persist(host::persist);
 			assertHeldSoftly(store,component.held());
 			host.sync();
 			assertHeldSoftly(store,host.cursor().get());
@@ -674,11 +667,9 @@ public class PersistedCellsHeldSoftlyTest {
 		}
 	}
 
-	@ParameterizedTest
-	@ValueSource(booleans={false,true})
-	void syncLeavesCellsAsTheyAreWhetherOrNotAPersisterIsSupplied(boolean supplied) {
+	@Test void syncLeavesCellsAsTheyAre() {
 		var host=savedHost();
-		var component=new Working(host.cursor().fork(),supplied?host::persist:null);
+		var component=new Working(host.cursor().fork());
 		component.edit(9000);
 
 		component.sync();
@@ -688,16 +679,15 @@ public class PersistedCellsHeldSoftlyTest {
 		assertTrue(holds(host.cursor().get(),9000),"The update reached its destination");
 	}
 
-	@Test void aFailingPersisterDoesNotAffectSyncAndFailsOnlyWhenCalledExplicitly() {
+	@Test void aFailingPersisterFailsThePersistAndLeavesTheWorkingCopyAndThePublication() {
 		var host=savedHost();
 		var failure=new IOException("store failed");
-		var component=new Working(host.cursor().fork(),Persisters.failing(failure));
+		var component=new Working(host.cursor().fork());
 		component.edit(9000);
 		var held=component.held();
 
 		assertEquals(held,component.sync());
-		assertEquals(held,component.sync(),"Repeated sync also leaves persistence explicit");
-		var thrown=assertThrows(IOException.class,component::persist);
+		var thrown=assertThrows(IOException.class,() -> component.persist(Persisters.failing(failure)));
 
 		assertSame(failure,thrown);
 		assertTrue(holds(host.cursor().get(),9000),"The publication stands");

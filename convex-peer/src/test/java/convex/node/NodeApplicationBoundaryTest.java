@@ -24,7 +24,7 @@ class NodeApplicationBoundaryTest {
 	private static class App extends ALatticeApplication<ASet<CVMLong>> {
 		private static final SetLattice<CVMLong> LATTICE=SetLattice.create();
 		int preparations;
-		App(LatticeHost<ASet<CVMLong>> host) { super(host.cursor().fork(),host::persist); }
+		App(LatticeHost<ASet<CVMLong>> host) { super(host.cursor().fork()); }
 		@SuppressWarnings("unchecked")
 		@Override public ASet<CVMLong> merge(ACell other) {
 			return cursor().updateAndGet(own -> LATTICE.merge(own,(ASet<CVMLong>)other));

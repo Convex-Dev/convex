@@ -125,7 +125,7 @@ class TaskBoardApplicationTest {
 	/** Local operations on one timestamped record; no extra fork or publication step. */
 	static final class Task extends ATimestampedComponent<AHashMap<Keyword,ACell>> {
 		Task(AForkableCursor<AHashMap<Keyword,ACell>> storage,Supplier<CVMLong> getTimestamp) {
-			super(storage,Maps.empty(),getTimestamp,null);
+			super(storage,Maps.empty(),getTimestamp);
 		}
 
 		boolean isCreated() { return cursor().get().containsKey(TITLE); }

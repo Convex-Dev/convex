@@ -146,7 +146,7 @@ public class SharedApplicationInternalsTest {
 		final P2PNodeRecord node;
 
 		WorkingApplication(LatticeHost<Index<Keyword,ACell>> host,boolean socialApp,Runnable signing) {
-			super(host.cursor().fork(),host::persist);
+			super(host.cursor().fork());
 			if (socialApp) {
 				var policy=context(SOCIAL_KEY,signing);
 				socialState=owned(host,policy,SocialLattice.INSTANCE::merge,Social.KEY_SOCIAL,DID.forKey(SOCIAL_KEY.getAccountKey()));
