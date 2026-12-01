@@ -56,7 +56,9 @@ public class SimulationAPITest extends ARESTTest {
 
 			Result actual = client.transactSync(source);
 			assertSucceeded(actual);
-			assertEquals(actual.getIn(Keywords.INFO,Keywords.FEES),simulation.getIn("info","fees"));
+			// Fees are not compared: other test classes change the shared peer's state
+			// before the transaction lands, and memory charged depends on the whole state
+			// (CAD006). PeerTest compares fees against the same state.
 			assertEquals(actual.getIn(Keywords.INFO,Keywords.JUICE),simulation.getIn("info","juice"));
 		}
 	}

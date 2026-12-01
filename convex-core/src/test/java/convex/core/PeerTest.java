@@ -173,6 +173,19 @@ public class PeerTest {
 		assertEquals(funded.applyTransaction(tx).totalFees,simulated.totalFees);
 		assertEquals(ErrorCodes.JUICE,p.executeQuery(tx,address,0).getErrorCode());
 		assertSame(funded,p.getConsensusState());
+
+		// With no allowance, storing a value buys memory from the pool: the simulated
+		// fees include that purchase and match the transaction applied to the same state
+		State noAllowance=funded.putAccount(address,funded.getAccount(address).withMemory(0));
+		p=Peer.create(InitTest.FIRST_PEER_KEYPAIR,noAllowance);
+		Invoke store=Invoke.create(address,noAllowance.getAccount(address).getSequence()+1,"(def simulation-value 23)");
+		simulated=p.executeQuery(store,address);
+		assertFalse(simulated.isError());
+		assertTrue(simulated.getMemoryFees()>0);
+		ResultContext applied=noAllowance.applyTransaction(store);
+		assertEquals(applied.memUsed,simulated.memUsed);
+		assertEquals(applied.totalFees,simulated.totalFees);
+		assertSame(noAllowance,p.getConsensusState());
 	}
 
 	@Test
