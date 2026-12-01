@@ -8,7 +8,7 @@ This guide assumes you want to run a Convex peer on an internet-accessible Linux
 
 Install JDK according to your system instruction. 
 
-JDK 25 is recommended (and used for CI and Docker images), but everything runs on Java 21+.
+JDK 25 or later is recommended (CI tests JDK 21 and 25; Docker images use JDK 27), but everything runs on Java 21+.
 
 
 ### Obtain convex.jar

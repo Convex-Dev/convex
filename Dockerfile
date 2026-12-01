@@ -2,10 +2,11 @@
 
 #######################################
 # Build stage
-# JDK matches CI (build.yml / release.yml run on JDK 25), so the peer image runs
-# the exact JDK the pipeline tested. The project targets Java 21 bytecode
-# (maven.compiler.release=21) for library reach, which runs forward-compatibly on
-# this JDK 25. Bump together with CI.
+# The image uses the latest Temurin release. The build below runs the full test
+# suite on it, so the peer image runs on a JDK its own build tested; CI covers
+# the supported minimums (JDK 21 and 25). The project targets Java 21 bytecode
+# (maven.compiler.release=21), which runs forward-compatibly on this JDK.
+# Bump together with the run stage.
 FROM maven:3.10.0-eclipse-temurin-27 AS build
 WORKDIR /build
 
@@ -22,14 +23,14 @@ COPY convex-observer/pom.xml convex-observer/
 COPY convex-integration/pom.xml convex-integration/
 RUN mvn dependency:go-offline -B || true
 
-# Copy source, build and test on the same JDK used by CI.
+# Copy source, then build and test on the image's JDK.
 COPY . .
 RUN mvn -B clean install
 
 #######################################
 # Run stage
 # JRE matches the JDK everything is built and tested on (see build stage note)
-FROM eclipse-temurin:25-jre-alpine
+FROM eclipse-temurin:27-jre-alpine
 
 LABEL org.opencontainers.image.title="Convex" \
       org.opencontainers.image.description="Convex Peer Node" \

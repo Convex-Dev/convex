@@ -7,7 +7,7 @@ Contributor conventions (terminology, immutable data, security mindset) are in
 ## Build and verify
 
 Maven multi-module project with the checked-in wrapper (`./mvnw`; `.\mvnw.cmd` in
-PowerShell). Builds on Java 21+ (CI: JDK 21 and 25; release and Docker: JDK 25) and
+PowerShell). Builds on Java 21+ (CI: JDK 21 and 25; release: JDK 25; Docker: JDK 27) and
 targets Java 21 bytecode. [BUILD.md](BUILD.md) covers builds, test setup, CI and
 releases.
 
