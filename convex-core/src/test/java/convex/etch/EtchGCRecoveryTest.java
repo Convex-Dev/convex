@@ -9,12 +9,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 
 import convex.core.data.ACell;
 import convex.core.data.AVector;
@@ -237,6 +240,40 @@ public class EtchGCRecoveryTest {
 		try (EtchStore store=EtchStore.create(base,config)) {
 			assertEquals(collectedRoot.getHash(),store.getRootHash());
 		}
+	}
+
+	// An open FileInputStream stops Windows deleting the marker; POSIX has no portable equivalent
+	@Test
+	@EnabledOnOs(OS.WINDOWS)
+	public void testAdoptionRefusesWhileMarkerCannotBeDeleted() throws IOException {
+		File base=base();
+		File target=new File(base.getPath()+"~");
+		File tombstone=new File(base.getPath()+".gc-defunct");
+		File marker=EtchUtils.markerFile(base);
+		target.deleteOnExit();
+		tombstone.deleteOnExit();
+		marker.deleteOnExit();
+		// Written under another name and copied into place, so no mapping pins the target
+		File collected=base();
+		AVector<ACell> collectedRoot=EtchGCLifecycleTest.tree(9200);
+		try (EtchStore store=EtchStore.create(collected)) {
+			store.setRootData(collectedRoot);
+		}
+		Files.copy(collected.toPath(),target.toPath());
+		Files.delete(base.toPath());
+		Files.writeString(tombstone.toPath(),"");
+		EtchUtils.writeMarker(base,target);
+
+		try (FileInputStream hold=new FileInputStream(marker)) {
+			assertThrows(IOException.class,()->EtchUtils.recover(base,EtchConfig.create()));
+		}
+		// Adoption itself completed; only the marker remains, and the next start discards it
+		assertTrue(marker.exists());
+		assertFalse(target.exists());
+		try (EtchStore store=EtchStore.create(base)) {
+			assertEquals(collectedRoot.getHash(),store.getRootHash());
+		}
+		assertFalse(marker.exists());
 	}
 
 	@Test

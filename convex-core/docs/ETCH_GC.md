@@ -345,7 +345,9 @@ adoption, so a wrong key or mismatched policy changes nothing on disk. Then:
   and the superseded original name deleted. Without a backup link, that deletion
   reclaims the disk space; a requested snapshot keeps the old data allocated. If
   renaming fails (pinned mappings), recovery opens the marker-named file directly and
-  retries adoption on the next start; it never opens stale data.
+  retries adoption on the next start; it never opens stale data. If the marker cannot
+  be deleted after adoption, the open fails rather than leave a marker naming a target
+  filename the next collection would reuse; the next start removes it as stale.
 - **Defunct files are deleted, never rolled back.** Rolling them back would resurrect
   collected garbage.
 - **Abandoned cycles are rolled back.** A target with neither marker reference nor

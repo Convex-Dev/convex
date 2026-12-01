@@ -260,11 +260,10 @@ public class EtchUtils {
 					+ " adoption.", current.getName(), file.getName(), e);
 			return current;
 		}
-		if (!marker.delete()) {
-			warn("Etch GC recovery: adoption succeeded but marker {} could not be deleted. Delete it"
-					+ " manually; until then, later recoveries will detect it as stale and remove it.",
-					marker);
-		}
+		// Refuse to open while the marker remains: the next collection reuses the
+		// target name it holds, and a crash in that cycle would then adopt a
+		// partly swept target. The next start discards the marker as stale.
+		deleteOrThrow(marker);
 		debug("Etch GC recovery finished: {} now holds the garbage-collected store", file);
 		return file;
 	}
