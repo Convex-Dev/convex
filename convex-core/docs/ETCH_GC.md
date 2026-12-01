@@ -248,7 +248,9 @@ convex etch gc -e store.etch --backup store-before-gc.etch
 The API equivalent is `completeGC(backupFile)`. The backup is a hard link to the
 original file, created before cutover, so retaining it requires no full-file copy.
 It must be a new filename on the same filesystem, with hard-link support, and
-outside the store's GC filenames. Existing files are never overwritten. The
+outside the store's GC filenames. It must also have no GC files of its own (a
+completion marker, tombstone or target beside it), since opening the snapshot
+runs GC recovery for its name. Existing files are never overwritten. The
 collected store keeps the logical live path; the usual deferred adoption applies
 if Windows mappings still prevent renaming.
 

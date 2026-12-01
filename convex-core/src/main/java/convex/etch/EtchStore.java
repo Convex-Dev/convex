@@ -149,7 +149,8 @@ public class EtchStore extends ACachedStore {
 	 * Checks a proposed backup path without creating or modifying any file.
 	 * @param backupFile proposed backup file
 	 * @return canonical backup file
-	 * @throws IOException if the path is occupied or conflicts with GC files
+	 * @throws IOException if the path is occupied, conflicts with GC files, or has
+	 *         leftover GC files of its own
 	 */
 	public File validateGCBackup(File backupFile) throws IOException {
 		File backup = backupFile.getCanonicalFile();
@@ -162,6 +163,11 @@ public class EtchStore extends ACachedStore {
 		}
 		if (Files.exists(backupFile.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
 			throw new IOException("Backup file already exists: " + backupFile);
+		}
+		// Opening the backup runs GC recovery for its own name, which would act on these
+		if (EtchUtils.markerFile(backup).exists() || new File(backup.getPath() + ".gc-defunct").exists()
+				|| !EtchUtils.gcTargets(backup).isEmpty()) {
+			throw new IOException("Backup path has leftover Etch GC files: " + backup);
 		}
 		return backup;
 	}

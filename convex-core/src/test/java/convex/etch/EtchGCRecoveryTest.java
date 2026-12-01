@@ -170,6 +170,39 @@ public class EtchGCRecoveryTest {
 	}
 
 	@Test
+	public void testBackupRefusesPathWithLeftoverGCFiles() throws IOException {
+		File base=base();
+		File backup=new File(base.getPath()+".snapshot");
+		backup.deleteOnExit();
+		// Opening the backup runs GC recovery for its name, which would act on these.
+		File foreignTarget=new File(backup.getPath()+"~");
+		foreignTarget.deleteOnExit();
+		AVector<ACell> foreignRoot=EtchGCLifecycleTest.tree(8900);
+		try (EtchStore foreign=EtchStore.create(foreignTarget)) {
+			foreign.setRootData(foreignRoot);
+		}
+		File marker=EtchUtils.markerFile(backup);
+		marker.deleteOnExit();
+		File tomb=new File(backup.getPath()+".gc-defunct");
+		tomb.deleteOnExit();
+		try (EtchStore store=EtchStore.create(base)) {
+			store.setRootData(EtchGCLifecycleTest.tree(8950));
+			store.startGC();
+			store.transferGC();
+			assertThrows(IOException.class,()->store.completeGC(backup));
+			Files.delete(foreignTarget.toPath());
+			Files.writeString(marker.toPath(),foreignTarget.getName()+"\n");
+			assertThrows(IOException.class,()->store.completeGC(backup));
+			Files.delete(marker.toPath());
+			Files.writeString(tomb.toPath(),"superseded\n");
+			assertThrows(IOException.class,()->store.completeGC(backup));
+			assertFalse(backup.exists());
+			assertTrue(store.isGCInProgress());
+			store.cancelGC();
+		}
+	}
+
+	@Test
 	public void testRecoveryAdoptsFilesItHasNotMapped() throws IOException {
 		// Stores are written under other names and copied into place, so nothing
 		// in this process has mapped the files recovery deletes and renames
