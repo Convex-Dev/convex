@@ -32,7 +32,7 @@ public class EtchWriteErrorTest {
 	private static final int D=0x1234;
 
 	private final InMemoryEtchFileMapper mapper=new InMemoryEtchFileMapper();
-	private final Etch etch=new Etch(mapper,"write-error",null,null,null,true);
+	private final Etch etch=new Etch(mapper,"write-error",null,null,null,true,null);
 	private final MemoryStore reader=new MemoryStore();
 	private final Map<Hash,Blob> written=new LinkedHashMap<>();
 	private int keyCount;
