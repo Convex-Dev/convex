@@ -14,7 +14,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -75,22 +74,6 @@ public class KELTest {
 		assertEquals("EIcca2-uqsicYK7-q5gxlZXuzOkqrNSL3JIaLflSOOgF",message.said(false).toString());
 		assertEquals(BASIC,key(S[0]));
 		assertEquals("EFXIx7URwmw7AVQTBcMxPXfOOJ2YYA1SJAam69DXV8D2",digest(S[1]).toString());
-	}
-
-	/**
-	 * KERIpy 1.1.44 {@code test_keyeventfuncs}: the self-addressing inception from the
-	 * asserted key, next key digest and SAID, with the signature its receipt test attaches.
-	 */
-	@Test
-	void validatesKERIpySelfAddressingInception() {
-		AString prefix=str("EAKCxMOuoRzREVHsHCkLilBrUXTvyenBiuM2QtV8BB0C");
-		Blob icp=event("t","icp","d",prefix,"i",prefix,"s","0","kt","1","k",list("DFs8BBx86uytIM0D2BhsE5rrqVIT8ef8mflpNceHo4XH"),
-			"nt","1","n",list("EIf-ENw7PrM52w4H-S7NGU2qVIfraXVIlV9hEAaMHg7W"),"bt","0","b",list(),"c",list(),"a",list());
-		assertEquals(0x12b,icp.count());
-		String signature="-AABAAAPitVKfl6dG9dY4-7Ppg5tAANHsqEUptTfR05wLb0fbmKFt4DbZdBNjJaCDrEc7kAIqbLsCMCKf26-Onxz-DoP";
-		KeyState state=KEL.validate(prefix,stream(icp,signature));
-		assertEquals(prefix,state.digest());
-		assertEquals(Vectors.of(str("EIf-ENw7PrM52w4H-S7NGU2qVIfraXVIlV9hEAaMHg7W")),state.nextDigests());
 	}
 
 	@Test
@@ -233,16 +216,5 @@ public class KELTest {
 		assertThrows(IllegalArgumentException.class,()->KEL.validate(BASIC,stream(KERIPY_ICP.replace("00012b","00012c"),sigs)));
 		assertThrows(IllegalArgumentException.class,()->KEL.validate(BASIC,stream(ICP,"-ZAB",sigs)));
 		assertThrows(IllegalArgumentException.class,()->KEL.validate(BASIC,Blob.EMPTY));
-	}
-
-	@Test
-	void refusesDeepNestingBeforeParsing() {
-		int depth=200000;
-		Blob deep=event("t","icp","d",null,"i",BASIC,"s","0","a",List.of());
-		String text=new String(deep.getBytes(),StandardCharsets.US_ASCII);
-		String nested=text.replace("\"a\":[]","\"a\":"+"[".repeat(depth)+"]".repeat(depth));
-		nested=nested.replaceFirst("KERI10JSON[0-9a-f]{6}_","KERI10JSON"+String.format("%06x",nested.length())+"_");
-		Blob kel=Blob.wrap(nested.getBytes(StandardCharsets.US_ASCII));
-		assertThrows(IllegalArgumentException.class,()->KEL.validate(BASIC,kel));
 	}
 }

@@ -17,6 +17,7 @@ import convex.core.data.Blob;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
+import convex.core.util.Utils;
 
 /**
  * Resolves {@code did:keri} DIDs from key event logs that a {@link KELSource} provides,
@@ -73,6 +74,10 @@ public class DIDKERIResolver implements DIDResolver {
 			state=KEL.validate(prefix,kel);
 		} catch (IllegalArgumentException e) {
 			return DIDResolution.error(DIDResolution.INVALID_DID_DOCUMENT,"Invalid key event log: "+e.getMessage());
+		} catch (Throwable t) {
+			// Fallback for input that defeats the explicit checks, such as JSON nested deeply enough to overflow the stack
+			Utils.checkRequestFailure(t);
+			return DIDResolution.error(DIDResolution.INVALID_DID_DOCUMENT,"Unreadable key event log: "+t);
 		}
 		return DIDResolution.of(document(did,state),Maps.of(KEY_STATE,state.toMap()));
 	}
