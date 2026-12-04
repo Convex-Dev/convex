@@ -40,6 +40,9 @@ final class KERIMessage {
 	private static final int I_START=D_START+44+I_FIELD.length;
 	private static final int I_END=I_START+44;
 
+	/** Nesting allowed in a message: KERI's own fields nest a few levels, and the JSON parser recurses per level. */
+	private static final int MAX_DEPTH=32;
+
 	final Blob raw;
 	final AMap<AString,ACell> fields;
 
@@ -79,6 +82,7 @@ final class KERIMessage {
 		} catch (CharacterCodingException e) {
 			throw new IllegalArgumentException("Message at offset "+offset+" is not UTF-8");
 		}
+		if (depth(text)>MAX_DEPTH) throw new IllegalArgumentException("Message at offset "+offset+" nests deeper than "+MAX_DEPTH);
 		AMap<AString,ACell> fields;
 		try {
 			fields=JSONReader.readObject(text);
@@ -119,6 +123,27 @@ final class KERIMessage {
 		fill(bytes,D_START,D_START+44);
 		if (dummyPrefix) fill(bytes,I_START,I_END);
 		return CESR.digest(Blob.wrap(bytes));
+	}
+
+	/** The greatest nesting of JSON arrays and objects in a text, outside strings. */
+	private static int depth(String text) {
+		int depth=0;
+		int max=0;
+		boolean inString=false;
+		for (int i=0; i<text.length(); i++) {
+			char c=text.charAt(i);
+			if (inString) {
+				if (c=='\\') i++;
+				else if (c=='"') inString=false;
+			} else if (c=='"') {
+				inString=true;
+			} else if (c=='[' || c=='{') {
+				max=Math.max(max,++depth);
+			} else if (c==']' || c=='}') {
+				depth--;
+			}
+		}
+		return max;
 	}
 
 	private static void fill(byte[] bytes, int start, int end) {
