@@ -43,6 +43,9 @@ Ordinary persistence tests reuse `Samples.TEST_STORE` and `TEST_STORE2`; private
 stores are reserved for lifecycle, GC, configuration and exact-content tests.
 Ordinary filesystem fixtures can use a static `@TempDir` for one directory per
 class with automatic cleanup; parallel tests must use distinct child paths.
+Maven test JVMs use the module's `target/` as `java.io.tmpdir`, so Etch files
+Windows cannot delete while still mapped go with `clean`, not into the system
+temp directory.
 
 The everyday run covers representative Etch lifecycle configurations and a
 complete rebuild. Exhaustive lifecycle and physical-rebuild format matrices, and

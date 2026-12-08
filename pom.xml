@@ -229,6 +229,11 @@
 					<version>3.6.1</version>
 					<configuration>
 						<forkedProcessExitTimeoutInSeconds>120</forkedProcessExitTimeoutInSeconds>
+						<!-- Test temp files go in the build directory, which clean removes.
+						     Windows cannot delete a file a MappedByteBuffer still maps, and Java
+						     cannot unmap one before GC, so such Etch stores outlive deleteOnExit.
+						     ${argLine} is each module's own; the directory exists by test time. -->
+						<argLine>${argLine} -Djava.io.tmpdir=${project.build.directory}</argLine>
 					</configuration>
 				</plugin>
 				<plugin>
