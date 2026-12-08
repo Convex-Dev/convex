@@ -29,10 +29,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 
+import convex.auth.did.DIDResolution;
+import convex.auth.did.DIDResolver;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Index;
@@ -45,6 +48,7 @@ import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.MemoryStore;
 import convex.lattice.LatticeContext;
+import convex.net.PeerConnectionException;
 import convex.net.PeerName;
 import convex.node.NodeConfig;
 import convex.node.NodeServer;
@@ -140,10 +144,27 @@ public class P2PNodeTest {
 		assertThrows(IllegalStateException.class,node::relayMessages);
 		assertThrows(IllegalStateException.class,() -> node.onInitialisationFailure((peer,failure) -> {}));
 		assertThrows(IllegalStateException.class,() -> node.pointsOfPresence());
+		assertThrows(IllegalStateException.class,() -> node.didResolver(DIDResolver.KEY));
 		assertThrows(IllegalStateException.class,node::launch,"a node launches once");
 		assertTrue(node.isRunning());
 		CompletableFuture<Void> seeding=node.seed(List.of(new PeerName(URI.create("tcp://localhost:1"),null)));
 		assertSame(seeding,node.seed(List.of()),"seeding starts once");
+	}
+
+	/** A peer named by a DID is resolved with the DID resolver the node was given. */
+	@Test
+	public void testDIDResolverResolvesPeerNames() throws Exception {
+		List<AString> resolved=Collections.synchronizedList(new ArrayList<>());
+		DIDResolver dids=did -> {
+			resolved.add(did);
+			return CompletableFuture.completedFuture(DIDResolution.error(DIDResolution.NOT_FOUND,"No such peer"));
+		};
+		node=observe(track(P2PNode.create(store,NodeConfig.port(-1),AKeyPair.generate()).didResolver(dids)));
+		node.launch();
+		ExecutionException failure=assertThrows(ExecutionException.class,
+			() -> node.connect(new PeerName(URI.create("did:example:peer"),null)).get(10,TimeUnit.SECONDS));
+		assertInstanceOf(PeerConnectionException.class,failure.getCause());
+		assertEquals(List.of(Strings.create("did:example:peer")),resolved);
 	}
 
 	/** The base transport must not discover P2P behaviour from the root's shape. */

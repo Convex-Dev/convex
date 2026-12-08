@@ -227,6 +227,11 @@ unwrapped exception and must not throw; it may run on a connection worker.
 Shutdown cancellation is ignored. Failed connection futures retain their causes
 regardless of the reporting handler.
 
+Also before launch, `didResolver(resolver)` replaces the resolver for peers named by a
+DID, which by default resolves `did:key` and `did:web`. A name with another DID method
+is given to `connect` as a `PeerName`; names in the configuration are limited to
+`did:key` and `did:web`.
+
 `connect` completes after the bootstrap endpoint is authenticated and has
 acknowledged the path-scoped `[:p2p :nodes]` update, and after the connecting
 node has pulled and merged the bootstrap node's infrastructure regions and current

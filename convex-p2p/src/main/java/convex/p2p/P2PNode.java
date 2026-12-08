@@ -31,6 +31,7 @@ import convex.api.Convex;
 import convex.api.ConvexRemote;
 import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
+import convex.auth.did.DIDResolver;
 import convex.core.Result;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
@@ -225,8 +226,13 @@ public class P2PNode implements Closeable {
 		propagator.setPublicationFilter(application::project);
 		propagator.setApplicationMessageHandler(pointOfPresence::handle);
 		propagator.setInboundLatticeListener(this::onAcceptedInbound);
+		installPeerResolver(PeerResolver.defaultDIDResolver());
+	}
+
+	/** Resolves peer names with the given DID resolver. */
+	private void installPeerResolver(DIDResolver dids) {
 		// Names resolve against what this node knows, and never to a node or address it blocks
-		network.setPeerResolver(new PeerResolver(PeerResolver.defaultDIDResolver(),this::knownTransports) {
+		network.setPeerResolver(new PeerResolver(dids,this::knownTransports) {
 			@Override
 			public CompletableFuture<PeerTarget> resolve(PeerName name) {
 				return super.resolve(name).thenCompose(P2PNode.this::permitted);
@@ -433,6 +439,21 @@ public class P2PNode implements Closeable {
 	public P2PNode onInitialisationFailure(BiConsumer<Convex,Throwable> handler) {
 		requireNew("configure initialisation failure reporting");
 		initialisationFailureHandler=Objects.requireNonNull(handler);
+		return this;
+	}
+
+	/**
+	 * Sets the resolver for peers named by a DID, replacing
+	 * {@link PeerResolver#defaultDIDResolver()}. It resolves every DID name, so one that
+	 * adds methods also keeps the default's. Must be called before {@link #launch()}.
+	 *
+	 * @param resolver DID resolver
+	 * @return this node, for chaining
+	 */
+	public P2PNode didResolver(DIDResolver resolver) {
+		requireNew("didResolver");
+		if (resolver==null) throw new IllegalArgumentException("DID resolver must not be null");
+		installPeerResolver(resolver);
 		return this;
 	}
 
