@@ -16,7 +16,8 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import convex.core.cpos.Belief;
 import convex.core.cpos.Block;
@@ -262,8 +263,8 @@ public class EtchStoreTest {
 	}
 
 	@Test
-	public void testReopen() throws IOException {
-		File file=File.createTempFile("etch",null);
+	public void testReopen(@TempDir File dir) throws IOException {
+		File file=new File(dir,"reopen.etch");
 		try (EtchStore es=EtchStore.create(file)) {
 			es.setRootData(CVMLong.ONE);
 			assertEquals(CVMLong.ONE,es.getRootData());
