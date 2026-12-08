@@ -137,8 +137,10 @@ verifies the presented proofs at the trust boundary
 `UCANValidator.isAuthorised` — the shared convex-core authority check:
 
 1. **Integrity (per token, at the boundary)** — each `ucans` entry is parsed as
-   an EdDSA JWT; the signature is verified against the key bound in the `iss`
-   DID (the attacker-controlled `kid` and `alg` headers are ignored); `exp`/`nbf`
+   a JWT; the server's `DIDVerifier` checks its signature as one by the `iss` DID
+   (the attacker-controlled `kid` and `alg` headers are ignored). The default,
+   `DIDVerifier.CONVEX`, verifies Ed25519 signatures by `did:key` issuers;
+   `DLFSServer.setDIDVerifier` replaces it before start. `exp`/`nbf`
    are checked; `prf` chains are recursively verified with chain-link
    (`proof.aud == token.iss`) and expiry-narrowing checks
 2. **Audience** — `aud` must match the caller's DID (from their auth JWT)

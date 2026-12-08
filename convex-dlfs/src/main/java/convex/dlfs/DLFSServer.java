@@ -8,6 +8,7 @@ import org.eclipse.jetty.server.ServerConnector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import convex.auth.did.DIDVerifier;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.Maps;
 import convex.core.util.Utils;
@@ -247,6 +248,17 @@ public class DLFSServer implements Closeable {
 	 */
 	public McpServer getMcpServer() {
 		return mcpServer;
+	}
+
+	/**
+	 * Sets how the signatures of UCANs presented to the MCP tools are verified. The
+	 * default is {@link DIDVerifier#CONVEX}, which verifies {@code did:key} issuers.
+	 * Must be called before start.
+	 */
+	public DLFSServer setDIDVerifier(DIDVerifier verifier) {
+		if (app != null) throw new IllegalStateException("Server already started");
+		mcpTools.setDIDVerifier(verifier);
+		return this;
 	}
 
 	/** Applies the same mutation-authentication policy to WebDAV and MCP. */

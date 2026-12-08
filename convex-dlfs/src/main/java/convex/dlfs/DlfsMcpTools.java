@@ -83,6 +83,7 @@ public class DlfsMcpTools {
 
 	private final DLFSDriveManager driveManager;
 	private boolean requireAuthForWrites;
+	private DIDVerifier didVerifier = DIDVerifier.CONVEX;
 
 	public DlfsMcpTools(DLFSDriveManager driveManager) {
 		this.driveManager = driveManager;
@@ -90,6 +91,12 @@ public class DlfsMcpTools {
 
 	DlfsMcpTools setRequireAuthForWrites(boolean require) {
 		this.requireAuthForWrites = require;
+		return this;
+	}
+
+	DlfsMcpTools setDIDVerifier(DIDVerifier verifier) {
+		if (verifier == null) throw new IllegalArgumentException("DID verifier is required");
+		this.didVerifier = verifier;
 		return this;
 	}
 
@@ -198,7 +205,7 @@ public class DlfsMcpTools {
 		}
 
 		// Trust boundary: verify signatures, chains and temporal bounds once
-		AVector<ACell> proofs = UCANValidator.parseTransportUCANs(ucans, DIDVerifier.CONVEX);
+		AVector<ACell> proofs = UCANValidator.parseTransportUCANs(ucans, didVerifier);
 		if (proofs == null) return DriveAccess.denied("Drive not found: " + driveName);
 
 		// The request names only the drive, so candidate owners come from the grants:
@@ -247,7 +254,7 @@ public class DlfsMcpTools {
 			return DriveAccess.denied("Authentication required to present UCAN proofs");
 		}
 		AVector<ACell> proofs = UCANValidator.parseTransportUCANs(
-			RT.ensureVector(arguments.get(FIELD_UCANS)), DIDVerifier.CONVEX);
+			RT.ensureVector(arguments.get(FIELD_UCANS)), didVerifier);
 		if (proofs != null && authorised(proofs, callerIdentity, owner, drive, filePath, requiredAbility)) {
 			FileSystem fs = driveManager.getDrive(owner, drive);
 			if (fs != null) return DriveAccess.ok(fs);
