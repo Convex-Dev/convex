@@ -240,24 +240,36 @@ final class LatticeProtocolEndpoint implements Closeable {
 		return inboundVerifier.claimedKeys();
 	}
 
-	/** Releases every resource scoped to one physical connection. */
+	/** A normal disconnect can follow the last byte of a complete checkpoint. */
 	void removeConnection(AConnection connection) {
 		if (connection==null) return;
 		inboundConnections.remove(connection);
-		inboundQueue.removeConnection(connection);
+		if (connection.isClosed()) {
+			inboundQueue.disconnect(connection);
+		} else {
+			evict(connection);
+		}
 		inboundVerifier.forget(connection);
 		connectionStats.remove(connection);
 		propagator.getConnectionManager().removeUpgradedInboundConnection(connection);
 		Set<Acquiror> acquisitions=activeAcquirors.get(connection);
 		if (acquisitions!=null) acquisitions.forEach(Acquiror::close);
+	}
+
+	private void evict(AConnection connection) {
+		inboundQueue.removeConnection(connection);
 		acquiredMessages.keySet().removeIf(message -> message.getConnection()==connection);
 		acquisitionFailures.keySet().removeIf(message -> message.getConnection()==connection);
 	}
 
 	/** Retires an unresponsive owned socket, allowing an outbound-only peer to reconnect. */
 	void retireConnection(AConnection connection) {
-		connection.close();
-		removeConnection(connection);
+		evict(connection);
+		try {
+			connection.close();
+		} finally {
+			removeConnection(connection);
+		}
 	}
 
 	/** Handles a message synchronously; primarily useful for deterministic tests. */
@@ -275,9 +287,11 @@ final class LatticeProtocolEndpoint implements Closeable {
 
 	private ConnectionContext prepare(Message message) {
 		AConnection connection=message.getConnection();
-		ConnectionStats stats=statsFor(connection);
+		boolean disconnected=connection!=null && connection.isClosed();
+		ConnectionStats stats=disconnected ? null : statsFor(connection);
 		Throwable acquisitionFailure=acquisitionFailures.remove(message);
 		boolean acquired=acquiredMessages.remove(message)!=null;
+		if (disconnected && acquisitionFailure!=null) return null;
 		if (!acquired && acquisitionFailure==null) recordReceived(stats);
 		if (acquisitionFailure!=null) {
 			if (isSenderFault(acquisitionFailure)) recordMergeReject(connection,stats);
@@ -285,7 +299,10 @@ final class LatticeProtocolEndpoint implements Closeable {
 			return null;
 		}
 		if (!decodeOrAcquire(message,connection,acquired,stats)) return null;
-		if (connection!=null && connection.isTrusted()) {
+		if (connection!=null && connection.isClosed()) {
+			MessageType type=message.getType();
+			if (type!=MessageType.LATTICE_VALUE && type!=MessageType.DATA) return null;
+		} else if (connection!=null && connection.isTrusted()) {
 			propagator.getConnectionManager().received(connection.getTrustedKey(),connection);
 		}
 		return new ConnectionContext(connection,stats,acquired);
@@ -308,6 +325,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 			return false;
 		} catch (Exception e) {
 			recordDecodeError(connection,stats);
+			if (connection!=null && connection.isClosed()) return false;
 			try {
 				message.returnMessage(Message.createResult(Result.fromException(e).withID(message.getRequestID())));
 			} catch (Exception ignored) {
@@ -587,7 +605,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 		recordAccept(stats);
 		notifyAccepted(message.getConnection(),path,value,outcome.changed());
 		ACell id=message.getRequestID();
-		if (id!=null && message.getConnection()!=null
+		if (id!=null && message.getConnection()!=null && !message.getConnection().isClosed()
 				&& !message.returnMessage(Message.createResult(id,null,null))) {
 			log.debug("Unable to return lattice result: send buffer full");
 		}
@@ -639,6 +657,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 
 	private void beginLatticeAcquisition(Message message,ConnectionStats stats) {
 		AConnection connection=message.getConnection();
+		if (connection!=null && connection.isClosed()) return;
 		if (connection==null) {
 			recordMergeReject(null,stats);
 			return;
@@ -795,19 +814,16 @@ final class LatticeProtocolEndpoint implements Closeable {
 		} catch (Error e) {
 			Utils.checkRequestFailure(e);
 			messageFailures.log(e,"Rejected propagation message");
-			closeFaultingConnection(message);
+			closeFaultingConnection(message.getConnection());
 		}
 	}
 
-	private void closeFaultingConnection(Message message) {
-		AConnection connection=message.getConnection();
+	private void closeFaultingConnection(AConnection connection) {
 		if (connection==null) return;
 		try {
-			connection.close();
+			retireConnection(connection);
 		} catch (Exception ignored) {
 			// Best effort.
-		} finally {
-			removeConnection(connection);
 		}
 	}
 
@@ -872,12 +888,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 		stats.consecutiveRejects++;
 		long limit=config.getMaxConsecutiveRejects();
 		if (limit>0 && stats.consecutiveRejects>=limit && connection!=null && !connection.isClosed()) {
-			try {
-				connection.close();
-			} catch (Exception ignored) {
-				// Best effort.
-			}
-			removeConnection(connection);
+			closeFaultingConnection(connection);
 		}
 	}
 

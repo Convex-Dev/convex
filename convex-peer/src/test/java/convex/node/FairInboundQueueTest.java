@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -15,10 +16,13 @@ import org.junit.jupiter.api.Test;
 
 import convex.core.Result;
 import convex.core.crypto.AKeyPair;
+import convex.core.data.ACell;
+import convex.core.data.ASet;
 import convex.core.data.AVector;
 import convex.core.data.Blob;
 import convex.core.data.Blobs;
 import convex.core.data.Maps;
+import convex.core.data.Sets;
 import convex.core.data.Vectors;
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
@@ -29,6 +33,7 @@ import convex.core.message.MessageTag;
 import convex.core.message.MessageType;
 import convex.core.store.MemoryStore;
 import convex.lattice.generic.MaxLattice;
+import convex.lattice.generic.SetLattice;
 
 /**
  * Deterministic tests for per-connection fair scheduling, bounded allowances,
@@ -38,11 +43,13 @@ class FairInboundQueueTest {
 
 	private static final class StubConnection extends AConnection {
 		volatile boolean closed;
+		final AtomicInteger sendAttempts = new AtomicInteger();
 		final List<Message> sent = new ArrayList<>();
 		final CompletableFuture<Message> firstResult = new CompletableFuture<>();
 
 		@Override public void setMaxMessageLength(int limit) {}
 		@Override public boolean sendMessage(Message message) {
+			sendAttempts.incrementAndGet();
 			if (closed) return false;
 			synchronized (sent) { sent.add(message); }
 			firstResult.complete(message);
@@ -166,7 +173,7 @@ class FairInboundQueueTest {
 		assertSame(acquired, q.poll(), "internal lane drains ahead of bulk messages");
 	}
 
-	@Test void disconnectEvictsQueuedMessagesAndWakesBlockedProducers() throws Exception {
+	@Test void faultEvictsQueuedMessagesAndWakesBlockedProducers() throws Exception {
 		FairInboundQueue q = new FairInboundQueue(4, 16 * 1024);
 		StubConnection a = new StubConnection();
 		StubConnection b = new StubConnection();
@@ -189,7 +196,7 @@ class FairInboundQueueTest {
 			}
 		});
 
-		// Disconnect a: its reservation is released immediately and waiter unblocks
+		// A fault releases its reservation immediately and unblocks the waiter
 		a.close();
 		assertEquals(1, q.removeConnection(a));
 		assertTrue(offered.get(5, TimeUnit.SECONDS));
@@ -251,19 +258,10 @@ class FairInboundQueueTest {
 		assertEquals(0L, q.getQueuedBytes());
 	}
 
-	/**
-	 * While one connection fills its allowance on a real LatticeProtocolEndpoint,
-	 * a second connection's PING and lattice update complete within a bounded number
-	 * of dispatches without waiting for the noisy connection's entire backlog (#605).
-	 */
-	@Test void endpointServesQuietPeerAheadOfNoisyPeerBacklog() throws Exception {
-		MaxLattice lattice = MaxLattice.create();
-		CountDownLatch gateEntered = new CountDownLatch(1);
-		CountDownLatch gateRelease = new CountDownLatch(1);
-
-		// A message whose decode blocks on gateRelease so we can deterministically fill the queue
+	/** Hold the dispatcher in decode while the test admits more frames. */
+	private static Message gate(CountDownLatch gateEntered,CountDownLatch gateRelease) {
 		AVector<?> gatePayload = Vectors.create(MessageTag.PING, CVMLong.ONE);
-		Message gate = new Message(MessageType.PING, gatePayload, gatePayload.getEncoding(), null) {
+		return new Message(MessageType.PING, gatePayload, gatePayload.getEncoding(), new StubConnection()) {
 			@Override
 			public <T extends convex.core.data.ACell> T getPayload(convex.core.store.AStore store)
 					throws BadFormatException {
@@ -276,6 +274,54 @@ class FairInboundQueueTest {
 				return super.getPayload(store);
 			}
 		};
+	}
+
+	@Test void disconnectDrainsAnAdmittedDeltaInOrderWithinTheOriginalBudget() throws Exception {
+		var entered=new CountDownLatch(1);
+		var release=new CountDownLatch(1);
+		var merged=new CompletableFuture<ACell>();
+		try (var store=new MemoryStore();
+				var host=RelayHost.open(SetLattice.<ACell>create(),store);
+				var server=new NodeServer<ASet<ACell>>(host,NodeConfig.port(-1))) {
+			var group=new LatticePropagator(store,LatticePropagatorConfig.create());
+			server.addPropagator(group);
+			server.launch();
+			var source=new StubConnection();
+			source.setTrustedKey(AKeyPair.createSeeded(6052).getAccountKey());
+			var handler=group.accept(source);
+			var item=Blobs.createRandom(new Random(605),512);
+			var value=Sets.of(item);
+			var data=Message.createDataMessage(List.of(item),4096).getMessageData();
+			var root=Vectors.create(MessageTag.LATTICE_VALUE,Vectors.empty(),value).getEncoding();
+			group.setInboundLatticeListener((conn,g,path,v,changed) -> merged.complete(v));
+			try {
+				assertNull(group.deliverIncomingMessage(gate(entered,release)));
+				assertTrue(entered.await(5,TimeUnit.SECONDS));
+				assertNull(handler.handle(Message.create(source,data)));
+				assertNull(handler.handle(Message.create(source,Message.createPing(7L).getMessageData())));
+				assertNull(handler.handle(Message.create(source,root)));
+				long bytes=group.getInboundQueueStats().queuedBytes();
+				source.close();
+				handler.close();
+				assertEquals(bytes,group.getInboundQueueStats().queuedBytes());
+				assertFalse(group.ownsInboundConnection(source));
+			} finally {
+				release.countDown();
+			}
+			assertEquals(value,merged.get(5,TimeUnit.SECONDS));
+			assertEquals(value,host.cursor().get());
+			assertEquals(0,source.sendAttempts.get(),"No ping reply or acquisition after disconnect");
+			assertEquals(0,group.getInboundQueueStats().queuedBytes());
+			assertEquals(0,group.getInboundQueueStats().queuedMessages());
+			assertEquals(0,group.getInboundConnectionStats(source).messagesReceived());
+		}
+	}
+
+	@Test void endpointServesQuietPeerAheadOfNoisyPeerBacklog() throws Exception {
+		MaxLattice lattice = MaxLattice.create();
+		CountDownLatch gateEntered = new CountDownLatch(1);
+		CountDownLatch gateRelease = new CountDownLatch(1);
+		Message gate=gate(gateEntered,gateRelease);
 
 		try (MemoryStore store = new MemoryStore();
 				var host = RelayHost.open(lattice, store);

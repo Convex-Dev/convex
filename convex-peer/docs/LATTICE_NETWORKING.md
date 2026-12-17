@@ -72,9 +72,10 @@ port, with its own connection and message limits, for groups reached separately,
 as a trusted or replication port. Any group can be assigned through any listener, and
 a new listener denies every connection until given a selector or handler. It opens
 with the node, or at once if the node is running. The wrapper starts the server before its
-listeners, closes every listener before draining the server, and cleans up a failed
-launch. Closing a listener is final. Neither the node nor its listeners take a lock:
-the node's identity, serving policy and peer methods never wait, and network
+listeners and cleans up a failed launch. At shutdown it stops accepting connections,
+drains the server and then closes the listeners. Closing a listener is final.
+Neither the node nor its listeners take a lock.
+The node's identity, serving policy and peer methods never wait, and network
 callbacks such as a selector may call them. Launch, close, `addListener` and
 creating or removing a group wait for sockets, groups or the host, so the
 application calls them from management code, one after another. The host store
@@ -395,10 +396,11 @@ authorisation.
 
 Once the listener assigns a socket, all work belongs to that group:
 
-1. The Netty event loop offers the message to the group's bounded queue. When the
-   queue is full the connection stops reading until there is room. A reply to
-   one of this node's own requests completes as it arrives and never enters the
-   queue.
+1. The Netty event loop offers the message to the group's bounded queue. A
+   connection stops reading when it reaches its share or the group limit.
+   The dispatcher rotates between connections, preserving each one's order.
+   A reply to one of this node's own requests completes as it arrives and
+   never enters the queue.
 2. The endpoint decodes the message against the group's serving store only when
    the connection is trusted; unverified values must already be complete.
 3. Protocol handlers deal with queries, values, DATA, challenges and application
@@ -410,6 +412,12 @@ Once the listener assigns a socket, all work belongs to that group:
    node store. Which values are wanted is the applications' decision alone; the
    propagator group filters only what it serves.
 7. The node schedules a non-blocking update for every attached group.
+
+After a normal disconnect, already admitted frames still count against the
+group limits until dispatched. The group finishes complete lattice pushes
+and their trusted DATA frames in order, discards queued requests and starts
+no new acquisitions on that socket. The group evicts queued work when it
+closes a faulting connection. See [shutdown](SHUTDOWN.md) for delivery limits.
 
 `DATA` only materialises independently addressable cells in the selected serving
 store. It never merges a lattice root. `DATA_REQUEST` is scoped to the same

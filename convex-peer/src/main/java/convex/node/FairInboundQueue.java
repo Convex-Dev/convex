@@ -124,7 +124,7 @@ final class FairInboundQueue {
 	 */
 	synchronized boolean offerInternal(Message message) {
 		if (message == null) throw new NullPointerException("Message");
-		if (closed) return false;
+		if (closed || (message.getConnection()!=null && message.getConnection().isClosed())) return false;
 		internalLane.addLast(message);
 		if (waitingConsumer > 0) notifyAll();
 		return true;
@@ -173,9 +173,19 @@ final class FairInboundQueue {
 	}
 
 	/**
-	 * Atomically removes all queued messages, byte reservations, scheduler
-	 * membership, and stats for a disconnected connection, waking any blocked
-	 * producers waiting on global capacity.
+	 * Detach a closed socket from admission. Its already accepted frames stay in
+	 * the ring, in order and charged to the same limits until polled. Only the
+	 * dispatcher can tell a final delta from a request without decoding on I/O.
+	 */
+	synchronized void disconnect(AConnection connection) {
+		ConnectionQueue cq=connections.remove(connection);
+		if (cq==null) return;
+		cq.removed=true;
+		if (waitingProducers>0) notifyAll();
+	}
+
+	/**
+	 * Evict all work immediately for a faulting or revoked connection.
 	 *
 	 * @return number of queued messages evicted
 	 */
@@ -191,9 +201,9 @@ final class FairInboundQueue {
 				}
 			}
 		}
-		ConnectionQueue cq = connections.remove(connection);
+		ConnectionQueue cq = connections.get(connection);
 		if (cq != null) {
-			cq.removed = true;
+			disconnect(connection);
 			int dropped = cq.messages.size();
 			if (dropped > 0) {
 				evicted += dropped;
@@ -207,7 +217,6 @@ final class FairInboundQueue {
 				cq.inRing = false;
 			}
 			cq.credit = 0;
-			if (waitingProducers > 0) notifyAll();
 		}
 		return evicted;
 	}

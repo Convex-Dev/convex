@@ -124,6 +124,8 @@ The final broadcast is best effort:
 - it reaches both outbound routes and upgraded inbound routes (peers that
   connected to this node and proved their key);
 - written to a socket is not acknowledged by the peer;
+- a receiver can finish an already queued delta after normal disconnect,
+  provided it has all the cells it needs;
 - once a closing group stops admitting protocol work, it no longer answers data
   requests, so a peer receives the complete final value only when it fits one
   delta broadcast.
