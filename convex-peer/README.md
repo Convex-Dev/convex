@@ -62,6 +62,15 @@ state, i.e. its own independent network. Further config keys (`:port`,
 throwaway local test network, `API.launchPeer()` with no arguments generates a
 key pair and genesis state automatically.
 
+### Restoring a peer
+
+Use the desktop **Restore Backup** tab or `Server.fromBackupFile(keyPair, path)`.
+The backup must name the matching peer key. A CAD3 backup uses a temporary
+store by default. An Etch snapshot opens in place, so subsequent edits change
+that file. To keep the snapshot separate, supply a different target Etch file.
+Restore preserves other root entries and refuses an occupied peer slot, even
+one containing nil. Add a bootstrap address only if you want to dial that peer.
+
 ### Connecting to a Peer
 
 ```java

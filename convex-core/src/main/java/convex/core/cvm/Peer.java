@@ -175,13 +175,11 @@ public class Peer {
 		if (keyPair==null) throw new IllegalArgumentException("Peer restoration requires a keypair");
 		if (peerData==null) throw new IllegalArgumentException("Peer data cannot be null");
 
-		ACell keyCell=peerData.get(Keywords.KEY);
-		if (keyCell!=null) {
-			AccountKey dataKey=RT.ensureAccountKey(keyCell);
-			if ((dataKey==null)||!dataKey.equals(keyPair.getAccountKey())) {
-				throw new IllegalArgumentException("Peer key mismatch: backup is for "+dataKey
-						+" but keypair is for "+keyPair.getAccountKey());
-			}
+		AccountKey dataKey=RT.ensureAccountKey(peerData.get(Keywords.KEY));
+		if (dataKey==null) throw new IllegalArgumentException("Invalid peer data: missing or invalid :key");
+		if (!dataKey.equals(keyPair.getAccountKey())) {
+			throw new IllegalArgumentException("Peer key mismatch: backup is for "+dataKey
+					+" but keypair is for "+keyPair.getAccountKey());
 		}
 
 		Belief belief=RT.ensureCVM(peerData.get(Keywords.BELIEF),Belief.class);

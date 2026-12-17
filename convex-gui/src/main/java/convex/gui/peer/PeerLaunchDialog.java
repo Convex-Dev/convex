@@ -11,6 +11,7 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JSpinner;
 import javax.swing.JTabbedPane;
+import javax.swing.JTextField;
 import javax.swing.SpinnerNumberModel;
 import java.awt.Component;
 
@@ -106,7 +107,7 @@ public class PeerLaunchDialog {
 		restorePanel.add(Toolkit.makeHelp("Optional target Etch store file. Leave blank to mount an Etch snapshot directly or use a temporary store for a .cad3 backup."));
 
 		restorePanel.add(new JLabel("Bootstrap Peer:"));
-		HostCombo restoreBootstrapField=new HostCombo();
+		JTextField restoreBootstrapField=new JTextField(24);
 		restoreBootstrapField.setToolTipText("Optional peer address to reconnect to a multi-peer network (e.g. peer.convex.live:18888)");
 		restorePanel.add(restoreBootstrapField);
 		restorePanel.add(Toolkit.makeHelp("Optional: enter another peer's address if restoring a peer from a multi-peer network."));

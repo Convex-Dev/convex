@@ -24,8 +24,10 @@ import convex.core.data.AMap;
 import convex.core.data.Hash;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
+import convex.core.data.prim.CVMLong;
 import convex.core.init.Init;
 import convex.core.lang.Reader;
+import convex.core.store.MemoryStore;
 import convex.core.util.FileUtils;
 import convex.etch.EtchStore;
 import convex.etch.EtchUtils;
@@ -40,6 +42,51 @@ public class PeerBackupRestoreTest {
 	private static final AKeyPair KP = AKeyPair.createSeeded(91011);
 	private static final AKeyPair OTHER_KP = AKeyPair.createSeeded(91012);
 	private static final Address HERO = Init.GENESIS_ADDRESS;
+
+	private static AMap<Keyword,ACell> backup() {
+		return Peer.create(KP,Init.createState(List.of(KP.getAccountKey()))).toData();
+	}
+
+	@Test void backupMustIdentifyItsPeerBeforeAnyWrite() throws Exception {
+		var data=backup();
+		try (var target=new MemoryStore()) {
+			var config=Map.<Keyword,Object>of(Keywords.STORE,target,Keywords.PORT,0);
+			for (var invalid:List.of(data.dissoc(Keywords.KEY),data.assoc(Keywords.KEY,null),
+					data.assoc(Keywords.KEY,CVMLong.ONE))) {
+				assertThrows(LaunchException.class,() -> {
+					try (var ignored=Server.fromPeerData(OTHER_KP,invalid,config)) {}
+				});
+				assertNull(target.getRootData());
+			}
+		}
+	}
+
+	@Test void occupiedSlotsIncludingNilAreNeverOverwritten() throws Exception {
+		var data=backup();
+		try (var target=EtchStore.createTemp("restore-occupied")) {
+			var config=Map.<Keyword,Object>of(Keywords.STORE,target,Keywords.PORT,0);
+			for (ACell value:new ACell[] {null,CVMLong.ONE,data}) {
+				var root=Maps.of(KP.getAccountKey(),value);
+				target.setRootData(root);
+				assertThrows(LaunchException.class,() -> {
+					try (var ignored=Server.fromPeerData(KP,data,config)) {}
+				});
+				assertEquals(root,target.getRootData());
+			}
+		}
+	}
+
+	@Test void restorePreservesOtherRootEntriesInCallerStore() throws Exception {
+		try (var target=new MemoryStore()) {
+			target.setRootData(Maps.of(OTHER_KP.getAccountKey(),CVMLong.ONE));
+			try (var restored=Server.fromPeerData(KP,backup(),Map.of(Keywords.STORE,target,Keywords.PORT,0))) {
+				AMap<ACell,ACell> root=target.getRootData();
+				assertEquals(CVMLong.ONE,root.get(OTHER_KP.getAccountKey()));
+				assertEquals(KP.getAccountKey(),restored.getPeerKey());
+				assertTrue(root.containsKey(KP.getAccountKey()));
+			}
+		}
+	}
 
 	/** Runs a single-peer network, commits a state change, and exports a .cad3 backup while the store is open. */
 	private record SeededPeer(Path backupFile, Hash genesisHash, Hash stateHash, long statePos) {}
@@ -260,7 +307,7 @@ public class PeerBackupRestoreTest {
 		LaunchException clobber = assertThrows(LaunchException.class,
 			() -> Server.fromBackupFile(KP, backupFile,
 				Map.of(Keywords.STORE, sourceEtch.toAbsolutePath().toString(), Keywords.PORT, 0)));
-		assertTrue(clobber.getMessage().contains("already contains peer data"),
+		assertTrue(clobber.getMessage().contains("already contains data"),
 			"Expected clobber protection error, got: " + clobber.getMessage());
 		} finally { cleanupBestEffort(dir); }
 	}

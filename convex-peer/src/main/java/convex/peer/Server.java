@@ -256,7 +256,8 @@ public class Server implements Closeable {
 			// 2. Explicit in-memory peer data map
 			Object suppliedPeerData = getConfig().get(Config.PEER_DATA);
 			if (suppliedPeerData != null) {
-				return establishPeerFromData(keyPair, rootKey, suppliedPeerData);
+				ensureTargetStoreEmptyForKey(rootKey);
+				return readPeerData(keyPair, suppliedPeerData);
 			}
 
 			// 3. Strict store restore (e.g. direct-mounted Etch snapshot): never fall back to fresh genesis
@@ -378,13 +379,10 @@ public class Server implements Closeable {
 		} catch (BadFormatException e) {
 			throw new LaunchException("Invalid CAD3 backup file: " + backupPath, e);
 		}
-		return establishPeerFromData(keyPair, rootKey, loaded);
+		return readPeerData(keyPair, loaded);
 	}
 
-	@SuppressWarnings("unchecked")
-	private Peer establishPeerFromData(AKeyPair keyPair, ACell rootKey, Object suppliedPeerData)
-			throws IOException, LaunchException {
-		ensureTargetStoreEmptyForKey(rootKey);
+	private static Peer readPeerData(AKeyPair keyPair, Object suppliedPeerData) throws LaunchException {
 		AMap<Keyword, ACell> peerData = RT.castMap(RT.cvm(suppliedPeerData));
 		if (peerData == null) {
 			throw new LaunchException("Invalid peer backup data: expected map");
@@ -407,8 +405,13 @@ public class Server implements Closeable {
 	}
 
 	private void ensureTargetStoreEmptyForKey(ACell rootKey) throws IOException, LaunchException {
-		if (Peer.getPeerData(store, rootKey) != null) {
-			throw new LaunchException("Target store " + store + " already contains peer data for key "
+		ACell root=store.getRootData();
+		if (root==null) return;
+		if (!(root instanceof AMap<?,?> entries)) {
+			throw new LaunchException("Target store has a non-map root: "+store);
+		}
+		if (entries.containsKey(rootKey)) {
+			throw new LaunchException("Target store " + store + " already contains data for key "
 					+ rootKey + "; use a fresh Etch store file");
 		}
 	}
@@ -1170,9 +1173,8 @@ public class Server implements Closeable {
 		if (rk==null) rk=peer.getPeerKey();
 		ACell rootKey=rk;
 
-		Hash rootHash = store.getRootHash();
-		Ref<AMap<ACell,ACell>> rootRef = (rootHash == null) ? null : store.refForHash(rootHash);
-		AMap<ACell,ACell> currentRootData = (rootRef == null)? Maps.empty() : rootRef.getValue();
+		AMap<ACell,ACell> currentRootData=store.getRootData();
+		if (currentRootData==null) currentRootData=Maps.empty();
 		AMap<ACell,ACell> newRootData = currentRootData.assoc(rootKey, peerData);
 
 		newRootData=store.setRootData(newRootData).getValue();
