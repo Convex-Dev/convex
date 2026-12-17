@@ -16,6 +16,7 @@ import convex.peer.auth.PeerAuth;
 import convex.restapi.auth.AuthMiddleware;
 import convex.restapi.handler.GracefulStop;
 import convex.restapi.handler.HttpMethodFilter;
+import convex.restapi.handler.RequestBody;
 import convex.restapi.mcp.McpServer;
 import io.javalin.Javalin;
 import io.javalin.config.RoutesConfig;
@@ -150,6 +151,7 @@ public class DLFSServer implements Closeable {
 
 			HttpMethodFilter.install(config);
 			GracefulStop.install(config);
+			RequestBody.installDrain(config);
 
 			// Configure Jetty connector with minimal platform threads.
 			// Request handling uses virtual threads (useVirtualThreads=true above),

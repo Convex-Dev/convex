@@ -445,6 +445,7 @@ public class RESTServer implements Closeable {
 
 			HttpMethodFilter.install(config);
 			GracefulStop.install(config);
+			RequestBody.installStagedClose(config);
 
 			config.jetty.addConnector((jettyServer, httpConfig) -> {
 				// 1 acceptor + 1 selector: request handling uses virtual threads
