@@ -148,6 +148,27 @@ public class UcanValidateMcpTest extends ARESTTest {
 	}
 
 	@Test
+	public void authorizationRequiresOneCompletePathWithoutCaveats() throws Exception {
+		AString resource=Strings.create(UCAN.toDIDKey(ROOT_KP.getAccountKey())+"/w/notes");
+		AString read=Strings.create("dlfs/read");
+		var grant=Capability.create(resource,read);
+		var limited=grant.assoc(Capability.NB,Maps.of("max_items",1));
+		var parent=UCAN.createJWT(ROOT_KP,DELEGATE_KP.getAccountKey(),FUTURE,Vectors.of(limited),null);
+		var unrestricted=UCAN.createJWT(ROOT_KP,DELEGATE_KP.getAccountKey(),FUTURE,Vectors.of(grant),null);
+		var inherited=UCAN.createJWT(DELEGATE_KP,LEAF_KP.getAccountKey(),FUTURE,Vectors.of(grant),Vectors.of(parent));
+		var alternative=UCAN.createJWT(DELEGATE_KP,LEAF_KP.getAccountKey(),FUTURE,Vectors.of(grant),Vectors.of(parent,unrestricted));
+		AMap<AString,ACell> request=Maps.of("resource",resource,"ability",read,"now",NOW);
+		for (var token:java.util.List.of(parent,inherited)) {
+			var result=expectResult(callUcanValidate(request.assoc(Strings.create("token"),token)));
+			assertEquals(CVMBool.TRUE,result.get(Strings.create("valid")));
+			assertEquals(CVMBool.FALSE,result.get(Strings.create("authorized")));
+			assertTrue(result.get(Strings.create("reason")).toString().contains("caveat"));
+		}
+		var allowed=expectResult(callUcanValidate(request.assoc(Strings.create("token"),alternative)));
+		assertEquals(CVMBool.TRUE,allowed.get(Strings.create("authorized")));
+	}
+
+	@Test
 	public void testExpiredAndNotBeforeRejected() throws IOException, InterruptedException {
 		UCAN token = UCAN.create(ROOT_KP, DELEGATE_KP.getAccountKey(), NOW + 100, NOW + 50, null, null);
 

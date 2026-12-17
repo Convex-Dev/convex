@@ -1,7 +1,7 @@
 {
   "name": "ucanValidate",
   "title": "Validate UCAN Token",
-  "description": "Read-only validation of a UCAN delegation token (JWT string, CAD3 hex, or token map). Verifies signatures at every hop of the proof chain, temporal bounds (exp/nbf), and chain linkage, and optionally checks whether the token authorises a requested resource and ability under self-sovereign root authority.",
+  "description": "Read-only validation of a UCAN delegation token (JWT string, CAD3 hex, or token map). Verifies signatures, temporal bounds and chain linkage. Optional resource and ability checks require self-sovereign root authority and a proof path free of application-specific caveats.",
   "annotations": {
     "readOnlyHint": true,
     "openWorldHint": false
@@ -40,7 +40,7 @@
       },
       "authorized": {
         "type": "boolean",
-        "description": "Present when resource and ability are given: true if the token chain authorises the requested capability"
+        "description": "True only for a valid token with a matching grant under self-sovereign root authority and no restrictions at any hop of at least one proof path. The tool cannot evaluate application-specific caveats. Missing or false never grants access."
       },
       "iss": {
         "type": "string",

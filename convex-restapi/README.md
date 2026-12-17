@@ -32,6 +32,18 @@ implementation 'world.convex:convex-restapi:0.8.20'
 
 ## Usage
 
+The REST and DLFS servers accept HTTP/1.1 and cleartext HTTP/2 (h2c) on
+the same port. Clients can use HTTP/2 directly or upgrade a bodyless
+HTTP/1.1 request. The default connector limits request headers to 16 KiB,
+allows 128 concurrent HTTP/2 streams per connection and applies Jetty's
+rate control at 100 events per second per connection.
+
+The read-only MCP tool `ucanValidate` checks token integrity and optional
+audience binding. With a resource and ability it also checks authority.
+Only a matching proof path with no application restrictions can return
+`authorized: true`. A caveat on a parent grant counts even if the leaf
+omits it. Applications must enforce their own caveats.
+
 ### Embedding in Your Application
 
 ```java

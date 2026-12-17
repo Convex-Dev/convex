@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import convex.api.Convex;
 import convex.auth.did.DID;
 import convex.auth.did.DIDVerifier;
+import convex.auth.ucan.Capability;
 import convex.auth.ucan.RootAuthorityPolicy;
 import convex.auth.ucan.UCAN;
 import convex.auth.ucan.UCANValidator;
@@ -1101,15 +1102,28 @@ public class McpAPI extends ABaseAPI {
 					resource,
 					ability,
 					RootAuthorityPolicy.SELF_SOVEREIGN,
-					nowSeconds);
+					nowSeconds,
+					UcanValidateTool::unconditional);
 				out = out.assoc(Strings.intern("authorized"), CVMBool.create(authorized));
 				if (!authorized) {
 					out = out.assoc(Strings.intern("reason"),
-						Strings.create("Token chain does not authorise requested resource and ability"));
+						Strings.create("No matching grant without unevaluated caveats. Application-specific caveats require application validation."));
 				}
 			}
 
 			return toolSuccess(out);
+		}
+
+		// The MCP tool has no application context. A restriction at any hop
+		// disqualifies this path, but another proof may independently suffice.
+		private static boolean unconditional(AVector<ACell> path) {
+			for (ACell entry:path) {
+				AMap<AString,ACell> grant=RT.castMap(entry);
+				if (grant==null) return false;
+				if (!grant.containsKey(Capability.NB)) continue;
+				if (!(grant.get(Capability.NB) instanceof AMap<?,?> nb) || !nb.isEmpty()) return false;
+			}
+			return true;
 		}
 
 		private ACell decodeCad3(Blob cad3) {
