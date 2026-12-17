@@ -12,6 +12,7 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -19,11 +20,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import convex.core.crypto.AKeyPair;
@@ -32,6 +36,7 @@ import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.Blobs;
 import convex.core.data.Cells;
+import convex.core.data.Hash;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
@@ -130,7 +135,7 @@ public class PersistedCellsHeldSoftlyTest {
 
 	// ===== Cursors under test =====
 
-	private void persist(AForkableCursor<AHashMap<ACell,ACell>> cursor) {
+	private void persist(AForkableCursor<?> cursor) {
 		try { cursor.persist(store); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 	}
@@ -858,89 +863,51 @@ public class PersistedCellsHeldSoftlyTest {
 		assertOnlyStrongAround(root.get(),blob(9000));
 	}
 
-	@Test void aPersistLandingDuringADeletionLeavesUnchangedBranchesSoft() {
-		CVMLong removedKey=CVMLong.create(5);
-		for (int mode=0;mode<3;mode++) {
-			Root<AHashMap<ACell,ACell>> root=Cursors.root(tree());
-			int strongBefore=strongCells(root.get()).size();
-			if (mode==0) {
-				var read=root.get();
+	private enum Commit { CAS, TRANSACTION, EXCLUSIVE }
+
+	/** Compare both the value and the retained branches with an edit made after persistence. */
+	private <T extends ACell> void check(Commit commit,T initial,UnaryOperator<T> edit) {
+		var root=Cursors.root(initial);
+		T expected=edit.apply(initial);
+		switch (commit) {
+			case CAS -> {
 				persist(root);
-				@SuppressWarnings("unchecked")
-				AHashMap<ACell,ACell> entries=(AHashMap<ACell,ACell>)read.get(GROUP);
-				assertTrue(root.compareAndSet(read,read.assoc(GROUP,entries.dissoc(removedKey))));
-			} else if (mode==1) {
-				Transactions.execute(root,draft -> {
-					persist(root);
-					draft.updateAndGet(cur -> {
-						@SuppressWarnings("unchecked")
-						AHashMap<ACell,ACell> entries=(AHashMap<ACell,ACell>)cur.get(GROUP);
-						return cur.assoc(GROUP,entries.dissoc(removedKey));
-					});
-				});
-			} else {
-				Transactions.executeExclusively(root,draft -> {
-					persist(root);
-					draft.updateAndGet(cur -> {
-						@SuppressWarnings("unchecked")
-						AHashMap<ACell,ACell> entries=(AHashMap<ACell,ACell>)cur.get(GROUP);
-						return cur.assoc(GROUP,entries.dissoc(removedKey));
-					});
-				});
+				assertTrue(root.compareAndSet(initial,expected));
 			}
-			@SuppressWarnings("unchecked")
-			AHashMap<ACell,ACell> afterGroup=(AHashMap<ACell,ACell>)root.get().get(GROUP);
-			assertFalse(afterGroup.containsKey(removedKey),"Deleted entry must stay removed");
-			assertEquals(39,afterGroup.count());
-			assertTrue(strongCells(root.get()).size()<10 && strongCells(root.get()).size()<strongBefore,
-				"Only the modified path should be strong after deletion overlapping persist");
+			case TRANSACTION -> Transactions.execute(root,draft -> { persist(root); draft.set(expected); });
+			case EXCLUSIVE -> Transactions.executeExclusively(root,draft -> { persist(root); draft.set(expected); });
 		}
+		assertEquals(expected,root.get());
+		var control=Cursors.root(initial);
+		persist(control);
+		assertEquals(strongHashes(edit.apply(control.get())),strongHashes(root.get()));
 	}
 
-	@Test void aPersistLandingDuringAnIndexEditLeavesOnlyTheEditStrong() throws IOException {
+	private static Set<Hash> strongHashes(ACell value) {
+		return strongCells(value).stream().map(ACell::getHash).collect(Collectors.toSet());
+	}
+
+	@ParameterizedTest @EnumSource(Commit.class)
+	void reapplyingMapEditsDistinguishesNilFromAbsence(Commit commit) {
+		var entries=tree();
+		var key=CVMLong.create(9050);
+		check(commit,entries,m -> m.assoc(key,null));
+		check(commit,entries,m -> m.assoc(GROUP,null));
+		check(commit,entries.assoc(key,null),m -> m.dissoc(key));
+		check(commit,entries.assoc(key,null),m -> m.dissoc(GROUP));
+		check(commit,entries,m -> m.assoc(GROUP,((AHashMap<?,?>)m.get(GROUP)).assoc(key,null)));
+		check(commit,entries,m -> m.assoc(GROUP,((AHashMap<?,?>)m.get(GROUP)).dissoc(CVMLong.create(5))));
+	}
+
+	@ParameterizedTest @EnumSource(Commit.class)
+	void reapplyingIndexEditsDistinguishesNilFromAbsence(Commit commit) {
 		Index<ABlob,ACell> initial=Index.none();
-		for (int i=0;i<60;i++) {
-			initial=initial.assoc(Blobs.createRandom(new Random(2000+i),16),blob(2000+i));
-		}
-		ABlob editKey=Blobs.createRandom(new Random(9999),16);
-		ABlob editVal=blob(9999);
-
-		for (int mode=0;mode<3;mode++) {
-			Root<Index<ABlob,ACell>> root=Cursors.root(initial);
-			if (mode==0) {
-				var read=root.get();
-				root.persist(store);
-				assertTrue(root.compareAndSet(read,read.assoc(editKey,editVal)));
-			} else if (mode==1) {
-				Transactions.execute(root,draft -> {
-					try { root.persist(store); } catch (IOException e) { throw new UncheckedIOException(e); }
-					draft.updateAndGet(idx -> idx.assoc(editKey,editVal));
-				});
-			} else {
-				Transactions.executeExclusively(root,draft -> {
-					try { root.persist(store); } catch (IOException e) { throw new UncheckedIOException(e); }
-					draft.updateAndGet(idx -> idx.assoc(editKey,editVal));
-				});
-			}
-			assertEquals(editVal,root.get().get(editKey));
-			assertOnlyStrongAround(root.get(),editVal);
-		}
-	}
-
-	@Test void aPersistLandingDuringAnExplicitNilWritePreservesNilEntry() {
-		CVMLong nilKey=CVMLong.create(9050);
-		Root<AHashMap<ACell,ACell>> root=Cursors.root(tree());
-		var read=root.get();
-		persist(root);
-		@SuppressWarnings("unchecked")
-		AHashMap<ACell,ACell> entries=(AHashMap<ACell,ACell>)read.get(GROUP);
-		AHashMap<ACell,ACell> withNil=read.assoc(GROUP,entries.assoc(nilKey,null));
-		assertTrue(root.compareAndSet(read,withNil));
-		assertEquals(withNil,root.get());
-		@SuppressWarnings("unchecked")
-		AHashMap<ACell,ACell> actual=(AHashMap<ACell,ACell>)root.get().get(GROUP);
-		assertTrue(actual.containsKey(nilKey),"Explicit nil entry must not be dropped by rebase");
-		assertNull(actual.get(nilKey));
+		for (int i=0;i<60;i++) initial=initial.assoc(Blobs.createRandom(new Random(2000+i),16),blob(2000+i));
+		ABlob key=Blobs.createRandom(new Random(9999),16);
+		check(commit,initial,m -> m.assoc(key,blob(9999)));
+		check(commit,initial,m -> m.assoc(key,null));
+		check(commit,initial,m -> m.assoc(m.entryAt(5).getKey(),null));
+		check(commit,initial.assoc(key,null),m -> m.dissoc(key));
 	}
 
 	@Test void aPersistLandingDuringANonMapReplacementKeepsUnchangedSiblingsSoft() {

@@ -149,8 +149,9 @@ decides only memory use, and cursors keep the two apart with four rules.
    has the function to run.** An update function, at a root or through any view,
    runs again if the cells were switched beneath it, so what it leaves untouched
    stays persisted. Compare-and-set and a transaction commit bring a finished
-   value for the cursor's own place, which goes in as given; through a view, the
-   source around that place is still built on the cells held.
+   value for the cursor's own place. When persistence has replaced the original
+   cells, the cursor reapplies map and index changes to the saved cells. Through
+   a view, the source around that place is still built on the cells held.
 
 `Root.install` is the one place a changed write lands and the cursors' only test of
 object identity; whatever fails there looks again by value. Component code that
@@ -171,11 +172,10 @@ Rule 2 costs one comparison per write: the same object is recognised at once, an
 otherwise the comparison hashes the branch cells on the changed path, which are
 kept and needed again when the value is saved ([Equality](EQUALITY.md)).
 
-A finished value built before a persist landed puts the cells it was built on
-back, so they stay in memory until the holder is next persisted. Prefer an update
-function for an edit to a large value. A merge result is such a value: merges
-decide values only, and the holder's next persist finds whatever it shares with the
-saved value already stored.
+Reapplying an edit preserves explicit nil entries as required by
+[CAD035](https://docs.convex.world/docs/cad/cursors). Other values, including
+vectors and sets, are replaced whole. An application merge that resolves
+concurrent changes chooses its own result and the cells it holds.
 
 ## Persistence
 

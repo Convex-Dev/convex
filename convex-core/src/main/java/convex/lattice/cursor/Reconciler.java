@@ -2,11 +2,12 @@ package convex.lattice.cursor;
 
 import java.util.function.UnaryOperator;
 
-import convex.core.data.ABlobLike;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.AMap;
 import convex.core.data.Cells;
 import convex.core.data.Index;
+import convex.core.util.MergeFunction;
 import convex.core.util.Utils;
 
 /**
@@ -70,16 +71,31 @@ final class Reconciler<V extends ACell> implements UnaryOperator<V> {
 		if (held==target) return held;
 		if (held==null || target==null) return target;
 		if (Cells.equals(held,target)) return held;
-		if (held instanceof AHashMap<?,?> heldMap && target instanceof AHashMap<?,?> targetMap) {
-			AHashMap<ACell,ACell> rebased=((AHashMap<ACell,ACell>)heldMap).mergeDifferences(
-				(AHashMap<ACell,ACell>)targetMap,Reconciler::reapply);
-			return Cells.equals(rebased,target)?(V)rebased:target;
+		if (!(held instanceof AHashMap<?,?> && target instanceof AHashMap<?,?>)
+				&& !(held instanceof Index<?,?> && target instanceof Index<?,?>)) return target;
+		AMap<ACell,ACell> from=(AMap<ACell,ACell>)held;
+		AMap<ACell,ACell> to=(AMap<ACell,ACell>)target;
+		var result=from.mergeDifferences(to,Reconciler::reapply);
+		if (Cells.equals(result,to)) return (V)result;
+
+		// mergeDifferences treats a null result as deletion. A changed leaf can
+		// therefore lose even an unchanged nil entry. Walk only the remaining
+		// differences, restoring explicit nils by key on the already rebased map.
+		class RestoreNils implements MergeFunction<ACell> {
+			AMap<ACell,ACell> repaired=result;
+			@Override public ACell merge(ACell a,ACell b) { return a; }
+			@Override public ACell merge(Object key,ACell a,ACell b) {
+				ACell k=(ACell)key;
+				if (b==null && to.containsKey(k)) {
+					var existing=from.getEntry(k);
+					repaired=(existing==null) ? repaired.assoc(k,null) : repaired.assocEntry(existing.withValue(null));
+				}
+				return a;
+			}
 		}
-		if (held instanceof Index<?,?> heldIndex && target instanceof Index<?,?> targetIndex) {
-			Index<ABlobLike<?>,ACell> rebased=((Index<ABlobLike<?>,ACell>)heldIndex).mergeDifferences(
-				(Index<ABlobLike<?>,ACell>)targetIndex,Reconciler::reapply);
-			return Cells.equals(rebased,target)?(V)rebased:target;
-		}
-		return target;
+		var nils=new RestoreNils();
+		result.mergeDifferences(to,nils);
+		// Distinct Index keys may address the same slot without a value difference.
+		return Cells.equals(nils.repaired,to)?(V)nils.repaired:target;
 	}
 }
