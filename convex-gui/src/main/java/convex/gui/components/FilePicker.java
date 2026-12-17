@@ -49,12 +49,21 @@ public class FilePicker extends JPanel {
 	}
 	
 	/**
+	 * Returns the raw text currently in the file path field.
+	 */
+	public String getText() {
+		return fileField.getText();
+	}
+
+	/**
 	 * Get the file selected by the file picker
 	 * @return File object, or null if not a valid selected file
 	 */
 	public File getFile() {
+		String text=fileField.getText();
+		if (text==null || text.isBlank()) return null;
 		try {
-			return FileUtils.getFile(fileField.getText());
+			return FileUtils.getFile(text.trim());
 		} catch (Exception e) {
 			return null;
 		}

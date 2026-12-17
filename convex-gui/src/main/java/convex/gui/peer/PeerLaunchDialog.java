@@ -1,6 +1,7 @@
 package convex.gui.peer;
 
 import java.awt.Color;
+import java.io.File;
 import java.net.InetSocketAddress;
 
 import javax.swing.JButton;
@@ -86,10 +87,34 @@ public class PeerLaunchDialog {
 		joinPanel.add(filePicker);
 		joinPanel.add(Toolkit.makeHelp("Select Etch database file for peer operation."));
 
-		// No Restore Backup tab until a peer can start from a backup file: issue #851
+		// Restore Backup options (.cad3 backup or .etch store / GC snapshot)
+		JPanel restorePanel=new JPanel();
+		restorePanel.setLayout(new MigLayout("fill,wrap 3","","[fill]10[fill]10[fill]10[fill]"));
+		restorePanel.add(new JLabel("Backup File:  "));
+		FilePicker backupPicker=new FilePicker("");
+		restorePanel.add(backupPicker);
+		restorePanel.add(Toolkit.makeHelp("Select a .cad3 backup from 'convex peer backup' or an Etch store / GC snapshot file."));
+
+		restorePanel.add(new JLabel("Peer Key:     "));
+		KeyPairCombo restoreKeyField=KeyPairCombo.create();
+		restorePanel.add(restoreKeyField);
+		restorePanel.add(Toolkit.makeHelp("Select the peer key pair matching the backup's :key."));
+
+		restorePanel.add(new JLabel("Etch Store:   "));
+		FilePicker restoreStorePicker=new FilePicker("");
+		restorePanel.add(restoreStorePicker);
+		restorePanel.add(Toolkit.makeHelp("Optional target Etch store file. Leave blank to mount an Etch snapshot directly or use a temporary store for a .cad3 backup."));
+
+		restorePanel.add(new JLabel("Bootstrap Peer:"));
+		HostCombo restoreBootstrapField=new HostCombo();
+		restoreBootstrapField.setToolTipText("Optional peer address to reconnect to a multi-peer network (e.g. peer.convex.live:18888)");
+		restorePanel.add(restoreBootstrapField);
+		restorePanel.add(Toolkit.makeHelp("Optional: enter another peer's address if restoring a peer from a multi-peer network."));
+
 		JTabbedPane tabs=new JTabbedPane();
 		tabs.add(testNetPanel,"Local Testnet");
 		tabs.add(joinPanel,"Join Network");
+		tabs.add(restorePanel,"Restore Backup");
 
 		int result = JOptionPane.showConfirmDialog(parent, tabs, 
 	               "Peer Launch Details", 
@@ -99,6 +124,7 @@ public class PeerLaunchDialog {
 		// The dialog has gone, so stop the key pickers following the key ring
 		keyField.close();
 		peerKeyField.close();
+		restoreKeyField.close();
 	    if (result == JOptionPane.OK_OPTION) {
 	    	try {
 	    		Component selected=tabs.getSelectedComponent();
@@ -126,6 +152,26 @@ public class PeerLaunchDialog {
 		    			return null;
 		    		}
 		    		return PeerGUI.launchPeerGUI(sa,kp);
+		    	} else if (selected==restorePanel) {
+		    		File backupFile=backupPicker.getFile();
+		    		if (backupFile==null || !backupFile.isFile()) {
+		    			throw new IllegalArgumentException("Please select an existing backup file (.cad3 or .etch)");
+		    		}
+		    		AWalletEntry we=restoreKeyField.getWalletEntry();
+		    		if (we==null) throw new IllegalArgumentException("No peer key selected");
+		    		AKeyPair kp=KeyAccess.unlockForUse(parent,we);
+		    		if (kp==null) {
+		    			Toast.display(parent, "Launch cancelled: Locked peer key", Color.RED);
+		    			return null;
+		    		}
+		    		String storePath=restoreStorePicker.getText();
+		    		String bootstrapText=restoreBootstrapField.getText();
+		    		InetSocketAddress bootstrap=null;
+		    		if (bootstrapText!=null && !bootstrapText.isBlank()) {
+		    			bootstrap=IPUtils.toInetSocketAddress(bootstrapText.trim());
+		    			if (bootstrap==null) throw new IllegalArgumentException("Invalid bootstrap peer address: "+bootstrapText);
+		    		}
+		    		return PeerGUI.launchPeerGUI(backupFile.toPath(), kp, storePath, bootstrap);
 		    	}
 	    	} catch (InterruptedException e) {
 	    		Thread.currentThread().interrupt();

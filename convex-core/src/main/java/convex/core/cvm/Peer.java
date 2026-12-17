@@ -172,19 +172,36 @@ public class Peer {
 	 */
 	@SuppressWarnings("unchecked")
 	public static Peer fromData(AKeyPair keyPair,AMap<Keyword, ACell> peerData)  {
+		if (keyPair==null) throw new IllegalArgumentException("Peer restoration requires a keypair");
+		if (peerData==null) throw new IllegalArgumentException("Peer data cannot be null");
+
+		ACell keyCell=peerData.get(Keywords.KEY);
+		if (keyCell!=null) {
+			AccountKey dataKey=RT.ensureAccountKey(keyCell);
+			if ((dataKey==null)||!dataKey.equals(keyPair.getAccountKey())) {
+				throw new IllegalArgumentException("Peer key mismatch: backup is for "+dataKey
+						+" but keypair is for "+keyPair.getAccountKey());
+			}
+		}
+
 		Belief belief=RT.ensureCVM(peerData.get(Keywords.BELIEF),Belief.class);
-		AVector<BlockResult> results=(AVector<BlockResult>) peerData.get(Keywords.RESULTS);
+		if (belief==null) throw new IllegalArgumentException("Invalid peer data: missing or invalid :belief");
+		AVector<BlockResult> results=(AVector<BlockResult>)(AVector<?>) RT.ensureVector(peerData.get(Keywords.RESULTS));
+		if (results==null) throw new IllegalArgumentException("Invalid peer data: missing or invalid :results");
 		State genesis=RT.ensureCVM(peerData.get(Keywords.GENESIS),State.class);
+		if (genesis==null) throw new IllegalArgumentException("Invalid peer data: missing or invalid :genesis");
 		State state=RT.ensureCVM(peerData.get(Keywords.STATE),State.class);
-		long pos=((CVMLong) peerData.get(Keywords.POSITION)).longValue();
+		if (state==null) throw new IllegalArgumentException("Invalid peer data: missing or invalid :state");
+		CVMLong posCell=RT.ensureLong(peerData.get(Keywords.POSITION));
+		if (posCell==null) throw new IllegalArgumentException("Invalid peer data: missing or invalid :position");
 		Order co=RT.ensureCVM(peerData.get(Keywords.ORDER),Order.class);
-		long hpos=((CVMLong) peerData.get(Keywords.HISTORY)).longValue();
-		long timestamp=((CVMLong) peerData.get(Keywords.TIMESTAMP)).longValue();
-		// This gets inferred from keypair, caller might want to check it is correct though!
-		// AccountKey key=AccountKey.parse(peerData.get(Keywords.KEY));
-		
-		
-		return new Peer(keyPair,belief,co,pos,state,genesis,hpos,results,timestamp);
+		if (co==null) throw new IllegalArgumentException("Invalid peer data: missing or invalid :order");
+		CVMLong hposCell=RT.ensureLong(peerData.get(Keywords.HISTORY));
+		if (hposCell==null) throw new IllegalArgumentException("Invalid peer data: missing or invalid :history");
+		CVMLong tsCell=RT.ensureLong(peerData.get(Keywords.TIMESTAMP));
+		if (tsCell==null) throw new IllegalArgumentException("Invalid peer data: missing or invalid :timestamp");
+
+		return new Peer(keyPair,belief,co,posCell.longValue(),state,genesis,hposCell.longValue(),results,tsCell.longValue());
 	}
 
 	/**
@@ -291,8 +308,10 @@ public class Peer {
 		if (ref==null) return null; // not found case
 		if (ref.getStatus()<Ref.PERSISTED) return null; // not fully in store
 		
-		if (rootKey == null) return (AMap<Keyword,ACell>)ref.getValue();
-		else return (AMap<Keyword,ACell>)((AMap<ACell,ACell>)ref.getValue()).get(rootKey);
+		AMap<ACell,ACell> rootMap=RT.castMap(ref.getValue());
+		if (rootMap==null) return null;
+		if (rootKey == null) return (AMap<Keyword,ACell>)(AMap<?,?>)rootMap;
+		return RT.castMap(rootMap.get(rootKey));
 	}
 
 	/**

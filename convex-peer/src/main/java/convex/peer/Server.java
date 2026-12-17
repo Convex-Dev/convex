@@ -4,8 +4,12 @@ import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -63,12 +67,17 @@ import convex.core.message.MessageTag;
 import convex.core.message.MessageType;
 import convex.core.store.AStore;
 import convex.core.util.Cleanup;
+import convex.core.util.FileUtils;
 import convex.core.util.FutureUtils;
 import convex.core.util.Shutdown;
 import convex.core.util.ThreadUtils;
 import convex.core.util.Utils;
+import convex.etch.EtchConfig;
 import convex.etch.EtchStore;
+import convex.etch.EtchUtils;
+import convex.etch.EtchVerifier;
 import convex.net.AServer;
+import convex.net.IPUtils;
 import convex.net.RequestFailures;
 import convex.net.Transports;
 import convex.net.ingress.Destination;
@@ -235,6 +244,26 @@ public class Server implements Closeable {
 		}
 		
 		try {
+			ACell rootKey = resolveRootKey(keyPair);
+
+			// 1. Explicit backup file (.cad3 peer backup or .etch store snapshot)
+			Object backupConfig = getConfig().get(Config.BACKUP_FILE);
+			if (backupConfig != null) {
+				Path backupPath = resolveBackupPath(backupConfig);
+				return establishPeerFromBackupFile(keyPair, rootKey, backupPath);
+			}
+
+			// 2. Explicit in-memory peer data map
+			Object suppliedPeerData = getConfig().get(Config.PEER_DATA);
+			if (suppliedPeerData != null) {
+				return establishPeerFromData(keyPair, rootKey, suppliedPeerData);
+			}
+
+			// 3. Strict store restore (e.g. direct-mounted Etch snapshot): never fall back to fresh genesis
+			if (Boolean.TRUE.equals(getConfig().get(Config.REQUIRE_RESTORE))) {
+				return restoreFromStoreStrict(keyPair, rootKey);
+			}
+
 			Object source=getConfig().get(Keywords.SOURCE);
 			if (Utils.bool(source)) {
 				Convex c=null;
@@ -258,10 +287,7 @@ public class Server implements Closeable {
 			} 
 			
 			if (Utils.bool(getConfig().get(Keywords.RESTORE))) {
-				ACell rk=RT.cvm(config.get(Keywords.ROOT_KEY));
-				if (rk==null) rk=keyPair.getAccountKey();
-	
-				Peer peer = Peer.restorePeer(store, keyPair, rk);
+				Peer peer = Peer.restorePeer(store, keyPair, rootKey);
 				if (peer != null) {
 					log.info("Restored Peer with root data hash: {}",store.getRootHash());
 					return peer;
@@ -286,6 +312,124 @@ public class Server implements Closeable {
 
 		} catch (IOException e) {
 			throw new LaunchException("IO Exception while establishing peer: "+e,e);
+		} catch (IllegalArgumentException e) {
+			throw new LaunchException("Invalid peer restore data: "+e.getMessage(),e);
+		}
+	}
+
+	private ACell resolveRootKey(AKeyPair keyPair) {
+		ACell rk = RT.cvm(config.get(Keywords.ROOT_KEY));
+		return (rk == null) ? keyPair.getAccountKey() : rk;
+	}
+
+	private boolean isExplicitBackupRestore() {
+		return config.containsKey(Config.BACKUP_FILE)
+				|| config.containsKey(Config.PEER_DATA)
+				|| Boolean.TRUE.equals(config.get(Config.REQUIRE_RESTORE));
+	}
+
+	private static Path resolveBackupPath(Object backupConfig) throws LaunchException {
+		Path path;
+		if (backupConfig instanceof Path p) path = p;
+		else if (backupConfig instanceof File f) path = f.toPath();
+		else if ((backupConfig instanceof String) || (backupConfig instanceof AString)) {
+			path = FileUtils.getFile(backupConfig.toString()).toPath();
+		} else {
+			throw new LaunchException("Invalid :backup-file value: " + Utils.getClassName(backupConfig));
+		}
+		if (!Files.isRegularFile(path)) {
+			throw new LaunchException("Backup file does not exist: " + path);
+		}
+		return path;
+	}
+
+	private Peer establishPeerFromBackupFile(AKeyPair keyPair, ACell rootKey, Path backupPath)
+			throws IOException, LaunchException {
+		if (EtchUtils.isEtchFile(backupPath)) {
+			// Direct mount if target store is already this Etch file
+			if ((store instanceof EtchStore es) && sameFile(es.getFile().toPath(), backupPath)) {
+				return restoreFromStoreStrict(keyPair, rootKey);
+			}
+			// Copying from an Etch snapshot into a separate target store: refuse to clobber existing peer data
+			ensureTargetStoreEmptyForKey(rootKey);
+			EtchConfig etchConfig = Config.getEtchConfig(config);
+			try (EtchStore snapshot = (etchConfig == null)
+					? EtchStore.create(backupPath.toFile())
+					: EtchStore.create(backupPath.toFile(), etchConfig)) {
+				verifyEtchRootComplete(snapshot);
+				AMap<Keyword, ACell> peerData = Peer.getPeerData(snapshot, rootKey);
+				if (peerData == null) {
+					throw new LaunchException("No peer data found in Etch snapshot for key: " + rootKey);
+				}
+				Peer restored = Peer.fromData(keyPair, peerData);
+				// Materialise the full reachable tree into the target store before closing the snapshot
+				Peer persisted = persistPeerData(restored);
+				store.flush();
+				log.info("Restored Peer from Etch snapshot {} into store {}", backupPath, store);
+				return persisted;
+			}
+		}
+
+		// CAD3 backup file (as produced by `convex peer backup`)
+		ensureTargetStoreEmptyForKey(rootKey);
+		ACell loaded;
+		try {
+			loaded = FileUtils.loadCAD3(backupPath, store);
+		} catch (BadFormatException e) {
+			throw new LaunchException("Invalid CAD3 backup file: " + backupPath, e);
+		}
+		return establishPeerFromData(keyPair, rootKey, loaded);
+	}
+
+	@SuppressWarnings("unchecked")
+	private Peer establishPeerFromData(AKeyPair keyPair, ACell rootKey, Object suppliedPeerData)
+			throws IOException, LaunchException {
+		ensureTargetStoreEmptyForKey(rootKey);
+		AMap<Keyword, ACell> peerData = RT.castMap(RT.cvm(suppliedPeerData));
+		if (peerData == null) {
+			throw new LaunchException("Invalid peer backup data: expected map");
+		}
+		Peer restored = Peer.fromData(keyPair, peerData);
+		log.info("Restored Peer from backup data with genesis {}", restored.getGenesisState().getHash());
+		return restored;
+	}
+
+	private Peer restoreFromStoreStrict(AKeyPair keyPair, ACell rootKey) throws IOException, LaunchException {
+		if (store instanceof EtchStore es) {
+			verifyEtchRootComplete(es);
+		}
+		Peer peer = Peer.restorePeer(store, keyPair, rootKey);
+		if (peer == null) {
+			throw new LaunchException("No peer data found in store " + store + " for key: " + rootKey);
+		}
+		log.info("Restored Peer from store with root data hash: {}", store.getRootHash());
+		return peer;
+	}
+
+	private void ensureTargetStoreEmptyForKey(ACell rootKey) throws IOException, LaunchException {
+		if (Peer.getPeerData(store, rootKey) != null) {
+			throw new LaunchException("Target store " + store + " already contains peer data for key "
+					+ rootKey + "; use a fresh Etch store file");
+		}
+	}
+
+	private static void verifyEtchRootComplete(EtchStore etchStore) throws IOException, LaunchException {
+		Hash rootHash = etchStore.getRootHash();
+		if (rootHash == null) {
+			throw new LaunchException("Etch store has no root data: " + etchStore);
+		}
+		List<Hash> missing = EtchVerifier.findMissing(etchStore.getEtch(), rootHash);
+		if (!missing.isEmpty()) {
+			throw new LaunchException("Etch store " + etchStore + " is incomplete: missing "
+					+ missing.size() + " cell(s) starting with " + missing.get(0));
+		}
+	}
+
+	private static boolean sameFile(Path a, Path b) {
+		try {
+			return Files.exists(a) && Files.exists(b) && Files.isSameFile(a, b);
+		} catch (IOException e) {
+			return a.toAbsolutePath().normalize().equals(b.toAbsolutePath().normalize());
 		}
 	}
 
@@ -532,6 +676,10 @@ public class Server implements Closeable {
 
 			// Persist the exact state that will be exposed before networking begins
 			executor.persistPeerData();
+			if (isExplicitBackupRestore()) {
+				// Make restored backup data durable and GC-safe immediately on disk
+				store.flush();
+			}
 
 			Object p = config.get(Keywords.PORT);
 			Integer port = (p == null) ? null : Utils.toInt(p);
@@ -579,6 +727,11 @@ public class Server implements Closeable {
 			propagator.start();
 			transactionHandler.start();
 			executor.start();
+
+			// If a restored peer also has a bootstrap source peer, connect outbound to rejoin the network
+			if (isExplicitBackupRestore() && Utils.bool(config.get(Keywords.SOURCE))) {
+				connectBootstrapSource(config.get(Keywords.SOURCE));
+			}
 
 			goLive();
 			log.info( "Peer server started on port "+nio.getPort()+" with peer key: {}",getPeerKey());
@@ -1030,7 +1183,7 @@ public class Server implements Closeable {
 
 		peerData=(AMap<Keyword, ACell>) newRootData.get(rootKey);
 		log.debug( "Stored peer data with hash: {}", peerData.getHash().toHexString());
-		return Peer.fromData(getKeyPair(), peerData).withIndexFrom(peer);
+		return Peer.fromData(peer.getKeyPair(), peerData).withIndexFrom(peer);
 	}
 
 	/**
@@ -1510,9 +1663,96 @@ public class Server implements Closeable {
 		return shutdownFuture.thenApply(time -> null);
 	}
 
+	/**
+	 * Connects an explicitly restored peer outbound to a bootstrap source peer so a
+	 * member of a multi-peer network can rejoin consensus after local restore.
+	 */
+	private void connectBootstrapSource(Object source) {
+		if (source instanceof InetSocketAddress sa) {
+			manager.connectToPeer(sa);
+		} else if (source instanceof URI uri) {
+			manager.connectToPeer(uri);
+		} else if (source instanceof Server targetServer) {
+			InetSocketAddress sa = targetServer.getHostAddress();
+			if (sa != null) manager.connectToPeer(sa);
+		} else if ((source instanceof String) || (source instanceof AString)) {
+			String s = source.toString().trim();
+			if (s.contains("://")) {
+				manager.connectToPeer(URI.create(s));
+			} else {
+				InetSocketAddress sa = IPUtils.toInetSocketAddress(s);
+				if (sa != null) manager.connectToPeer(sa);
+			}
+		}
+	}
+
+	/**
+	 * Launches a peer restored from an in-memory peer data map (as produced by
+	 * {@link Peer#toData()} or {@code convex peer backup}). Uses a temporary Etch store
+	 * owned and cleaned up by the returned Server.
+	 */
 	public static Server fromPeerData(AKeyPair kp, AMap<Keyword,ACell> peerData) throws LaunchException, ConfigException, InterruptedException {
-		HashMap<Keyword, Object> config=new HashMap<>();
+		return fromPeerData(kp, peerData, null);
+	}
+
+	/**
+	 * Launches a peer restored from an in-memory peer data map with additional server
+	 * configuration (e.g. target {@code :store}, {@code :port}, or optional bootstrap {@code :source}).
+	 * A caller-supplied {@link AStore} remains caller-owned; a file-path string creates a
+	 * persistent Server-owned Etch store; omitting {@code :store} creates a temporary Etch store.
+	 */
+	public static Server fromPeerData(AKeyPair kp, AMap<Keyword,ACell> peerData, Map<Keyword, Object> extraConfig)
+			throws LaunchException, ConfigException, InterruptedException {
+		if (peerData == null) throw new LaunchException("Peer data cannot be null");
+		HashMap<Keyword, Object> config = (extraConfig == null) ? new HashMap<>() : new HashMap<>(extraConfig);
 		config.put(Keywords.KEYPAIR, kp);
+		config.put(Config.PEER_DATA, peerData);
+		return API.launchPeer(config);
+	}
+
+	/**
+	 * Launches a peer restored from a backup file — either a {@code .cad3} file written by
+	 * {@code convex peer backup} or an Etch store / GC snapshot file (detected by magic bytes).
+	 * An Etch snapshot is mounted directly in place; a {@code .cad3} backup uses a temporary
+	 * Etch store unless a target {@code :store} is supplied via {@link #fromBackupFile(AKeyPair, Path, Map)}.
+	 */
+	public static Server fromBackupFile(AKeyPair kp, Path backupFile)
+			throws LaunchException, ConfigException, InterruptedException {
+		return fromBackupFile(kp, backupFile, null);
+	}
+
+	/**
+	 * Launches a peer restored from a {@code .cad3} backup file or an Etch store / GC snapshot,
+	 * with optional extra configuration (such as a target {@code :store}, {@code :port}, or
+	 * bootstrap {@code :source}).
+	 *
+	 * <p>When {@code backupFile} is an Etch file and no separate {@code :store} is configured,
+	 * the Etch file is mounted directly for fast startup with strict restore verification.
+	 * When a different target {@code :store} is configured, the peer data is verified and
+	 * copied into the target store without modifying the snapshot.</p>
+	 */
+	public static Server fromBackupFile(AKeyPair kp, Path backupFile, Map<Keyword, Object> extraConfig)
+			throws LaunchException, ConfigException, InterruptedException {
+		if (backupFile == null) throw new LaunchException("Backup file cannot be null");
+		if (!Files.isRegularFile(backupFile)) {
+			throw new LaunchException("Backup file does not exist: " + backupFile);
+		}
+		HashMap<Keyword, Object> config = (extraConfig == null) ? new HashMap<>() : new HashMap<>(extraConfig);
+		config.put(Keywords.KEYPAIR, kp);
+		boolean isEtch;
+		try {
+			isEtch = EtchUtils.isEtchFile(backupFile);
+		} catch (IOException e) {
+			throw new LaunchException("Unable to inspect backup file: " + backupFile, e);
+		}
+		if (isEtch && !config.containsKey(Keywords.STORE)) {
+			// Direct mount: fast startup with strict verification and no CAD3 decode overhead
+			config.put(Keywords.STORE, backupFile.toAbsolutePath().toString());
+			config.put(Keywords.RESTORE, true);
+			config.put(Config.REQUIRE_RESTORE, true);
+		} else {
+			config.put(Config.BACKUP_FILE, backupFile);
+		}
 		return API.launchPeer(config);
 	}
 

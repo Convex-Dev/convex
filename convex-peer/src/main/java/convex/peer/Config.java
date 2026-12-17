@@ -44,6 +44,15 @@ public class Config {
 
 	/** Optional javax.net.ssl.SSLContext for the TLS listener; defaults to the JVM context. */
 	public static final Keyword TLS_CONTEXT=Keyword.intern("tls-context");
+
+	/** Explicit Peer data map (as produced by {@code Peer.toData()}) to restore from. */
+	public static final Keyword PEER_DATA=Keyword.intern("peer-data");
+
+	/** Path to a CAD3 backup file ({@code convex peer backup}) or Etch store snapshot to restore from. */
+	public static final Keyword BACKUP_FILE=Keyword.intern("backup-file");
+
+	/** When true, require restore to find existing peer data in :store rather than falling back to fresh genesis. */
+	public static final Keyword REQUIRE_RESTORE=Keyword.intern("require-restore");
 	
 	/**
 	 * Size of default server socket receive buffer
@@ -495,8 +504,10 @@ public class Config {
 		if (!(config.containsKey(Keywords.STATE)
 				||config.containsKey(Keywords.STORE)
 				||config.containsKey(Keywords.SOURCE)
+				||config.containsKey(PEER_DATA)
+				||config.containsKey(BACKUP_FILE)
 				)) {
-			throw new ConfigException("Peer launch requires a genesis :state, remote :source or existing :store in config");
+			throw new ConfigException("Peer launch requires a genesis :state, remote :source, backup, or existing :store in config");
 		}
 	}
 

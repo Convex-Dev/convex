@@ -5,6 +5,7 @@ import java.awt.Dimension;
 import java.awt.EventQueue;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -103,6 +104,41 @@ public class PeerGUI extends AbstractGUI {
 			ConvexLocal convex=ConvexLocal.connect(server);
 			peerList.addElement(convex);
 			PeerGUI manager =  new PeerGUI(peerList,null,List.of());
+			manager.run();
+			return manager;
+		} catch (Throwable e) {
+			abandon(e,peerList,List.of(server));
+			throw e;
+		}
+	}
+
+	/**
+	 * Launches a peer restored from a {@code .cad3} peer backup or an Etch store / GC snapshot.
+	 *
+	 * @param backupFile Path to the {@code .cad3} backup or Etch snapshot file
+	 * @param kp Peer key pair matching the backup's {@code :key}
+	 * @param storePath Optional target Etch store path (blank/null mounts Etch directly or uses a temporary store for CAD3)
+	 * @param bootstrapPeer Optional bootstrap peer address to reconnect to a multi-peer network after restore
+	 * @return PeerGUI instance
+	 * @throws InterruptedException In case of interrupt
+	 * @throws PeerException In case of peer launch or restore error
+	 */
+	public static PeerGUI launchPeerGUI(Path backupFile, AKeyPair kp, String storePath,
+			InetSocketAddress bootstrapPeer) throws InterruptedException, PeerException {
+		DefaultListModel<ConvexLocal> peerList=new DefaultListModel<>();
+
+		HashMap<Keyword, Object> extraConfig=new HashMap<>();
+		if ((storePath!=null)&&!storePath.isBlank()) {
+			extraConfig.put(Keywords.STORE, storePath.trim());
+		}
+		if (bootstrapPeer!=null) {
+			extraConfig.put(Keywords.SOURCE, bootstrapPeer);
+		}
+		Server server=Server.fromBackupFile(kp, backupFile, extraConfig);
+		try {
+			ConvexLocal convex=ConvexLocal.connect(server);
+			peerList.addElement(convex);
+			PeerGUI manager = new PeerGUI(peerList,null,List.of());
 			manager.run();
 			return manager;
 		} catch (Throwable e) {
