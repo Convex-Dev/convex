@@ -660,6 +660,65 @@ public class LatticePropagator implements Closeable {
 	public record InboundStats(long connections,long messagesReceived,long mergesAccepted,
 		long mergesRejected,long decodeErrors) {}
 
+	/**
+	 * Returns aggregate inbound queue and backpressure statistics for this attached
+	 * policy group.
+	 *
+	 * @return immutable queue snapshot
+	 */
+	public InboundQueueStats getInboundQueueStats() {
+		FairInboundQueue.QueueSnapshot stats=requireEndpoint().getInboundQueueStats();
+		return new InboundQueueStats(stats.queuedMessages(),stats.queuedBytes(),
+			stats.maxObservedMessages(),stats.maxObservedBytes(),stats.backpressured(),
+			stats.activeConnections());
+	}
+
+	/**
+	 * Returns per-connection ingress and queue statistics for one connection in this
+	 * attached policy group.
+	 *
+	 * @param connection physical connection to inspect
+	 * @return immutable per-connection statistics snapshot
+	 */
+	public ConnectionInboundStats getInboundConnectionStats(AConnection connection) {
+		LatticeProtocolEndpoint.ConnectionInboundStats stats=
+			requireEndpoint().getInboundConnectionStats(connection);
+		return new ConnectionInboundStats(stats.messagesReceived(),stats.mergesAccepted(),
+			stats.mergesRejected(),stats.decodeErrors(),stats.backpressured(),
+			stats.queuedMessages(),stats.queuedBytes(),stats.maxObservedMessages(),
+			stats.maxObservedBytes());
+	}
+
+	/**
+	 * Immutable aggregate of inbound fair-queue occupancy and backpressure counters.
+	 *
+	 * @param queuedMessages messages currently queued across all connections
+	 * @param queuedBytes encoded bytes currently queued across all connections
+	 * @param maxObservedMessages peak queued message count observed
+	 * @param maxObservedBytes peak queued encoded bytes observed
+	 * @param backpressured non-blocking offers refused due to per-connection or global limits
+	 * @param activeConnections connections currently holding queued messages
+	 */
+	public record InboundQueueStats(int queuedMessages,long queuedBytes,int maxObservedMessages,
+		long maxObservedBytes,long backpressured,int activeConnections) {}
+
+	/**
+	 * Immutable per-connection ingress and fair-queue statistics.
+	 *
+	 * @param messagesReceived messages dispatched from this connection
+	 * @param mergesAccepted complete lattice values accepted from this connection
+	 * @param mergesRejected values rejected from this connection
+	 * @param decodeErrors malformed messages from this connection
+	 * @param backpressured non-blocking offers refused for this connection
+	 * @param queuedMessages messages currently queued for this connection
+	 * @param queuedBytes encoded bytes currently queued for this connection
+	 * @param maxObservedMessages peak queued message count observed for this connection
+	 * @param maxObservedBytes peak queued encoded bytes observed for this connection
+	 */
+	public record ConnectionInboundStats(long messagesReceived,long mergesAccepted,
+		long mergesRejected,long decodeErrors,long backpressured,int queuedMessages,
+		long queuedBytes,int maxObservedMessages,long maxObservedBytes) {}
+
 	/** Synchronous protocol hook retained for deterministic package tests. */
 	void handleIncomingMessage(Message message) {
 		requireEndpoint().handle(message);

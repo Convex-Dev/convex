@@ -38,7 +38,6 @@ import convex.core.exceptions.ResultException;
 import convex.core.exceptions.ValidationException;
 import convex.core.lang.RT;
 import convex.core.message.AConnection;
-import convex.core.message.BoundedMessageQueue;
 import convex.core.message.ChallengeSigner;
 import convex.core.message.Message;
 import convex.core.message.MessageTag;
@@ -79,7 +78,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 	private final NodeServer<?> node;
 	private final LatticePropagatorConfig config;
 	private final AStore store;
-	private final BoundedMessageQueue inboundQueue;
+	private final FairInboundQueue inboundQueue;
 	private final Semaphore acquisitionPermits;
 	private final Predicate<Message> inboundRetry=this::offerInboundBlocking;
 	private final Predicate<Message> inboundRejected=message -> false;
@@ -113,7 +112,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 		this.node=node;
 		this.config=config;
 		this.store=propagator.getStore();
-		this.inboundQueue=new BoundedMessageQueue(
+		this.inboundQueue=new FairInboundQueue(
 			config.getInboundQueueSize(),config.getMaxInboundQueueBytes());
 		this.acquisitionPermits=new Semaphore(config.getInboundQueueSize());
 		this.inboundVerifier=new LatticeInboundVerifier(() -> transportSigner);
@@ -245,6 +244,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 	void removeConnection(AConnection connection) {
 		if (connection==null) return;
 		inboundConnections.remove(connection);
+		inboundQueue.removeConnection(connection);
 		inboundVerifier.forget(connection);
 		connectionStats.remove(connection);
 		propagator.getConnectionManager().removeUpgradedInboundConnection(connection);
@@ -660,15 +660,23 @@ final class LatticeProtocolEndpoint implements Closeable {
 			try {
 				if (error==null) {
 					acquiredMessages.put(complete,propagator);
-					if (!offerInboundBlocking(complete)) acquiredMessages.remove(complete);
+					if (!offerInternal(complete)) acquiredMessages.remove(complete);
 				} else {
 					acquisitionFailures.put(message,unwrapCompletion(error));
-					if (!offerInboundBlocking(message)) acquisitionFailures.remove(message);
+					if (!offerInternal(message)) acquisitionFailures.remove(message);
 				}
 			} finally {
 				acquisitionPermits.release();
 			}
 		});
+	}
+
+	/** Enqueues an internal acquisition completion/failure on the reserved lane. */
+	private boolean offerInternal(Message message) {
+		if (!acceptingInbound) return false;
+		if (!inboundQueue.offerInternal(message)) return false;
+		if (!acceptingInbound && inboundQueue.remove(message)) return false;
+		return true;
 	}
 
 	private CompletableFuture<Message> acquireLatticeMessage(Message message,AConnection connection) {
@@ -834,6 +842,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 		HashSet<AConnection> candidates=new HashSet<>(connectionStats.keySet());
 		candidates.addAll(inboundConnections);
 		candidates.addAll(activeAcquirors.keySet());
+		candidates.addAll(inboundQueue.trackedConnections());
 		for (AConnection connection:candidates) if (connection.isClosed()) removeConnection(connection);
 	}
 
@@ -892,6 +901,22 @@ final class LatticeProtocolEndpoint implements Closeable {
 			decodeErrors+=stats.decodeErrors;
 		}
 		return new InboundStats(connections,received,accepted,rejected,decodeErrors);
+	}
+
+	FairInboundQueue.QueueSnapshot getInboundQueueStats() {
+		return inboundQueue.getQueueStats();
+	}
+
+	ConnectionInboundStats getInboundConnectionStats(AConnection connection) {
+		ConnectionStats stats=(connection==null) ? null : connectionStats.get(connection);
+		FairInboundQueue.ConnectionQueueSnapshot q=inboundQueue.getConnectionStats(connection);
+		if (stats==null) {
+			return new ConnectionInboundStats(0,0,0,0,q.backpressured(),
+				q.queuedMessages(),q.queuedBytes(),q.maxObservedMessages(),q.maxObservedBytes());
+		}
+		return new ConnectionInboundStats(stats.messagesReceived,stats.mergesAccepted,
+			stats.mergesRejected,stats.decodeErrors,q.backpressured(),
+			q.queuedMessages(),q.queuedBytes(),q.maxObservedMessages(),q.maxObservedBytes());
 	}
 
 	private void returnLatticeResult(Message message,Result result) {
@@ -1017,6 +1042,11 @@ final class LatticeProtocolEndpoint implements Closeable {
 	/** Immutable aggregate of connection-scoped ingress counters for one group. */
 	record InboundStats(long connections,long messagesReceived,long mergesAccepted,
 		long mergesRejected,long decodeErrors) {}
+
+	/** Immutable per-connection ingress and fair-queue counters. */
+	record ConnectionInboundStats(long messagesReceived,long mergesAccepted,long mergesRejected,
+		long decodeErrors,long backpressured,int queuedMessages,long queuedBytes,
+		int maxObservedMessages,long maxObservedBytes) {}
 
 	private static final class ConnectionStats {
 		long messagesReceived;
