@@ -120,7 +120,7 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 
 		if (schema == null) {
 			if (drop.ifExists) return;
-			throw SqlUtil.newContextException(drop.name.getParserPosition(),
+			throw ConvexSqlValidation.newContextException(drop.name.getParserPosition(),
 					RESOURCE.objectNotFoundWithin(name, "schema"));
 		}
 
@@ -130,7 +130,7 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 			CalciteSchema.TableEntry entry = schema.getTable(name, caseSensitive(context));
 			if (entry == null) {
 				if (drop.ifExists) return;
-				throw SqlUtil.newContextException(drop.name.getParserPosition(),
+				throw ConvexSqlValidation.newContextException(drop.name.getParserPosition(),
 						RESOURCE.objectNotFound(name));
 			}
 			// Drop from lattice

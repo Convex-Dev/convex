@@ -27,6 +27,7 @@ import org.apache.calcite.sql.parser.SqlParseException;
 import org.apache.calcite.sql.validate.SqlValidatorException;
 
 import convex.db.calcite.ConvexDdlExecutor;
+import convex.db.calcite.ConvexSqlValidation;
 import convex.lattice.cursor.ReadOnlyCursorException;
 
 /** SQL access checks and error translation, including lazy result fetching. */
@@ -148,7 +149,9 @@ final class JdbcErrors {
 			if (cause instanceof SQLException sql && sql.getSQLState() != null) return preserveBatch(failure, sql);
 			if (cause instanceof SqlParseException) state = "42601";
 			else if (cause instanceof ReadOnlyCursorException) state = "25006";
-			else if (cause instanceof SqlValidatorException && state == null) state = "42000";
+			else if (cause instanceof ConvexSqlValidation.ClassifiedValidationException classified && state == null) {
+				state = classified.getSQLState();
+			} else if (cause instanceof SqlValidatorException && state == null) state = "42000";
 			else if (cause instanceof NumberFormatException) state = "22P02";
 			else if (cause instanceof ArithmeticException) {
 				// Java's arithmetic exception has no structured reason. These are the

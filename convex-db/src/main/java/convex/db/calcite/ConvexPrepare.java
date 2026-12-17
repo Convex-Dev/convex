@@ -1,0 +1,110 @@
+package convex.db.calcite;
+
+import java.lang.reflect.Type;
+import java.util.List;
+import java.util.function.UnaryOperator;
+
+import org.apache.calcite.adapter.enumerable.EnumerableConvention;
+import org.apache.calcite.adapter.enumerable.EnumerableRel;
+import org.apache.calcite.adapter.java.JavaTypeFactory;
+import org.apache.calcite.config.CalciteConnectionConfig;
+import org.apache.calcite.interpreter.BindableConvention;
+import org.apache.calcite.jdbc.CalcitePrepare;
+import org.apache.calcite.jdbc.CalciteSchema;
+import org.apache.calcite.plan.Convention;
+import org.apache.calcite.plan.RelOptCluster;
+import org.apache.calcite.plan.RelOptPlanner;
+import org.apache.calcite.prepare.CalciteCatalogReader;
+import org.apache.calcite.prepare.CalcitePrepareImpl;
+import org.apache.calcite.prepare.CalciteSqlValidator;
+import org.apache.calcite.prepare.Prepare;
+import org.apache.calcite.rel.type.RelDataTypeFactory;
+import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.runtime.CalciteContextException;
+import org.apache.calcite.runtime.Resources;
+import org.apache.calcite.sql.SqlNode;
+import org.apache.calcite.sql.SqlOperatorTable;
+import org.apache.calcite.sql.fun.SqlStdOperatorTable;
+import org.apache.calcite.sql.util.SqlOperatorTables;
+import org.apache.calcite.sql.validate.SqlValidator;
+import org.apache.calcite.sql.validate.SqlValidatorException;
+import org.apache.calcite.sql2rel.SqlRexConvertletTable;
+
+/**
+ * Calcite prepare implementation for Convex DB that installs a validator
+ * attaching structured SQLSTATE codes to validation errors (such as missing
+ * tables and missing columns) at the point Calcite creates them.
+ */
+public class ConvexPrepare extends CalcitePrepareImpl {
+
+	@Override
+	protected CalcitePreparingStmt getPreparingStmt(
+			CalcitePrepare.Context context,
+			Type elementType,
+			CalciteCatalogReader catalogReader,
+			RelOptPlanner planner) {
+		JavaTypeFactory typeFactory = context.getTypeFactory();
+		EnumerableRel.Prefer prefer = (elementType == Object[].class)
+				? EnumerableRel.Prefer.ARRAY
+				: EnumerableRel.Prefer.CUSTOM;
+		Convention resultConvention = enableBindable
+				? BindableConvention.INSTANCE
+				: EnumerableConvention.INSTANCE;
+		RelOptCluster cluster = createCluster(planner, new RexBuilder(typeFactory));
+		return new ConvexPreparingStmt(this, context, catalogReader, typeFactory,
+				context.getRootSchema(), prefer, cluster, resultConvention,
+				createConvertletTable());
+	}
+
+	private static final class ConvexPreparingStmt extends CalcitePreparingStmt {
+		private final CalcitePrepare.Context prepareContext;
+
+		ConvexPreparingStmt(
+				CalcitePrepareImpl prepare,
+				CalcitePrepare.Context context,
+				Prepare.CatalogReader catalogReader,
+				RelDataTypeFactory typeFactory,
+				CalciteSchema schema,
+				EnumerableRel.Prefer prefer,
+				RelOptCluster cluster,
+				Convention resultConvention,
+				SqlRexConvertletTable convertletTable) {
+			super(prepare, context, catalogReader, typeFactory, schema, prefer,
+					cluster, resultConvention, convertletTable);
+			this.prepareContext = context;
+		}
+
+		@Override
+		protected SqlValidator createSqlValidator(
+				Prepare.CatalogReader catalogReader,
+				UnaryOperator<SqlValidator.Config> transform) {
+			CalciteConnectionConfig config = prepareContext.config();
+			SqlOperatorTable opTab0 = config.fun(SqlOperatorTable.class, SqlStdOperatorTable.instance());
+			SqlOperatorTable opTab = SqlOperatorTables.chain(List.of(opTab0, (CalciteCatalogReader) catalogReader));
+			JavaTypeFactory typeFactory = prepareContext.getTypeFactory();
+			SqlValidator.Config validatorConfig = transform.apply(SqlValidator.Config.DEFAULT
+					.withLenientOperatorLookup(config.lenientOperatorLookup())
+					.withConformance(config.conformance())
+					.withDefaultNullCollation(config.defaultNullCollation())
+					.withIdentifierExpansion(true));
+			return new ConvexSqlValidator(opTab, (CalciteCatalogReader) catalogReader,
+					typeFactory, validatorConfig);
+		}
+	}
+
+	private static final class ConvexSqlValidator extends CalciteSqlValidator {
+		ConvexSqlValidator(
+				SqlOperatorTable opTab,
+				CalciteCatalogReader catalogReader,
+				JavaTypeFactory typeFactory,
+				SqlValidator.Config config) {
+			super(opTab, catalogReader, typeFactory, config);
+		}
+
+		@Override
+		public CalciteContextException newValidationError(
+				SqlNode node, Resources.ExInst<SqlValidatorException> e) {
+			return ConvexSqlValidation.classify(super.newValidationError(node, e), e);
+		}
+	}
+}

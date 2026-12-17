@@ -291,7 +291,9 @@ preserves these SQLSTATE codes:
 | Condition | SQLSTATE |
 |-----------|---------|
 | SQL syntax error | `42601` |
-| Validation error, including an unknown table or column | `42000` |
+| Unknown table or relation | `42P01` |
+| Unknown column | `42703` |
+| Other validation error | `42000` |
 | Division by zero | `22012` |
 | Invalid text in a numeric cast | `22P02` |
 | Numeric value out of range | `22003` |
