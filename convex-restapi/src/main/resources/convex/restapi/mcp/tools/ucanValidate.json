@@ -1,0 +1,76 @@
+{
+  "name": "ucanValidate",
+  "title": "Validate UCAN Token",
+  "description": "Read-only validation of a UCAN delegation token (JWT string, CAD3 hex, or token map). Verifies signatures at every hop of the proof chain, temporal bounds (exp/nbf), and chain linkage, and optionally checks whether the token authorises a requested resource and ability under self-sovereign root authority.",
+  "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "token": {
+        "description": "UCAN token as a JWT string, CAD3 hex string, or native token object (header, payload, sig)"
+      },
+      "resource": {
+        "type": "string",
+        "description": "Optional resource URI ('with') to check authorisation against (must be paired with 'ability')"
+      },
+      "ability": {
+        "type": "string",
+        "description": "Optional ability ('can') to check authorisation against (must be paired with 'resource')"
+      },
+      "audience": {
+        "type": "string",
+        "description": "Optional expected audience DID or hex Ed25519 public key"
+      },
+      "now": {
+        "type": "integer",
+        "description": "Optional evaluation time in unix seconds (defaults to current server time)"
+      }
+    },
+    "required": ["token"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "valid": {
+        "type": "boolean",
+        "description": "true if signatures, temporal bounds, chain linkage (and expected audience, if given) are valid"
+      },
+      "authorized": {
+        "type": "boolean",
+        "description": "Present when resource and ability are given: true if the token chain authorises the requested capability"
+      },
+      "iss": {
+        "type": "string",
+        "description": "Issuer DID of the token"
+      },
+      "aud": {
+        "type": "string",
+        "description": "Audience DID of the token"
+      },
+      "exp": {
+        "type": "integer",
+        "description": "Expiry time in unix seconds"
+      },
+      "nbf": {
+        "type": "integer",
+        "description": "Not-before time in unix seconds (if present)"
+      },
+      "att": {
+        "type": "array",
+        "description": "Capabilities declared by the token"
+      },
+      "proofs": {
+        "type": "integer",
+        "description": "Number of direct parent proofs in prf"
+      },
+      "reason": {
+        "type": "string",
+        "description": "Failure reason when valid or authorized is false"
+      }
+    },
+    "required": ["valid"]
+  }
+}

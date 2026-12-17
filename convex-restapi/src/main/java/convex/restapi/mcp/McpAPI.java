@@ -15,6 +15,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import convex.api.Convex;
+import convex.auth.did.DID;
+import convex.auth.did.DIDVerifier;
+import convex.auth.ucan.RootAuthorityPolicy;
+import convex.auth.ucan.UCAN;
+import convex.auth.ucan.UCANValidator;
 import convex.core.Result;
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.ASignature;
@@ -24,6 +29,7 @@ import convex.core.crypto.Providers;
 import convex.core.cvm.AccountStatus;
 import convex.core.cvm.Address;
 import convex.core.cvm.Peer;
+import convex.core.cvm.State;
 import convex.core.cvm.transactions.ATransaction;
 import convex.core.cvm.transactions.Invoke;
 import convex.core.data.ACell;
@@ -36,6 +42,7 @@ import convex.core.data.AccountKey;
 import convex.core.data.MapEntry;
 import convex.core.data.Symbol;
 import convex.core.data.Blob;
+import convex.core.data.CAD3Encoder;
 import convex.core.data.Format;
 import convex.core.data.Hash;
 import convex.core.data.Maps;
@@ -470,6 +477,7 @@ public class McpAPI extends ABaseAPI {
 		registerTool(new PeerStatusTool());
 		registerTool(new KeyGenTool());
 		registerTool(new ValidateTool());
+		registerTool(new UcanValidateTool());
 		registerTool(new CreateAccountTool());
 		registerTool(new DescribeAccountTool());
 		registerTool(new LookupTool());
@@ -965,6 +973,170 @@ public class McpAPI extends ABaseAPI {
 			} catch (Exception e) {
 				return toolError("Validation failed: " + e.getMessage());
 			}
+		}
+	}
+
+	private class UcanValidateTool extends McpTool {
+		private static final AString ARG_RESOURCE = Strings.intern("resource");
+		private static final AString ARG_ABILITY = Strings.intern("ability");
+		private static final AString ARG_NOW = Strings.intern("now");
+
+		UcanValidateTool() {
+			super(McpTool.loadMetadata("convex/restapi/mcp/tools/ucanValidate.json"));
+		}
+
+		@Override
+		public AMap<AString, ACell> handle(AMap<AString, ACell> arguments) {
+			ACell tokenCell = arguments.get(ARG_TOKEN);
+			if (tokenCell == null) {
+				return toolError("ucanValidate requires 'token'");
+			}
+
+			AString resource = RT.ensureString(arguments.get(ARG_RESOURCE));
+			AString ability = RT.ensureString(arguments.get(ARG_ABILITY));
+			if ((resource == null) != (ability == null)) {
+				return toolError("ucanValidate requires both 'resource' and 'ability' when checking capability authorisation");
+			}
+
+			AString expectedAudience = null;
+			ACell audArg = arguments.get(ARG_AUDIENCE);
+			if (audArg != null) {
+				AString audStr = RT.ensureString(audArg);
+				if (audStr == null || audStr.isEmpty()) {
+					return toolError("Invalid audience: must be a DID string or hex public key");
+				}
+				expectedAudience = parseAudienceDID(audStr);
+				if (expectedAudience == null) {
+					return toolError("Invalid audience: must be a valid DID or hex public key");
+				}
+			}
+
+			long nowSeconds = System.currentTimeMillis() / 1000L;
+			ACell nowArg = arguments.get(ARG_NOW);
+			if (nowArg != null) {
+				CVMLong nowCell = RT.ensureLong(nowArg);
+				if (nowCell == null) {
+					return toolError("'now' must be an integer (unix seconds)");
+				}
+				nowSeconds = nowCell.longValue();
+			}
+
+			Peer peer = server.getPeer();
+			State state = (peer != null) ? peer.getConsensusState() : null;
+			DIDVerifier verifier = DIDVerifier.forState(state);
+
+			UCAN validated;
+			if (tokenCell instanceof AString tokenStr) {
+				String s = tokenStr.toString().trim();
+				if (s.indexOf('.') >= 0) {
+					validated = UCANValidator.validateJWT(Strings.create(s), nowSeconds, verifier);
+				} else {
+					Blob cad3 = Blob.parse(s);
+					if (cad3 == null) {
+						return toolSuccess(Maps.of(
+							"valid", CVMBool.FALSE,
+							"reason", Strings.create("Token string is neither a valid JWT nor CAD3 hex")));
+					}
+					ACell decoded = decodeCad3(cad3);
+					if (decoded == null) {
+						return toolSuccess(Maps.of(
+							"valid", CVMBool.FALSE,
+							"reason", Strings.create("Invalid CAD3 token encoding")));
+					}
+					try {
+						UCAN parsed = UCAN.parse(RT.castMap(decoded));
+						validated = UCANValidator.validate(parsed, nowSeconds, verifier);
+					} catch (Exception e) {
+						return toolSuccess(Maps.of(
+							"valid", CVMBool.FALSE,
+							"reason", Strings.create("Incomplete or invalid CAD3 token: " + e.getMessage())));
+					}
+				}
+			} else if (tokenCell instanceof AMap<?, ?>) {
+				UCAN parsed = UCAN.parse(RT.castMap(tokenCell));
+				validated = UCANValidator.validate(parsed, nowSeconds, verifier);
+			} else {
+				return toolError("token must be a JWT string, CAD3 hex string, or UCAN token object");
+			}
+
+			if (validated == null) {
+				return toolSuccess(Maps.of(
+					"valid", CVMBool.FALSE,
+					"reason", Strings.create("Invalid signature, temporal bounds, or proof chain")));
+			}
+
+			AString iss = validated.getIssuer();
+			AString aud = validated.getAudience();
+			Long exp = validated.getExpiry();
+			Long nbf = validated.getNotBefore();
+			AVector<ACell> att = validated.getCapabilities();
+			AVector<ACell> prf = validated.getProofs();
+			long proofCount = (prf == null) ? 0 : prf.count();
+
+			boolean audienceOk = (expectedAudience == null) || expectedAudience.equals(aud);
+
+			AMap<AString, ACell> out = Maps.of(
+				"valid", CVMBool.create(audienceOk),
+				"proofs", CVMLong.create(proofCount)
+			);
+			if (iss != null) out = out.assoc(UCAN.ISS, iss);
+			if (aud != null) out = out.assoc(UCAN.AUD, aud);
+			if (exp != null) out = out.assoc(UCAN.EXP, CVMLong.create(exp));
+			if (nbf != null) out = out.assoc(UCAN.NBF, CVMLong.create(nbf));
+			if (att != null) out = out.assoc(UCAN.ATT, att);
+
+			if (!audienceOk) {
+				out = out.assoc(Strings.intern("reason"), Strings.create("Token audience does not match expected audience"));
+				if (resource != null) {
+					out = out.assoc(Strings.intern("authorized"), CVMBool.FALSE);
+				}
+				return toolSuccess(out);
+			}
+
+			if (resource != null) {
+				AString checkAudience = (expectedAudience != null) ? expectedAudience : aud;
+				boolean authorized = UCANValidator.isAuthorised(
+					Vectors.of(validated.toMap()),
+					checkAudience,
+					resource,
+					ability,
+					RootAuthorityPolicy.SELF_SOVEREIGN,
+					nowSeconds);
+				out = out.assoc(Strings.intern("authorized"), CVMBool.create(authorized));
+				if (!authorized) {
+					out = out.assoc(Strings.intern("reason"),
+						Strings.create("Token chain does not authorise requested resource and ability"));
+				}
+			}
+
+			return toolSuccess(out);
+		}
+
+		private ACell decodeCad3(Blob cad3) {
+			try {
+				return server.getStore().decodeMultiCell(cad3);
+			} catch (Exception ignored) {
+				try {
+					return CAD3Encoder.INSTANCE.decode(cad3);
+				} catch (Exception e) {
+					return null;
+				}
+			}
+		}
+
+		private static AString parseAudienceDID(AString audCell) {
+			String audStr = audCell.toString();
+			if (audStr.startsWith("did:")) {
+				try {
+					DID did = DID.fromString(audStr);
+					if (did.getMethod().isEmpty() || did.getID().isEmpty()) return null;
+					return audCell;
+				} catch (RuntimeException ex) {
+					return null;
+				}
+			}
+			AccountKey key = AccountKey.parse(audStr);
+			return (key == null) ? null : UCAN.toDIDKey(key);
 		}
 	}
 
