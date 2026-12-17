@@ -9,6 +9,9 @@ import io.netty.channel.socket.nio.NioServerSocketChannel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -49,9 +52,17 @@ public class PgServer {
 
 	private static final Logger log = LoggerFactory.getLogger(PgServer.class);
 
+	/** Default bind host: local/loopback so databases are not exposed to the network by accident. */
+	public static final String DEFAULT_BIND_HOST = "127.0.0.1";
+
+	private final String bindHost;
+	private final InetAddress bindAddress;
+	private final boolean loopbackBind;
 	private int port;
 	private final String database;
+	private final String username;
 	private final String password;
+	private final boolean allowTrustAuth;
 	private final SSLContext sslContext;
 	private final boolean allowPlaintext;
 	private final Supplier<Connection> connectionSupplier;
@@ -62,11 +73,24 @@ public class PgServer {
 	private final AtomicBoolean running = new AtomicBoolean(false);
 
 	private PgServer(Builder builder) {
+		this.bindHost = builder.bindHost;
+		InetAddress[] resolved = resolveBindAddresses(builder.bindHost);
+		this.bindAddress = resolved[0];
+		this.loopbackBind = allLoopback(resolved);
 		this.port = builder.port;
 		this.database = builder.database;
+		this.username = builder.username;
 		this.password = builder.password;
+		this.allowTrustAuth = builder.allowTrustAuth;
 		this.sslContext = builder.sslContext;
 		this.allowPlaintext = builder.allowPlaintext;
+
+		boolean hasPassword = password != null && !password.isEmpty();
+		if (!loopbackBind && !hasPassword && !allowTrustAuth) {
+			throw new IllegalStateException(
+				"Refusing trust authentication on non-loopback bind address '" + bindHost
+				+ "': set a password, bind to a loopback address, or enable allowTrustAuth(true) explicitly");
+		}
 
 		Supplier<Connection> source = builder.connectionSupplier;
 		if (source == null) {
@@ -117,7 +141,7 @@ public class PgServer {
 					protected void initChannel(SocketChannel ch) {
 						ch.pipeline().addLast(
 							new PgMessageDecoder(sslContext != null),
-							new PgProtocolHandler(connectionSupplier, password, sslContext, allowPlaintext)
+							new PgProtocolHandler(connectionSupplier, username, password, sslContext, allowPlaintext)
 						);
 					}
 				})
@@ -141,20 +165,21 @@ public class PgServer {
 				// Netty's own default.
 				.childOption(ChannelOption.ALLOCATOR, PooledByteBufAllocator.DEFAULT);
 
-			ChannelFuture f = b.bind(port).sync();
+			ChannelFuture f = b.bind(bindAddress, port).sync();
 			serverChannel = f.channel();
 
 			// Capture actual port (useful when binding to port 0)
-			java.net.InetSocketAddress addr = (java.net.InetSocketAddress) serverChannel.localAddress();
+			InetSocketAddress addr = (InetSocketAddress) serverChannel.localAddress();
 			this.port = addr.getPort();
+			String boundHost = addr.getAddress().getHostAddress();
 
-			log.info("PostgreSQL server started on port {}{}", this.port,
+			log.info("PostgreSQL server started on {}:{}{}", boundHost, this.port,
 				sslContext == null ? "" : (allowPlaintext ? " with TLS offered" : " with TLS required"));
 			if (password != null && !password.isEmpty() && (sslContext == null || allowPlaintext)) {
 				log.warn("Passwords can reach this PostgreSQL server unencrypted: require TLS to protect them");
 			}
 			log.info("Database: {}", database);
-			log.info("Connect with: psql -h localhost -p {} -d {}", port, database);
+			log.info("Connect with: psql -h {} -p {} -d {}", loopbackBind ? "localhost" : boundHost, port, database);
 
 		} catch (Exception e) {
 			running.set(false);
@@ -232,6 +257,42 @@ public class PgServer {
 	}
 
 	/**
+	 * Returns the bind address the server is configured to listen on.
+	 */
+	public String getBindAddress() {
+		Channel channel = serverChannel;
+		if (channel != null && channel.localAddress() instanceof InetSocketAddress addr) {
+			return addr.getAddress().getHostAddress();
+		}
+		return bindAddress.getHostAddress();
+	}
+
+	/**
+	 * Resolves a bind address string, rejecting blank or unresolvable values.
+	 */
+	private static InetAddress[] resolveBindAddresses(String host) {
+		if (host == null || host.isBlank()) {
+			throw new IllegalArgumentException("Bind address must not be null or blank");
+		}
+		try {
+			InetAddress[] addresses = InetAddress.getAllByName(host);
+			if (addresses.length == 0) {
+				throw new IllegalArgumentException("Bind address did not resolve: " + host);
+			}
+			return addresses;
+		} catch (UnknownHostException e) {
+			throw new IllegalArgumentException("Invalid bind address: " + host, e);
+		}
+	}
+
+	private static boolean allLoopback(InetAddress[] addresses) {
+		for (InetAddress address : addresses) {
+			if (!address.isLoopbackAddress()) return false;
+		}
+		return true;
+	}
+
+	/**
 	 * Returns a new builder for creating a PgServer.
 	 */
 	public static Builder builder() {
@@ -242,13 +303,29 @@ public class PgServer {
 	 * Builder for PgServer.
 	 */
 	public static class Builder {
+		private String bindHost = DEFAULT_BIND_HOST;
 		private int port = 5432;
 		private String database = "convex";
+		private String username = null;
 		private String password = null;
+		private boolean allowTrustAuth = false;
 		private SSLContext sslContext = null;
 		private boolean allowPlaintext = false;
 		private Supplier<Connection> connectionSupplier = null;
 		private boolean readOnly = false;
+
+		/**
+		 * Sets the network interface/address to bind. Default is {@value PgServer#DEFAULT_BIND_HOST}.
+		 * Binding to a non-loopback address requires a password unless {@link #allowTrustAuth(boolean)}
+		 * is explicitly enabled.
+		 */
+		public Builder bindAddress(String host) {
+			if (host == null || host.isBlank()) {
+				throw new IllegalArgumentException("Bind address must not be null or blank");
+			}
+			this.bindHost = host;
+			return this;
+		}
 
 		/**
 		 * Serves queries through read-only JDBC connections. Convex JDBC rejects writes
@@ -280,10 +357,30 @@ public class PgServer {
 		}
 
 		/**
-		 * Sets a password for authentication. If null, trust authentication is used.
+		 * Sets the required username for authentication. If null or empty, any username is accepted.
+		 */
+		public Builder username(String username) {
+			this.username = username;
+			return this;
+		}
+
+		/**
+		 * Sets a password for authentication. If null or empty, trust authentication is used
+		 * on loopback addresses; non-loopback addresses refuse trust authentication unless
+		 * {@link #allowTrustAuth(boolean)} is explicitly enabled.
 		 */
 		public Builder password(String password) {
 			this.password = password;
+			return this;
+		}
+
+		/**
+		 * Explicitly allows unauthenticated trust access when binding to a non-loopback
+		 * address. Default is false. Loopback addresses allow trust authentication without
+		 * setting this flag.
+		 */
+		public Builder allowTrustAuth(boolean allow) {
+			this.allowTrustAuth = allow;
 			return this;
 		}
 
@@ -328,26 +425,42 @@ public class PgServer {
 	 * Main entry point for running the server standalone.
 	 */
 	public static void main(String[] args) throws Exception {
+		String bind = DEFAULT_BIND_HOST;
 		int port = 5432;
 		String database = "convex";
+		String username = null;
+		String password = null;
+		boolean allowTrustAuth = false;
 
 		// Parse command line arguments
 		for (int i = 0; i < args.length; i++) {
 			switch (args[i]) {
+				case "-b", "--bind" -> bind = args[++i];
 				case "-p", "--port" -> port = Integer.parseInt(args[++i]);
 				case "-d", "--database" -> database = args[++i];
+				case "-u", "--user" -> username = args[++i];
+				case "--password" -> password = args[++i];
+				case "--allow-trust-auth" -> allowTrustAuth = true;
 				case "-h", "--help" -> {
-					System.out.println("Usage: PgServer [-p port] [-d database]");
-					System.out.println("  -p, --port      Port to listen on (default: 5432)");
-					System.out.println("  -d, --database  Database name (default: convex)");
+					System.out.println("Usage: PgServer [-b address] [-p port] [-d database] [-u user] [--password pass] [--allow-trust-auth]");
+					System.out.println("  -b, --bind             Address to bind (default: " + DEFAULT_BIND_HOST + ")");
+					System.out.println("  -p, --port             Port to listen on (default: 5432)");
+					System.out.println("  -d, --database         Database name (default: convex)");
+					System.out.println("  -u, --user             Required username (optional)");
+					System.out.println("      --password         Required password (optional on loopback; required otherwise)");
+					System.out.println("      --allow-trust-auth Explicitly allow unauthenticated access on non-loopback addresses");
 					return;
 				}
 			}
 		}
 
 		PgServer server = PgServer.builder()
+			.bindAddress(bind)
 			.port(port)
 			.database(database)
+			.username(username)
+			.password(password)
+			.allowTrustAuth(allowTrustAuth)
 			.build();
 
 		// Before the stores close, rather than concurrently as a JVM hook of its own would run

@@ -173,16 +173,17 @@ ConvexDB cdb = ConvexDB.create(RowLWW::merge);
 cdb.database("mydb");
 cdb.register("mydb");
 
-// Start PostgreSQL server
+// Start PostgreSQL server (binds to 127.0.0.1 by default)
 PgServer server = PgServer.builder()
     .port(5432)
     .database("mydb")
-    .password("secret")  // Optional; omit for trust auth
+    .username("alice")   // Optional; omit to accept any username
+    .password("secret")  // Optional on loopback; required on non-loopback addresses
     .build();
 server.start();
 ```
 
-The server listens on every network interface. Without a password, any client that can reach the port can read and write the database it serves, so set a password, add TLS on networks you do not trust, or keep the port behind a firewall.
+By default, the server binds to loopback (`127.0.0.1`), where trust authentication is allowed without a password so local development and tests work out of the box. To listen on another interface, set `.bindAddress(...)` together with `.password(...)` (and add TLS on untrusted networks). Non-loopback bindings refuse trust authentication unless `.allowTrustAuth(true)` is set explicitly.
 
 ### TLS
 
@@ -206,7 +207,7 @@ Once TLS is offered, a client that does not request it is refused with SQLSTATE 
 java -cp convex-db.jar convex.db.psql.PgServer -p 5432 -d mydb
 ```
 
-The command-line server is for local trials: it has no password or TLS option, and it serves a new in-memory database, whose data is lost when the server stops.
+Options: `-b/--bind` (default `127.0.0.1`), `-p/--port` (default `5432`), `-d/--database` (default `convex`), `-u/--user`, `--password`, and `--allow-trust-auth`. The command-line server has no TLS option and serves a new in-memory database whose data is lost when the server stops.
 
 ### Connecting with Clients
 
