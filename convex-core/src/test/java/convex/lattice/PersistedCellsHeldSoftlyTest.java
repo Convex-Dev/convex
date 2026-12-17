@@ -32,9 +32,11 @@ import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.Blobs;
 import convex.core.data.Cells;
+import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
+import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.Persister;
 import convex.etch.EtchStore;
@@ -820,9 +822,10 @@ public class PersistedCellsHeldSoftlyTest {
 		assertHeldSoftly(store,root.get());
 	}
 
+	/** Every edit, including compare-and-set and transactions, leaves only its own path strong when a persist lands during it (#841). */
 	@ParameterizedTest(name="{0}")
-	@MethodSource("updateFunctions")
-	void aPersistLandingDuringAnUpdateFunctionLeavesOnlyTheEditStrong(Edit edit) {
+	@MethodSource("edits")
+	void aPersistLandingDuringAnEditLeavesOnlyTheEditStrong(Edit edit) {
 		Root<AHashMap<ACell,ACell>> root=Cursors.root(tree());
 
 		edit.apply(root,9000,once(() -> persist(root)));
@@ -831,11 +834,6 @@ public class PersistedCellsHeldSoftlyTest {
 		assertOnlyStrongAround(root.get(),blob(9000));
 	}
 
-	/**
-	 * A finished value, from a compare-and-set or a transaction's run, is built on the
-	 * cells read before the persist and goes in as it is, so those cells are held again
-	 * until the next persist.
-	 */
 	@ParameterizedTest(name="{0}")
 	@MethodSource("edits")
 	void afterAPersistLandsDuringAnEditTheNextPersistLeavesEverythingSoft(Edit edit) {
@@ -846,6 +844,128 @@ public class PersistedCellsHeldSoftlyTest {
 
 		assertTrue(holds(root.get(),9000),"The edit is kept");
 		assertHeldSoftly(store,root.get());
+	}
+
+	@Test void aPersistLandingDuringATransactionWithThreeWayMergeLeavesOnlyTheEditStrong() {
+		Root<AHashMap<ACell,ACell>> root=Cursors.root(tree());
+
+		Transactions.execute(root,draft -> {
+			persist(root);
+			draft.updateAndGet(current -> with(current,9000));
+		},(base,own,other) -> LatticeComponent.reconcile(NESTED,LatticeContext.EMPTY,own,other));
+
+		assertTrue(holds(root.get(),9000));
+		assertOnlyStrongAround(root.get(),blob(9000));
+	}
+
+	@Test void aPersistLandingDuringADeletionLeavesUnchangedBranchesSoft() {
+		CVMLong removedKey=CVMLong.create(5);
+		for (int mode=0;mode<3;mode++) {
+			Root<AHashMap<ACell,ACell>> root=Cursors.root(tree());
+			int strongBefore=strongCells(root.get()).size();
+			if (mode==0) {
+				var read=root.get();
+				persist(root);
+				@SuppressWarnings("unchecked")
+				AHashMap<ACell,ACell> entries=(AHashMap<ACell,ACell>)read.get(GROUP);
+				assertTrue(root.compareAndSet(read,read.assoc(GROUP,entries.dissoc(removedKey))));
+			} else if (mode==1) {
+				Transactions.execute(root,draft -> {
+					persist(root);
+					draft.updateAndGet(cur -> {
+						@SuppressWarnings("unchecked")
+						AHashMap<ACell,ACell> entries=(AHashMap<ACell,ACell>)cur.get(GROUP);
+						return cur.assoc(GROUP,entries.dissoc(removedKey));
+					});
+				});
+			} else {
+				Transactions.executeExclusively(root,draft -> {
+					persist(root);
+					draft.updateAndGet(cur -> {
+						@SuppressWarnings("unchecked")
+						AHashMap<ACell,ACell> entries=(AHashMap<ACell,ACell>)cur.get(GROUP);
+						return cur.assoc(GROUP,entries.dissoc(removedKey));
+					});
+				});
+			}
+			@SuppressWarnings("unchecked")
+			AHashMap<ACell,ACell> afterGroup=(AHashMap<ACell,ACell>)root.get().get(GROUP);
+			assertFalse(afterGroup.containsKey(removedKey),"Deleted entry must stay removed");
+			assertEquals(39,afterGroup.count());
+			assertTrue(strongCells(root.get()).size()<10 && strongCells(root.get()).size()<strongBefore,
+				"Only the modified path should be strong after deletion overlapping persist");
+		}
+	}
+
+	@Test void aPersistLandingDuringAnIndexEditLeavesOnlyTheEditStrong() throws IOException {
+		Index<ABlob,ACell> initial=Index.none();
+		for (int i=0;i<60;i++) {
+			initial=initial.assoc(Blobs.createRandom(new Random(2000+i),16),blob(2000+i));
+		}
+		ABlob editKey=Blobs.createRandom(new Random(9999),16);
+		ABlob editVal=blob(9999);
+
+		for (int mode=0;mode<3;mode++) {
+			Root<Index<ABlob,ACell>> root=Cursors.root(initial);
+			if (mode==0) {
+				var read=root.get();
+				root.persist(store);
+				assertTrue(root.compareAndSet(read,read.assoc(editKey,editVal)));
+			} else if (mode==1) {
+				Transactions.execute(root,draft -> {
+					try { root.persist(store); } catch (IOException e) { throw new UncheckedIOException(e); }
+					draft.updateAndGet(idx -> idx.assoc(editKey,editVal));
+				});
+			} else {
+				Transactions.executeExclusively(root,draft -> {
+					try { root.persist(store); } catch (IOException e) { throw new UncheckedIOException(e); }
+					draft.updateAndGet(idx -> idx.assoc(editKey,editVal));
+				});
+			}
+			assertEquals(editVal,root.get().get(editKey));
+			assertOnlyStrongAround(root.get(),editVal);
+		}
+	}
+
+	@Test void aPersistLandingDuringAnExplicitNilWritePreservesNilEntry() {
+		CVMLong nilKey=CVMLong.create(9050);
+		Root<AHashMap<ACell,ACell>> root=Cursors.root(tree());
+		var read=root.get();
+		persist(root);
+		@SuppressWarnings("unchecked")
+		AHashMap<ACell,ACell> entries=(AHashMap<ACell,ACell>)read.get(GROUP);
+		AHashMap<ACell,ACell> withNil=read.assoc(GROUP,entries.assoc(nilKey,null));
+		assertTrue(root.compareAndSet(read,withNil));
+		assertEquals(withNil,root.get());
+		@SuppressWarnings("unchecked")
+		AHashMap<ACell,ACell> actual=(AHashMap<ACell,ACell>)root.get().get(GROUP);
+		assertTrue(actual.containsKey(nilKey),"Explicit nil entry must not be dropped by rebase");
+		assertNull(actual.get(nilKey));
+	}
+
+	@Test void aPersistLandingDuringANonMapReplacementKeepsUnchangedSiblingsSoft() {
+		Root<AHashMap<ACell,ACell>> root=Cursors.root(tree());
+		ACell replacement=Vectors.of(blob(9100));
+
+		Transactions.execute(root,draft -> {
+			persist(root);
+			draft.updateAndGet(cur -> cur.assoc(GROUP,replacement));
+		});
+
+		assertEquals(replacement,root.get().get(GROUP));
+		assertOnlyStrongAround(root.get(),blob(9100));
+	}
+
+	@Test void aForkSyncOverlappingADestinationPersistLeavesOnlyTheEditStrong() {
+		var host=LatticeHost.create(tree(),hostStore());
+		var component=new Working(host.cursor().fork());
+		// Destination persists while the fork still holds pre-persist cells
+		host.sync();
+		component.edit(9000);
+		component.sync();
+
+		assertTrue(holds(host.cursor().get(),9000));
+		assertOnlyStrongAround(host.cursor().get(),blob(9000));
 	}
 
 	/** One way of handing a view a finished value for its own place. */

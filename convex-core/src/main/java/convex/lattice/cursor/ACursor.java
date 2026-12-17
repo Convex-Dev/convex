@@ -154,6 +154,9 @@ public abstract class ACursor<V extends ACell> {
 	 */
 	public abstract V getAndSet(V newValue);
 
+	/** On a compare-and-set value mismatch, keep the destination value unchanged. */
+	private static final ThreeWayMerge<ACell> KEEP_OTHER=(base,own,other) -> other;
+
 	/**
 	 * Atomically writes {@code newValue} if the current value equals {@code expected}, by value.
 	 *
@@ -163,8 +166,10 @@ public abstract class ACursor<V extends ACell> {
 	 * @throws ReadOnlyCursorException If this cursor is read-only
 	 * @throws convex.lattice.PathWriteException If this cursor has nowhere to write
 	 */
+	@SuppressWarnings("unchecked")
 	public boolean compareAndSet(V expected, V newValue) {
-		V before=getAndUpdate(current -> Utils.equals(current,expected)?newValue:current);
+		ThreeWayMerge<V> keepOther=(ThreeWayMerge<V>)KEEP_OTHER;
+		V before=getAndUpdate(current -> Reconciler.reconcile(expected,newValue,current,keepOther));
 		return Utils.equals(before,expected);
 	}
 
