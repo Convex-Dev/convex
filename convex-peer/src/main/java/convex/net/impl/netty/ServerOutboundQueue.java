@@ -1,8 +1,11 @@
 package convex.net.impl.netty;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,6 +14,7 @@ import convex.core.message.Message;
 import convex.core.util.ThreadUtils;
 import convex.peer.Config;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 
 /**
  * Server-wide outbound queue for replies to inbound connections.
@@ -43,7 +47,8 @@ final class ServerOutboundQueue {
 	/** Maximum messages handed to Netty between flushes. */
 	private static final int MAX_BATCH = 256;
 
-	private record Entry(NettyServerConnection connection, Channel channel, Message message, int bytes) {}
+	private record Entry(NettyServerConnection connection, Channel channel, Message message, int bytes,
+			CompletableFuture<Void> barrier) {}
 
 	private final long byteLimit;
 	private final long connectionByteLimit;
@@ -94,7 +99,7 @@ final class ServerOutboundQueue {
 	 */
 	boolean offer(NettyServerConnection connection, Channel channel, Message message, int bytes) {
 		if (bytes < 0 || connection.getPendingBytes() >= allowance(connection)) return false;
-		Entry e = new Entry(connection, channel, message, bytes);
+		Entry e = new Entry(connection, channel, message, bytes, null);
 		synchronized (this) {
 			if (!running) return false;
 			if (isPeerLink(connection)) {
@@ -108,6 +113,42 @@ final class ServerOutboundQueue {
 			notify(); // only the writer waits
 		}
 		return true;
+	}
+
+	/**
+	 * Returns a future that completes once every message already queued for
+	 * {@code connection} has been handed to Netty and written to {@code channel}.
+	 * Never blocked by byte bounds or connection allowances; fails if the channel
+	 * or queue closes before the write finishes.
+	 */
+	CompletableFuture<Void> flush(NettyServerConnection connection, Channel channel) {
+		if (channel == null || !channel.isActive()) {
+			return CompletableFuture.failedFuture(new IOException("Connection is closed"));
+		}
+		CompletableFuture<Void> barrier = new CompletableFuture<>();
+		Entry e = new Entry(connection, channel, null, 0, barrier);
+		synchronized (this) {
+			if (!running) {
+				return CompletableFuture.failedFuture(new IOException("Server outbound queue closed"));
+			}
+			// Priority drains before ordinary. If this connection was recently promoted to a
+			// peer link while an earlier message is still in ordinary, place the barrier in
+			// ordinary so both lanes drain ahead of it for this connection.
+			if (isPeerLink(connection) && !hasQueuedEntries(ordinary, connection)) {
+				priority.addLast(e);
+			} else {
+				ordinary.addLast(e);
+			}
+			notify(); // only the writer waits
+		}
+		return barrier;
+	}
+
+	private static boolean hasQueuedEntries(ArrayDeque<Entry> lane, NettyServerConnection connection) {
+		for (Entry entry : lane) {
+			if (entry.connection() == connection) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -202,6 +243,25 @@ final class ServerOutboundQueue {
 	private void write(Entry e, LinkedHashSet<Channel> touched) {
 		Channel ch = e.channel();
 		NettyServerConnection conn = e.connection();
+		CompletableFuture<Void> barrier = e.barrier();
+		if (barrier != null) {
+			if (touched.remove(ch)) ch.flush();
+			if (!ch.isActive()) {
+				barrier.completeExceptionally(new IOException("Connection is closed"));
+				return;
+			}
+			ChannelFuture last = conn.getLastWrite();
+			if (last == null) {
+				barrier.complete(null);
+			} else {
+				last.addListener(f -> {
+					if (f.isSuccess()) barrier.complete(null);
+					else barrier.completeExceptionally(
+						f.cause() != null ? f.cause() : new IOException("Write failed"));
+				});
+			}
+			return;
+		}
 		int bytes = e.bytes();
 		if (!ch.isActive()) {
 			release(conn, bytes);
@@ -209,7 +269,9 @@ final class ServerOutboundQueue {
 		}
 		conn.addPendingBytes(bytes);
 		try {
-			ch.write(e.message()).addListener(f -> {
+			ChannelFuture wf = ch.write(e.message());
+			conn.setLastWrite(wf);
+			wf.addListener(f -> {
 				conn.addPendingBytes(-bytes);
 				release(conn, bytes);
 			});
@@ -223,12 +285,22 @@ final class ServerOutboundQueue {
 
 	/**
 	 * Stops the writer and waits for it, at most the internal timeout. Replies still
-	 * queued are discarded: their channels are closed by now.
+	 * queued are discarded: their channels are closed by now. Any queued flush barriers
+	 * are failed so callers never wait on a stopped queue.
 	 */
 	void close() {
+		ArrayList<CompletableFuture<Void>> pendingBarriers = null;
 		synchronized (this) {
 			running = false;
+			pendingBarriers = drainBarriers(priority, pendingBarriers);
+			pendingBarriers = drainBarriers(ordinary, pendingBarriers);
 			notifyAll();
+		}
+		if (pendingBarriers != null) {
+			IOException closed = new IOException("Server outbound queue closed");
+			for (CompletableFuture<Void> barrier : pendingBarriers) {
+				barrier.completeExceptionally(closed);
+			}
 		}
 		if (writer == null) return;
 		writer.interrupt();
@@ -237,5 +309,19 @@ final class ServerOutboundQueue {
 				&& (writer != Thread.currentThread())) {
 			log.warn("Server outbound writer did not stop within {} ms", Config.DEFAULT_INTERNAL_TIMEOUT);
 		}
+	}
+
+	private static ArrayList<CompletableFuture<Void>> drainBarriers(
+			ArrayDeque<Entry> lane, ArrayList<CompletableFuture<Void>> out) {
+		var it = lane.iterator();
+		while (it.hasNext()) {
+			Entry entry = it.next();
+			if (entry.barrier() != null) {
+				if (out == null) out = new ArrayList<>();
+				out.add(entry.barrier());
+				it.remove();
+			}
+		}
+		return out;
 	}
 }

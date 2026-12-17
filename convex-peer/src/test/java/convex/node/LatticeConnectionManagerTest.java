@@ -1139,6 +1139,35 @@ public class LatticeConnectionManagerTest {
 		assertTrue(keptGone.isDone());
 	}
 
+	/** close(timeout) waits for upgraded inbound routes to finish writing before revoking them (#787). */
+	@Test public void testCloseWaitsForUpgradedInboundRouteFlush() throws Exception {
+		AccountKey key=AKeyPair.createSeeded(7871).getAccountKey();
+		FlushableStubInbound inbound=new FlushableStubInbound();
+		inbound.setTrustedKey(key);
+		assertSame(inbound,manager.upgradeInboundConnection(inbound).join());
+
+		CompletableFuture<Void> closing=CompletableFuture.runAsync(() -> manager.close(60_000));
+		inbound.flushRequested.get(5,TimeUnit.SECONDS);
+		assertFalse(closing.isDone(),"close waits for upgraded inbound route flush");
+		assertSame(inbound,manager.getUpgradedInboundConnection(key));
+		inbound.written.complete(null);
+		closing.get(5,TimeUnit.SECONDS);
+		assertNull(manager.getUpgradedInboundConnection(key));
+		assertFalse(inbound.isClosed(),"manager revokes logical route without closing listener-owned socket");
+	}
+
+	/** An upgraded inbound route that never finishes writing does not block close past the timeout (#787). */
+	@Test public void testCloseStopsWaitingForStalledUpgradedInboundRoute() {
+		AccountKey key=AKeyPair.createSeeded(7872).getAccountKey();
+		FlushableStubInbound inbound=new FlushableStubInbound();
+		inbound.setTrustedKey(key);
+		assertSame(inbound,manager.upgradeInboundConnection(inbound).join());
+
+		manager.close(1);
+		assertTrue(inbound.flushRequested.isDone());
+		assertNull(manager.getUpgradedInboundConnection(key));
+	}
+
 	private static class TestManager extends LatticeConnectionManager {
 		final Map<AccountKey,CompletableFuture<Convex>> dials=new LinkedHashMap<>();
 		final Map<URI,CompletableFuture<Convex>> endpointDials=new LinkedHashMap<>();
@@ -1208,6 +1237,15 @@ public class LatticeConnectionManagerTest {
 		@Override public boolean isClosed() { return closed; }
 		@Override public void close() { closed=true; }
 		@Override public long getReceivedCount() { return 0; }
+	}
+
+	private static class FlushableStubInbound extends StubInbound {
+		final CompletableFuture<Void> flushRequested=new CompletableFuture<>();
+		final CompletableFuture<Void> written=new CompletableFuture<>();
+		@Override public CompletableFuture<Void> flushOutbound() {
+			flushRequested.complete(null);
+			return written;
+		}
 	}
 
 	private static class ConnectedStubPeer extends ConvexRemote {

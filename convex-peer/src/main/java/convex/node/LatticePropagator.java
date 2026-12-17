@@ -1018,16 +1018,18 @@ public class LatticePropagator implements Closeable {
 	public void close() {
 		Cleanup cleanup=new Cleanup();
 		// Stop admitting protocol work and drain what was accepted, while the
-		// publication worker still runs so those merges are announced
-		cleanup.run(this::closeEndpoint);
+		// publication worker still runs so those merges are announced. Established
+		// inbound sockets stay open until final broadcasts are written to them.
+		cleanup.run(this::stopEndpointIngress);
 		cleanup.run(() -> triggerAndClose(null));
+		cleanup.run(this::closeEndpointConnections);
 		cleanup.finish();
 	}
 
-	private void closeEndpoint() {
+	private void stopEndpointIngress() {
 		if (endpoint==null) return;
 		try {
-			endpoint.close();
+			endpoint.stopIngress();
 		} catch (IOException e) {
 			recordFailure("ingress shutdown",e);
 			log.warn("Unable to drain propagation protocol endpoint cleanly",e);
@@ -1035,6 +1037,20 @@ public class LatticePropagator implements Closeable {
 			Utils.checkRequestFailure(e);
 			recordFailure("ingress shutdown",e);
 			log.warn("Unable to stop propagation protocol endpoint cleanly",e);
+		}
+	}
+
+	private void closeEndpointConnections() {
+		if (endpoint==null) return;
+		try {
+			endpoint.closeInboundConnections();
+		} catch (IOException e) {
+			recordFailure("ingress shutdown",e);
+			log.warn("Unable to close propagation inbound connections cleanly",e);
+		} catch (Throwable e) {
+			Utils.checkRequestFailure(e);
+			recordFailure("ingress shutdown",e);
+			log.warn("Unable to close propagation inbound connections cleanly",e);
 		}
 	}
 

@@ -938,10 +938,14 @@ final class LatticeProtocolEndpoint implements Closeable {
 		}
 	}
 
-	@Override
-	public void close() throws IOException {
-		// Stop admission before collecting sockets below: a connection attached after
-		// this is turned away by its own check
+	/**
+	 * Stops admitting new inbound connections and protocol messages, cancels pending
+	 * verifications and acquisitions, and drains the inbound worker, while leaving
+	 * established inbound sockets open so final broadcasts can be written to them.
+	 */
+	void stopIngress() throws IOException {
+		// Stop admission before collecting acquisitions and workers: a connection
+		// attached after this is turned away by its own check.
 		acceptingInbound=false;
 		inboundRunning=false;
 
@@ -953,10 +957,26 @@ final class LatticeProtocolEndpoint implements Closeable {
 		cleanup.run(this::stopAcquisitions);
 		cleanup.run(this::stopInboundWorker);
 		cleanup.run(this::stopMaintenance);
+		cleanup.finish(IOException.class);
+	}
+
+	/** Closes all physical inbound connections owned by this endpoint and clears stats. */
+	void closeInboundConnections() throws IOException {
+		acceptingInbound=false;
+		inboundRunning=false;
+		Cleanup cleanup=new Cleanup();
 		for (AConnection connection:Set.copyOf(inboundConnections)) {
 			cleanup.run(() -> closeInboundConnection(connection));
 		}
 		connectionStats.clear();
+		cleanup.finish(IOException.class);
+	}
+
+	@Override
+	public void close() throws IOException {
+		Cleanup cleanup=new Cleanup();
+		cleanup.run(this::stopIngress);
+		cleanup.run(this::closeInboundConnections);
 		cleanup.finish(IOException.class);
 	}
 

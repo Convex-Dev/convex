@@ -248,10 +248,10 @@ transport.setSelector(connection -> publicGroup);
 node.launch();
 transport.launch();
 
-// Shutdown (see SHUTDOWN.md): saves, then closes the node, the host and the store
-try (nodeStore; var host = node.getHost(); node) {
-    transport.close();
+// Shutdown (see SHUTDOWN.md): saves, stops accepting, then closes the node, transport, host and store
+try (nodeStore; var host = node.getHost(); transport; node) {
     host.checkpoint();
+    transport.stopAccepting();
 }
 ```
 

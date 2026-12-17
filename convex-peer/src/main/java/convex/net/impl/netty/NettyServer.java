@@ -5,6 +5,7 @@ import java.net.InetSocketAddress;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -53,7 +54,7 @@ public class NettyServer extends AServer {
 
 	static volatile EventLoopGroup bossGroup=null;
 
-	private Channel channel;
+	private final AtomicReference<Channel> channel = new AtomicReference<>();
 	private SSLContext sslContext;
 
 	/**
@@ -122,7 +123,7 @@ public class NettyServer extends AServer {
 
 	/** Enables TLS on this listener. Configure before launch; null retains TCP. */
 	public void setSSLContext(SSLContext context) {
-		if (channel!=null) throw new IllegalStateException("Listener already launched");
+		if (channel.get()!=null) throw new IllegalStateException("Listener already launched");
 		sslContext=context;
 	}
 
@@ -244,7 +245,7 @@ public class NettyServer extends AServer {
     	setPort(localAddress.getPort());
   		log.debug("Netty Server started on port: "+getPort());
 
-   		this.channel=f.channel();
+   		this.channel.set(f.channel());
     }
 
 	/**
@@ -273,13 +274,23 @@ public class NettyServer extends AServer {
 	}
 
 	@Override
+	public void stopAccepting() {
+		Channel serverChannel = channel.getAndSet(null);
+		if (serverChannel == null) return;
+		ChannelFuture serverClose = serverChannel.close();
+		if (!serverChannel.eventLoop().inEventLoop()) {
+			serverClose.syncUninterruptibly();
+		}
+	}
+
+	@Override
 	public void close() {
 		// Stop accepting first, then close established clients. Waiting for both
 		// operations makes close a real lifecycle boundary, which NodeServer relies on
 		// when rolling back a launch that failed after binding successfully. A handler
 		// is still allowed to initiate close from its own event loop; that case must not
 		// wait on itself and completion remains asynchronous.
-		Channel serverChannel = channel;
+		Channel serverChannel = channel.getAndSet(null);
 		boolean eventLoopThread = serverChannel != null && serverChannel.eventLoop().inEventLoop();
 		if (!eventLoopThread) {
 			for (Channel client : clientChannels) {
@@ -295,7 +306,6 @@ public class NettyServer extends AServer {
 				if (accepted.eventLoop.inEventLoop()) { eventLoopThread=true; break; }
 			}
 		}
-		channel = null;
 		Cleanup cleanup=new Cleanup();
 		ChannelFuture serverClose = (serverChannel != null) ? serverChannel.close() : null;
 		var clientsClose = clientChannels.close();
@@ -310,7 +320,8 @@ public class NettyServer extends AServer {
 	}
 
 	public void waitForClose() throws InterruptedException {
-		channel.closeFuture().sync();
+		Channel ch = channel.get();
+		if (ch != null) ch.closeFuture().sync();
 	}
 
 	@Override
@@ -320,7 +331,8 @@ public class NettyServer extends AServer {
 
 	@Override
 	public InetSocketAddress getHostAddress() {
-		return (InetSocketAddress) channel.localAddress();
+		Channel ch = channel.get();
+		return (ch == null) ? null : (InetSocketAddress) ch.localAddress();
 	}
 
 

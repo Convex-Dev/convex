@@ -703,20 +703,23 @@ public class LatticeConnectionManager extends AConnectionManager {
 	}
 
 	/**
-	 * Closes as {@link #close()} does, once the messages already sent on each
-	 * manager-owned route have been written to its socket. Admission and maintenance
-	 * stop before the wait, so no route is retired or replaced while its last
-	 * messages leave. The wait ends at the timeout, or at once if the caller is
-	 * interrupted. A route that cannot report written messages is not waited for.
-	 * Delivery stays best effort: written is not acknowledged.
+	 * Closes as {@link #close()} does, once the messages already sent on each route
+	 * (manager-owned outbound connections and upgraded inbound routes) have been
+	 * written to its socket. Admission and maintenance stop before the wait, so no
+	 * route is retired or replaced while its last messages leave. The wait ends at
+	 * the timeout, or at once if the caller is interrupted. A route that cannot
+	 * report written messages is not waited for. Delivery stays best effort: written
+	 * is not acknowledged.
 	 *
 	 * @param timeout maximum milliseconds to wait for sent messages to be written;
 	 *        zero or less closes at once
 	 */
 	public void close(long timeout) {
-		stopMaintenance();
-		if (timeout>0) awaitWritten(timeout);
-		close();
+		Cleanup cleanup=new Cleanup();
+		cleanup.run(this::stopMaintenance);
+		if (timeout>0) cleanup.run(() -> awaitWritten(timeout));
+		cleanup.run(this::close);
+		cleanup.finish();
 	}
 
 	/** Stops admission and the maintenance thread, waiting for a pass in progress. */
@@ -737,6 +740,10 @@ public class LatticeConnectionManager extends AConnectionManager {
 		for (Convex peer:connections.values()) {
 			written.add(peer.flushOutbound().exceptionally(e -> null));
 		}
+		for (AConnection route:upgradedInboundRoutes.values()) {
+			written.add(route.flushOutbound().exceptionally(e -> null));
+		}
+		if (written.isEmpty()) return;
 		try {
 			// Failures complete normally above, so only the timeout ends the wait early
 			CompletableFuture.allOf(written.toArray(CompletableFuture[]::new))

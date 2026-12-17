@@ -11,10 +11,12 @@ default the examples follow; a service can change any step.
 2. Sync the application drafts the service wants kept.
 3. `host.checkpoint()`. The host saves its root durably and publishes it to the
    node, which is still running.
-4. `node.close()`. The node closes its listeners. Each group stops admitting
-   protocol work, drains what it accepted and its publication, waits for the
-   resulting broadcasts to be written to each outbound route, then closes its
-   routes. The drain and the wait share the group's `inboundShutdownTimeout`.
+4. `node.close()`. Each listener stops accepting new connections while keeping
+   established sockets open. Each group stops admitting protocol work, drains
+   what it accepted and its publication, waits for the resulting broadcasts to
+   be written to each outbound and upgraded inbound route, then closes its
+   routes and inbound sockets. Finally each listener closes for good. The drain
+   and the wait share the group's `inboundShutdownTimeout`.
 5. `host.close()`. The host stops its automatic sync, which syncs the applications
    once more, and its automatic flushing, then saves what changed after the
    checkpoint.
@@ -62,8 +64,9 @@ not lose the drafts. If the checkpoint fails, the block still closes the node an
 the host, and closing the host tries the save again. A service without drafts
 leaves out the sync. One that leaves out the checkpoint still saves when the host
 closes, but its peers receive that state only at their next exchange. A node
-assembled from `NodeServer` and `LatticeListener` closes its listeners before the
-`NodeServer`.
+assembled from `NodeServer` and `LatticeListener` calls `listener.stopAccepting()`,
+closes the `NodeServer`, then calls `listener.close()` (closing the listener first
+still shuts down safely, but cuts off inbound peers before the final broadcast).
 
 ## What each close stops
 
@@ -118,8 +121,8 @@ close shuts them down.
 
 The final broadcast is best effort:
 
-- it reaches outbound routes only, because closing the listener closes the
-  connections that peers opened to this node;
+- it reaches both outbound routes and upgraded inbound routes (peers that
+  connected to this node and proved their key);
 - written to a socket is not acknowledged by the peer;
 - once a closing group stops admitting protocol work, it no longer answers data
   requests, so a peer receives the complete final value only when it fits one

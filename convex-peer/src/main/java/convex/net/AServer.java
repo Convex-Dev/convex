@@ -27,6 +27,14 @@ public abstract class AServer implements Closeable {
 	@Override
 	public abstract void close();
 
+	/**
+	 * Stops accepting new inbound connections while leaving established sockets open
+	 * until {@link #close()}. Transports that separate acceptance from connection
+	 * teardown override this so a closing node can finish writing final broadcasts
+	 * to inbound peers before closing their sockets. Default is a no-op.
+	 */
+	public void stopAccepting() {}
+
 	public abstract InetSocketAddress getHostAddress();
 
 	/**

@@ -2,12 +2,16 @@ package convex.net.impl.netty;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -299,6 +303,109 @@ public class ServerOutboundQueueTest {
 		} finally {
 			queue.close();
 			ch.finishAndReleaseAll();
+		}
+	}
+
+	@Test
+	public void testFlushOutboundCompletesOnceQueuedWritesFinish() throws Exception {
+		Message m = message(600);
+		int size = size(m);
+		ServerOutboundQueue queue = new ServerOutboundQueue(size * 10, size, false);
+		StuckHandler stuck = new StuckHandler();
+		EmbeddedChannel ch = new EmbeddedChannel(stuck);
+		try {
+			NettyServerConnection conn = connection(ch, queue);
+			// Nothing written yet: completes as soon as the barrier runs
+			CompletableFuture<Void> emptyFlush = conn.flushOutbound();
+			assertFalse(emptyFlush.isDone());
+			assertEquals(1, queue.drainBatch());
+			emptyFlush.get(5, TimeUnit.SECONDS);
+
+			// Queue a message and a flush barrier; barrier waits until Netty completes the write
+			assertTrue(conn.trySendMessage(m));
+			CompletableFuture<Void> written = conn.flushOutbound();
+			assertFalse(written.isDone());
+			assertEquals(2, queue.drainBatch());
+			assertEquals(size, conn.getPendingBytes());
+			assertFalse(written.isDone(), "write promise is still held by Netty");
+
+			// Flush is never blocked by the connection's pending-byte allowance
+			assertFalse(conn.trySendMessage(m), "at allowance, further sends are refused");
+			CompletableFuture<Void> secondFlush = conn.flushOutbound();
+			assertEquals(1, queue.drainBatch());
+			assertFalse(secondFlush.isDone());
+
+			stuck.complete();
+			written.get(5, TimeUnit.SECONDS);
+			secondFlush.get(5, TimeUnit.SECONDS);
+		} finally {
+			queue.close();
+			ch.finishAndReleaseAll();
+		}
+	}
+
+	@Test
+	public void testFlushOutboundRespectsLanePromotion() throws Exception {
+		Message m = message(300);
+		int size = size(m);
+		ServerOutboundQueue queue = new ServerOutboundQueue(size * 10, size * 10, false);
+		StuckHandler stuck = new StuckHandler();
+		EmbeddedChannel ch = new EmbeddedChannel(stuck);
+		try {
+			NettyServerConnection conn = connection(ch, queue);
+			// First message queued in ordinary lane before trust upgrade
+			assertTrue(conn.trySendMessage(m));
+			conn.setTrustedKey(AKeyPair.createSeeded(787).getAccountKey());
+			// Second message queued in priority lane after trust upgrade
+			assertTrue(conn.trySendMessage(m));
+			CompletableFuture<Void> written = conn.flushOutbound();
+
+			// Drain priority message alone: ordinary message is still queued ahead of the barrier
+			assertEquals(1, queue.drainBatch(1));
+			stuck.complete();
+			assertFalse(written.isDone(), "barrier waits for earlier ordinary-lane message too");
+
+			// Drain ordinary message and barrier, then finish the Netty write
+			assertEquals(2, queue.drainBatch());
+			assertFalse(written.isDone());
+			stuck.complete();
+			written.get(5, TimeUnit.SECONDS);
+		} finally {
+			queue.close();
+			ch.finishAndReleaseAll();
+		}
+	}
+
+	@Test
+	public void testFlushOutboundFailsOnClosedChannelAndClosedQueue() {
+		ServerOutboundQueue queue = new ServerOutboundQueue(1 << 20, 1 << 20, false);
+		EmbeddedChannel ch = new EmbeddedChannel(new NettyOutboundHandler());
+		EmbeddedChannel closedCh = new EmbeddedChannel(new NettyOutboundHandler());
+		try {
+			NettyServerConnection conn = connection(ch, queue);
+			NettyServerConnection closedConn = connection(closedCh, queue);
+			closedCh.close().syncUninterruptibly();
+
+			ExecutionException closedFailure = assertThrows(ExecutionException.class,
+				() -> closedConn.flushOutbound().get(5, TimeUnit.SECONDS));
+			assertInstanceOf(IOException.class, closedFailure.getCause());
+
+			// A barrier still queued when the queue closes must fail rather than hang
+			CompletableFuture<Void> pending = conn.flushOutbound();
+			assertFalse(pending.isDone());
+			queue.close();
+			ExecutionException queueClosed = assertThrows(ExecutionException.class,
+				() -> pending.get(5, TimeUnit.SECONDS));
+			assertInstanceOf(IOException.class, queueClosed.getCause());
+
+			// Flushing after queue close fails immediately
+			ExecutionException afterClose = assertThrows(ExecutionException.class,
+				() -> conn.flushOutbound().get(5, TimeUnit.SECONDS));
+			assertInstanceOf(IOException.class, afterClose.getCause());
+		} finally {
+			queue.close();
+			ch.finishAndReleaseAll();
+			closedCh.finishAndReleaseAll();
 		}
 	}
 }

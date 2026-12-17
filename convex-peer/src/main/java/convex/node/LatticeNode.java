@@ -353,19 +353,21 @@ public final class LatticeNode<V extends ACell> implements Closeable {
 	/** Actual bound address of this node's own listener, or null when listening is disabled. */
 	public InetSocketAddress getHostAddress() { return listener.getHostAddress(); }
 
-	/** Closes every listener, each even if another fails, and returns the first failure, with any later one suppressed. */
 	/**
-	 * Closes every listener for good, then the server, which sends what the host has
-	 * published and detaches from the host. Both steps always run; the first failure
-	 * is thrown, with any later one suppressed. A service checkpoints its host before
-	 * closing the node, so peers receive that checkpoint; see convex-peer/docs/SHUTDOWN.md.
+	 * Stops accepting new inbound connections on every listener, closes the server
+	 * (which sends what the host has published to outbound and upgraded inbound
+	 * routes and detaches from the host), then closes every listener for good.
+	 * Every step always runs; the first failure is thrown, with any later one
+	 * suppressed. A service checkpoints its host before closing the node, so peers
+	 * receive that checkpoint; see convex-peer/docs/SHUTDOWN.md.
 	 */
 	@Override
 	public void close() throws IOException {
 		Cleanup cleanup=new Cleanup();
 		cleanup.run(() -> stopKeeping(null));
-		for (LatticeListener each:listeners) cleanup.run(each::close);
+		for (LatticeListener each:listeners) cleanup.run(each::stopAccepting);
 		cleanup.run(server::close);
+		for (LatticeListener each:listeners) cleanup.run(each::close);
 		cleanup.finish(IOException.class);
 	}
 }
