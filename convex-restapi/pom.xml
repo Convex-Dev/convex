@@ -17,6 +17,8 @@
 	<properties>
 		<json.simple.version>1.1.1</json.simple.version>
 		<javalin.version>7.3.0</javalin.version>
+		<!-- Matches the Jetty version brought in by Javalin above; keep in step on upgrades. -->
+		<jetty.version>12.1.15</jetty.version>
 	</properties>
 
 	<build>
@@ -98,6 +100,11 @@
 			<groupId>io.javalin</groupId>
 			<artifactId>javalin</artifactId>
 			<version>${javalin.version}</version>
+		</dependency>
+		<dependency>
+			<groupId>org.eclipse.jetty.http2</groupId>
+			<artifactId>jetty-http2-server</artifactId>
+			<version>${jetty.version}</version>
 		</dependency>
 		<dependency>
 			<groupId>io.javalin.community.openapi</groupId>

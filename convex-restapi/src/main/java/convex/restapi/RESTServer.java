@@ -4,7 +4,6 @@ import java.io.Closeable;
 import java.util.HashMap;
 import java.util.concurrent.Semaphore;
 
-import org.eclipse.jetty.server.ServerConnector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,6 +45,7 @@ import convex.restapi.auth.ConfirmationService;
 import convex.restapi.auth.OAuthService;
 import convex.restapi.auth.VenueIdentity;
 import convex.restapi.handler.GracefulStop;
+import convex.restapi.handler.HttpConnector;
 import convex.restapi.handler.HttpMethodFilter;
 import convex.restapi.handler.RequestBody;
 import convex.restapi.mcp.McpAPI;
@@ -446,13 +446,7 @@ public class RESTServer implements Closeable {
 			HttpMethodFilter.install(config);
 			GracefulStop.install(config);
 			RequestBody.installStagedClose(config);
-
-			config.jetty.addConnector((jettyServer, httpConfig) -> {
-				// 1 acceptor + 1 selector: request handling uses virtual threads
-				ServerConnector connector = new ServerConnector(jettyServer, 1, 1);
-				connector.setPort(bindPort);
-				return connector;
-			});
+			HttpConnector.install(config, bindPort);
 
 			addHandlers(config.routes);
 		});

@@ -24,6 +24,7 @@ import convex.core.json.JSONReader;
 import convex.core.lang.RT;
 import convex.core.util.JSON;
 import convex.core.util.Utils;
+import convex.restapi.handler.HttpConnector;
 import convex.restapi.handler.RequestBody;
 import io.javalin.config.RoutesConfig;
 import io.javalin.http.Context;
@@ -506,8 +507,7 @@ public class McpServer {
 	private String getExternalBaseUrl(Context ctx) {
 		String proto = ctx.header("X-Forwarded-Proto");
 		if (proto == null) proto = ctx.scheme();
-		String host = ctx.header("X-Forwarded-Host");
-		if (host == null) host = ctx.host();
+		String host = HttpConnector.requestAuthority(ctx);
 		return proto + "://" + host + routePath;
 	}
 

@@ -9,6 +9,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -116,6 +120,23 @@ public class DLFSUnreadBodyTest {
 				assertEquals("close", headers.get("connection"));
 				writer.interrupt();
 			}
+		}
+	}
+
+	@Test
+	void testHttp2UpgradeSupported() throws Exception {
+		try (DLFSServer server = DLFSServer.createEphemeral()) {
+			server.start(0);
+			HttpClient h2Client = HttpClient.newBuilder()
+				.version(HttpClient.Version.HTTP_2)
+				.build();
+			HttpRequest req = HttpRequest.newBuilder()
+				.uri(URI.create("http://127.0.0.1:" + server.getPort() + "/dlfs/"))
+				.method("OPTIONS", HttpRequest.BodyPublishers.noBody())
+				.build();
+			HttpResponse<String> resp = h2Client.send(req, HttpResponse.BodyHandlers.ofString());
+			assertEquals(200, resp.statusCode());
+			assertEquals(HttpClient.Version.HTTP_2, resp.version());
 		}
 	}
 

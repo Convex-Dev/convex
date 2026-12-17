@@ -166,20 +166,23 @@ public final class RequestBody {
 	 * @param maxUnreadBytes Most unread bytes of the body to discard
 	 */
 	public static void discardRest(Context ctx, long maxUnreadBytes) {
+		boolean http2="HTTP/2.0".equalsIgnoreCase(ctx.req().getProtocol());
+
 		// Such a client sends its body only when invited, and reading would invite it
 		String expect=ctx.header("Expect");
 		if ((expect!=null)&&expect.toLowerCase(Locale.ROOT).contains("100-continue")) return;
 
 		long contentLength=ctx.req().getContentLengthLong();
 		if (contentLength==0) return;
-		if ((contentLength<0)&&(ctx.header("Transfer-Encoding")==null)) return;
+		if ((contentLength<0)&&!http2&&(ctx.header("Transfer-Encoding")==null)) return;
 
 		long alreadyRead=Math.max(0,contentBytesRead(ctx));
 		if ((contentLength>0)&&(alreadyRead>=contentLength)) return;
 
-		// Known oversized unread tail: skip draining before responding and use staged close
+		// Known oversized unread tail: skip draining before responding; on HTTP/1.1 use staged close
+		// (HTTP/2 cancels only this stream via RST_STREAM without closing the multiplexed connection)
 		if ((contentLength>0)&&((contentLength-alreadyRead)>maxUnreadBytes)) {
-			markStagedClose(ctx);
+			if (!http2) markStagedClose(ctx);
 			return;
 		}
 
@@ -195,7 +198,7 @@ public final class RequestBody {
 				remaining-=n;
 			}
 			// Check whether EOF was reached right at the limit
-			if (!in.isFinished()&&(in.read()>=0)) {
+			if (!http2&&!in.isFinished()&&(in.read()>=0)) {
 				markStagedClose(ctx);
 			}
 		} catch (IOException e) {

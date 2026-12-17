@@ -4,7 +4,6 @@ import java.io.Closeable;
 import java.util.Objects;
 import java.util.function.Consumer;
 
-import org.eclipse.jetty.server.ServerConnector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -15,6 +14,7 @@ import convex.core.util.Utils;
 import convex.peer.auth.PeerAuth;
 import convex.restapi.auth.AuthMiddleware;
 import convex.restapi.handler.GracefulStop;
+import convex.restapi.handler.HttpConnector;
 import convex.restapi.handler.HttpMethodFilter;
 import convex.restapi.handler.RequestBody;
 import convex.restapi.mcp.McpServer;
@@ -152,16 +152,7 @@ public class DLFSServer implements Closeable {
 			HttpMethodFilter.install(config);
 			GracefulStop.install(config);
 			RequestBody.installDrain(config);
-
-			// Configure Jetty connector with minimal platform threads.
-			// Request handling uses virtual threads (useVirtualThreads=true above),
-			// so we only need 1 acceptor + 1 selector for the connector.
-			config.jetty.addConnector((jettyServer, httpConfig) -> {
-				ServerConnector connector = new ServerConnector(jettyServer, 1, 1);
-				connector.setHost(bindHost);
-				connector.setPort(port);
-				return connector;
-			});
+			HttpConnector.install(config, bindHost, port);
 
 			RoutesConfig routes = config.routes;
 			if (failureHandler!=null) routes.exception(Exception.class,(failure,ctx) -> {

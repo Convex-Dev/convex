@@ -3,6 +3,7 @@ package convex.restapi.api;
 import convex.core.data.AccountKey;
 import convex.core.util.JSON;
 import convex.restapi.RESTServer;
+import convex.restapi.handler.HttpConnector;
 import io.javalin.config.RoutesConfig;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
@@ -87,10 +88,7 @@ public class DIDAPI extends ABaseAPI {
 	 * since ":" is the path separator in did:web identifiers.
 	 */
 	static String getWebHost(Context ctx) {
-		String host = ctx.header("X-Forwarded-Host");
-		if (host == null) {
-			host = ctx.host(); // e.g. "localhost:8080" or "my-server.org"
-		}
+		String host = HttpConnector.requestAuthority(ctx);
 		int colon = host.indexOf(':');
 		if (colon >= 0) {
 			String port = host.substring(colon + 1);
