@@ -118,6 +118,7 @@ public abstract class AbstractGUI extends JPanel implements Runnable, AutoClosea
 
 		setupFrame(frame);
 		frame.pack();
+		frame.setLocationRelativeTo(null);
 		frame.setVisible(true);
 		log.info("GUI displayed: "+Utils.getClassName(this));
 	}

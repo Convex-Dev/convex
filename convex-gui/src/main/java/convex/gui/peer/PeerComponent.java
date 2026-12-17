@@ -146,7 +146,12 @@ public class PeerComponent extends BaseListComponent implements AutoCloseable {
 
 		JMenuItem closeButton = new JMenuItem("Shutdown Peer",Toolkit.menuIcon(0xe8ac));
 		closeButton.addActionListener(e -> {
-			server.shutdown();
+			int confirm = JOptionPane.showConfirmDialog(this,
+					"Shut down this local peer server?",
+					"Confirm Shutdown", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+			if (confirm == JOptionPane.YES_OPTION) {
+				server.shutdown();
+			}
 		});
 		popupMenu.add(closeButton);
 
@@ -166,7 +171,12 @@ public class PeerComponent extends BaseListComponent implements AutoCloseable {
 		
 		JMenuItem killConn = new JMenuItem("Kill Connections",Toolkit.menuIcon(0xe16f));
 		killConn.addActionListener(e -> {
-			server.getConnectionManager().closeAllConnections();
+			int confirm = JOptionPane.showConfirmDialog(this,
+					"Close all active network connections for this peer?",
+					"Confirm Kill Connections", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+			if (confirm == JOptionPane.YES_OPTION) {
+				server.getConnectionManager().closeAllConnections();
+			}
 		});
 		popupMenu.add(killConn);
 
@@ -187,10 +197,6 @@ public class PeerComponent extends BaseListComponent implements AutoCloseable {
 		saveButton.addActionListener(e -> savePeerData(this.convex));
 		popupMenu.add(saveButton);
 
-		JMenuItem loadButton = new JMenuItem("Load Peer Data...",Toolkit.menuIcon(0xeaf3));
-		loadButton.addActionListener(e -> loadPeerData(this.convex));
-		popupMenu.add(loadButton);
-
 
 
 		DropdownMenu dm = new DropdownMenu(popupMenu);
@@ -209,14 +215,6 @@ public class PeerComponent extends BaseListComponent implements AutoCloseable {
 		
 		// Final stuff
 		updateDescription();
-	}
-
-	private void loadPeerData(ConvexLocal convex) {
-		JFileChooser chooser=Toolkit.createCAD3Chooser(null);
-		int result=chooser.showOpenDialog(this);
-		if (result==JFileChooser.APPROVE_OPTION) {
-			System.out.println("Loading: "+chooser.getSelectedFile());
-		}
 	}
 
 	private void savePeerData(ConvexLocal convex)  {

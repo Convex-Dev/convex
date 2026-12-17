@@ -86,7 +86,7 @@ public class PeerGUI extends AbstractGUI {
 	}
 	
 	/**
-	 * LAunch a peer, joining an existing network
+	 * Launch a peer, joining an existing network
 	 * @param sa Socket address of source peer to sync with
 	 * @param kp Key pair for new peer
 	 * @return PeerGUI instance
@@ -94,11 +94,27 @@ public class PeerGUI extends AbstractGUI {
 	 * @throws PeerException In case of peer launch error
 	 */
 	public static PeerGUI launchPeerGUI(InetSocketAddress sa, AKeyPair kp) throws InterruptedException, PeerException {
+		return launchPeerGUI(sa, kp, null);
+	}
+
+	/**
+	 * Launch a peer, joining an existing network with an optional Etch store path
+	 * @param sa Socket address of source peer to sync with
+	 * @param kp Key pair for new peer
+	 * @param storePath Optional Etch store file path (blank/null uses default store)
+	 * @return PeerGUI instance
+	 * @throws InterruptedException In case of interrupt
+	 * @throws PeerException In case of peer launch error
+	 */
+	public static PeerGUI launchPeerGUI(InetSocketAddress sa, AKeyPair kp, String storePath) throws InterruptedException, PeerException {
 		DefaultListModel<ConvexLocal> peerList=new DefaultListModel<>();
 		
 		HashMap<Keyword, Object> config=new HashMap<>();
 		config.put(Keywords.KEYPAIR,kp);
 		config.put(Keywords.SOURCE,sa);
+		if ((storePath!=null)&&!storePath.isBlank()) {
+			config.put(Keywords.STORE, storePath.trim());
+		}
 		Server server=API.launchPeer(config);
 		try {
 			ConvexLocal convex=ConvexLocal.connect(server);

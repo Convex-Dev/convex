@@ -98,6 +98,33 @@ public class REPLPanelTest {
 		}
 	}
 
+	/**
+	 * A parse error reports to output without wiping the user's input text
+	 */
+	@Test
+	public void testParseErrorPreservesInput() throws Exception {
+		assumeFalse(GraphicsEnvironment.isHeadless());
+		Toolkit.init();
+		AKeyPair key=AKeyPair.generate();
+		try (ConvexDirect client=ConvexDirect.create(key,
+				Migrations.applyAll(Init.createTestState(List.of(key.getAccountKey()))))) {
+			AtomicReference<REPLPanel> panel=new AtomicReference<>();
+			try {
+				SwingUtilities.invokeAndWait(()->{
+					REPLPanel repl=new REPLPanel(client);
+					panel.set(repl);
+					repl.setInput("(def x 1"); // unclosed list
+					JButton run=findRunButton(repl);
+					assertNotNull(run);
+					run.doClick();
+					assertEquals("(def x 1", repl.input.getText());
+				});
+			} finally {
+				if (panel.get()!=null) closeAll(panel.get());
+			}
+		}
+	}
+
 	/** Closes every closeable component in a panel, as its window would on close, whatever one of them throws */
 	private static void closeAll(Container parent) {
 		List<Executable> closes=new ArrayList<>();

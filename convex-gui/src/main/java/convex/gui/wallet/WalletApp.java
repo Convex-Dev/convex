@@ -48,8 +48,6 @@ public class WalletApp extends AbstractGUI {
 
 		addTab("Wallet", 0xe850, new TokenListPanel(convex));
 
-		addTab("Friends",0xf233, new FriendPanel(convex));
-
 		DLFileSystem drive=own(DLFS.createLocal());
 		DLFSPanel drivePanel=new DLFSPanel(drive);
 		own(drivePanel::close);
@@ -84,24 +82,15 @@ public class WalletApp extends AbstractGUI {
 	private void addTab(String name, int iconCode, JComponent panel) {
 		SymbolIcon icon= SymbolIcon.get(iconCode,TAB_ICON_SIZE);
 		
-		tabs.addTab("", icon, panel);
+		tabs.addTab(name, icon, panel, name);
 		
 		int i=tabs.getTabCount()-1;
-		tabs.setToolTipTextAt(i, name);
-		
-		//JPanel p=new JPanel();
-		//p.setBorder(null);
-		//p.setOpaque(false);
-		//p.setEnabled(false);
-		JLabel label=new JLabel(); 
-		label.setHorizontalTextPosition(JLabel.CENTER);
-		label.setVerticalTextPosition(JLabel.BOTTOM);
-		label.setAlignmentX(JLabel.CENTER);
+		JLabel label=new JLabel(name, icon, SwingConstants.CENTER);
+		label.setHorizontalTextPosition(SwingConstants.CENTER);
+		label.setVerticalTextPosition(SwingConstants.BOTTOM);
+		label.setIconTextGap(2);
 		label.setToolTipText(name);
-		label.setIcon(icon);
-		label.setHorizontalAlignment(SwingConstants.CENTER);
-		//p.add(label);
-		// tabs.setTabComponentAt(tabs.getTabCount()-1, label);
+		tabs.setTabComponentAt(i, label);
 	}
 
 	// private static final Logger log = LoggerFactory.getLogger(Wallet.class.getName());

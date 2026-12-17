@@ -79,16 +79,20 @@ public class WalletComponent extends BaseListComponent {
 			} else {
 				try {
 					if (walletEntry.needsLockPassword()) {
-						String s=JOptionPane.showInputDialog(WalletComponent.this,"Enter lock password");
-						if (s!=null) {
-							walletEntry.lock(s.toCharArray());
-						}	
+						char[] password=Toolkit.promptPassword(WalletComponent.this,"Lock Key","Enter lock password:");
+						if (password!=null) {
+							try {
+								walletEntry.lock(password);
+							} finally {
+								java.util.Arrays.fill(password, '\0');
+							}
+						}
 					} else {
 						walletEntry.lock();
 					}
 				
 				} catch (Exception e1) {
-					e1.printStackTrace();
+					Toolkit.showErrorMessage(WalletComponent.this, "Failed to lock key", e1);
 				}	
 			}
 			doUpdate();
