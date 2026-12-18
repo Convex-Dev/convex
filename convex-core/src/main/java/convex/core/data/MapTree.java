@@ -563,6 +563,7 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 
 	/** Corresponding branch of a map with possibly different splits, for Maps.preferRepresentation. */
 	Ref<?> matchingChild(AHashMap<?,?> held,int i) {
+		if (held instanceof MapTree<?,?> tree && tree.shift==shift && tree.mask==mask) return tree.children[i];
 		// A deletion can promote a deeper split to this level.
 		while (held instanceof MapTree<?,?> tree && tree.shift<shift) {
 			int digit=getFirstHash().getHexDigit(tree.shift);

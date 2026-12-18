@@ -1656,8 +1656,12 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 
 	/** Corresponding ref in the held radix tree, for Maps.preferRepresentation. */
 	Ref<?> matchingRef(Index<?,?> held,int i) {
+		int child=(entry==null)?i:i-2;
+		if (child>=0 && depth==held.depth && mask==held.mask) return held.children[child];
+		if (child<0 && entry==held.entry) return entry.getRef(i);
 		// An equal key identifies the entry even when its depth is still unresolved.
-		if (i<2 && entry!=null && held.entry!=null && entry.getKeyRef().equals(held.entry.getKeyRef())) {
+		if (child<0 && held.entry!=null && (entry.getKeyRef()==held.entry.getKeyRef()
+				|| entry.getKeyRef().equals(held.entry.getKeyRef()))) {
 			return held.entry.getRef(i);
 		}
 		long d=getDepth();
@@ -1667,16 +1671,13 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 			held=held.getChild(getPrefix().getHexDigit(at));
 			if (held==null || held.getDepth()<=at) return null;
 		}
-		if (entry!=null) {
-			if (i<2) {
-				if (held.entry==null || held.getDepth()!=d) return null;
-				// A slot can keep its value while the exact key changes.
-				if (i==0) return held.entry.getKeyRef();
-				return entryKeyMatch(entry.getKey(),held.entry) ? held.entry.getValueRef() : null;
-			}
-			i-=2;
+		if (child<0) {
+			if (held.entry==null || held.getDepth()!=d) return null;
+			// A slot can keep its value while the exact key changes.
+			if (i==0) return held.entry.getKeyRef();
+			return entryKeyMatch(entry.getKey(),held.entry) ? held.entry.getValueRef() : null;
 		}
-		int digit=Integer.numberOfTrailingZeros(Integer.expand(1<<i,mask & 0xffff));
+		int digit=Integer.numberOfTrailingZeros(Integer.expand(1<<child,mask & 0xffff));
 		if (held.getDepth()==d) return held.getChildRef(digit);
 		return held.getPrefix().getHexDigit(d)==digit ? held.getRef() : null;
 	}

@@ -40,6 +40,30 @@ public class LatticeTransactionBenchmark {
 		return Maps.of(REGION,Maps.of(OWNER,entries));
 	}
 
+	// Prepared once so -prof gc measures publication, excluding construction of the edit.
+	private final AHashMap<ACell,ACell> base=initial();
+	private final AHashMap<ACell,ACell> edited=edit(base);
+	private final AHashMap<ACell,ACell> independent=edit(initial());
+	private final Root<AHashMap<ACell,ACell>> root=new Root<>(base);
+
+	private static AHashMap<ACell,ACell> edit(AHashMap<ACell,ACell> base) {
+		var region=(AHashMap<?,?>)base.get(REGION);
+		var entries=(AHashMap<?,?>)region.get(OWNER);
+		return base.assoc(REGION,region.assoc(OWNER,entries.assoc(VALUE,CVMLong.ONE)));
+	}
+
+	@Benchmark public boolean identicalCAS() { return root.compareAndSet(base,base); }
+
+	@Benchmark public boolean singleChildCAS() {
+		root.set(base);
+		return root.compareAndSet(base,edited);
+	}
+
+	@Benchmark public boolean independentEditCAS() {
+		root.set(base);
+		return root.compareAndSet(base,independent);
+	}
+
 	private static CVMLong toggle(CVMLong value) {
 		return value.longValue()==0?CVMLong.ONE:CVMLong.ZERO;
 	}

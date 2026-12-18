@@ -138,7 +138,8 @@ public class Maps {
 	 * @param <T> Value type
 	 * @param held Destination, senior wherever the values agree
 	 * @param target Selected value, including the exact keys and any explicit nils
-	 * @return A value equal to target
+	 * @return held if the values agree, otherwise target itself unless some
+	 *         unchanged refs need replacing
 	 */
 	@SuppressWarnings("unchecked")
 	public static <T extends ACell> T preferRepresentation(T held,T target) {
@@ -149,7 +150,71 @@ public class Maps {
 		return target;
 	}
 
+	/**
+	 * Follow a single edit iteratively, without allocating traversal state or
+	 * resolving identical refs. Also check small batches on the Java stack.
+	 * Return the remaining allowance for side paths, or -1 if we need to
+	 * substitute a ref or switch to the memoised walk. Charge each side path
+	 * against the same allowance so a shared DAG can't multiply the work.
+	 */
+	private static int checkSharedRefs(AMap<?,?> held,AMap<?,?> target,int remaining) {
+		for (;;) {
+			AMap<?,?> nextHeld=null,nextTarget=null;
+			int n=target.getRefCount();
+			for (int i=0;i<n;i++) {
+				Ref<?> old,next;
+				if (target instanceof MapLeaf<?,?> leaf) {
+					var entry=leaf.entryAt(i>>1);
+					var match=matchingEntry(held,entry,i>>1);
+					i++; // Key and value form one entry.
+					if (match==null || match==entry) continue;
+					if (match.getKeyRef()!=entry.getKeyRef()) return -1;
+					old=match.getValueRef();
+					next=entry.getValueRef();
+				} else {
+					old=matchingBranch(held,target,i);
+					if (old==null) continue;
+					next=target.getRef(i);
+				}
+				if (old==next) continue;
+				if (old.equals(next)) return -1;
+				if (next.getValue() instanceof AMap<?,?> child && old.getValue() instanceof AMap<?,?> prior
+						&& comparableMaps(prior,child)) {
+					if (nextTarget==null) {
+						nextHeld=prior;
+						nextTarget=child;
+					} else {
+						if (remaining==0) return -1;
+						remaining=checkSharedRefs(prior,child,remaining-1);
+						if (remaining<0) return -1;
+					}
+				}
+			}
+			if (nextTarget==null) return remaining;
+			held=nextHeld;
+			target=nextTarget;
+		}
+	}
+
+	private static MapEntry<?,?> matchingEntry(AMap<?,?> held,MapEntry<?,?> entry,int pos) {
+		if (held instanceof MapLeaf<?,?> && pos<held.count()) {
+			var prior=held.entryAt(pos);
+			if (prior==entry || prior.getKeyRef()==entry.getKeyRef()) return prior;
+		}
+		return held.getKeyRefEntry(entry.getRef(0));
+	}
+
+	private static Ref<?> matchingBranch(AMap<?,?> held,AMap<?,?> target,int i) {
+		if (target instanceof Index<?,?> index) return index.matchingRef((Index<?,?>)held,i);
+		return ((MapTree<?,?>)target).matchingChild((AHashMap<?,?>)held,i);
+	}
+
+	// Enough for an edit in every branch of a 16-way node.
+	private static final int MAX_SIDE_PATHS=16;
+
 	private static ACell preferMaps(AMap<?,?> held,AMap<?,?> target) {
+		if (checkSharedRefs(held,target,MAX_SIDE_PATHS)>=0) return target;
+
 		// Walk the target bottom up. The explicit stack also handles deeply
 		// nested maps and Indexes. Only changed refs need a replacement array.
 		Frame frame=new Frame(null,held,target);
@@ -196,11 +261,13 @@ public class Maps {
 				|| (held instanceof Index<?,?> && target instanceof Index<?,?>);
 	}
 
-	private static final class Frame {
+	private static final class Frame implements IRefFunction {
 		final Frame parent;
 		final AMap<?,?> held,target;
 		int i,descents;
 		MapEntry<?,?> prior;
+		int firstIndex;
+		Ref<?> first;
 		Ref<?>[] refs;
 
 		Frame(Frame parent,AMap<?,?> held,AMap<?,?> target) {
@@ -219,27 +286,36 @@ public class Maps {
 		}
 
 		Ref<?> match() {
-			if (target instanceof Index<?,?> index) return index.matchingRef((Index<?,?>)held,i);
-			if (target instanceof MapTree<?,?> tree) return tree.matchingChild((AHashMap<?,?>)held,i);
-			// Leaf refs alternate keys and values. Compare keys without resolving payloads.
-			if ((i&1)==0) {
-				int pos=i>>1;
-				var entry=target.entryAt(pos);
-				prior=(held instanceof MapLeaf<?,?> && pos<held.count() && held.entryAt(pos)==entry)
-						? entry : held.getKeyRefEntry(target.getRef(i));
-			}
+			if (!(target instanceof MapLeaf<?,?> leaf)) return matchingBranch(held,target,i);
+			if ((i&1)==0) prior=matchingEntry(held,leaf.entryAt(i>>1),i>>1);
 			return prior==null ? null : prior.getRef(i&1);
 		}
 
 		void replace(Ref<?> ref) {
-			if (refs==null) refs=target.getChildRefs();
-			refs[i]=ref;
+			// Most rebuilt ancestors have just one corrected child. Remember
+			// it here and allocate an array only on a second correction.
+			if (first==null) {
+				first=ref;
+				firstIndex=i;
+			} else {
+				if (refs==null) {
+					refs=target.getChildRefs();
+					refs[firstIndex]=first;
+				}
+				refs[i]=ref;
+			}
 		}
 
 		ACell result() {
-			if (refs==null) return target;
+			if (first==null) return target;
 			i=0;
-			return target.updateRefs(ref -> refs[i++]);
+			return target.updateRefs(this);
+		}
+
+		@Override @SuppressWarnings("rawtypes")
+		public Ref apply(Ref original) {
+			if (refs!=null) return refs[i++];
+			return (i++==firstIndex) ? first : original;
 		}
 	}
 

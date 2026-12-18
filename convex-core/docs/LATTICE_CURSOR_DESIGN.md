@@ -149,6 +149,9 @@ decides only memory use, and cursors keep the two apart with four rules.
    Compare-and-set, transaction commit and fork publication first decide the
    result by value. For hash maps and Indexes they then reuse the destination's
    equal branches recursively, even if the edit came from an independent copy.
+   Replacing one value under an existing key retains the exact sibling
+   references at every level. If the result differs in value and already
+   shares all unchanged references, the holder keeps the prepared root.
    The expected value and the common base carry no representation preference.
 
 `Root.install` checks that an atomic update still has the exact cells it read.

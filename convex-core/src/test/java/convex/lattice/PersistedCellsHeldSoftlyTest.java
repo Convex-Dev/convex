@@ -991,6 +991,75 @@ public class PersistedCellsHeldSoftlyTest {
 		assertHeldSoftly(store,root.get().get(Blob.SINGLE_A));
 	}
 
+	/** A replacement at an existing key leaves every other ref identical at each level. */
+	private static void assertSinglePath(ACell held,ACell installed,ACell replacement) {
+		while (installed!=replacement) {
+			assertEquals(held.getRefCount(),installed.getRefCount());
+			int changed=-1;
+			for (int i=0;i<held.getRefCount();i++) {
+				var before=held.getRef(i);
+				var after=installed.getRef(i);
+				if (before.equals(after)) {
+					assertSame(before,after,"Unchanged sibling "+i);
+				} else {
+					assertEquals(-1,changed,"Only one child may change");
+					changed=i;
+				}
+			}
+			assertTrue(changed>=0,"Expected the path to the replacement");
+			held=held.getRef(changed).getValue();
+			installed=installed.getRef(changed).getValue();
+		}
+	}
+
+	@Test void oneChildEditSharesEverySiblingThroughIndexAndMapNodes() {
+		Index<ABlob,ACell> initial=Index.none();
+		for (int i=0;i<64;i++) initial=initial.assoc(Blob.wrap(new byte[] {(byte)i}),blob(i));
+		var key=initial.entryAt(18).getKey();
+		initial=initial.assoc(key,tree());
+		var saved=Cursors.root(initial);
+		persist(saved);
+		var held=saved.get();
+		var replacement=blob(9000);
+
+		// Same expected object in both cases. Only the first edit already
+		// shares the destination's refs all the way down.
+		for (var source:List.of(held,initial)) {
+			var root=Cursors.root(held);
+			var groups=(AHashMap<?,?>)source.get(key);
+			var entries=(AHashMap<?,?>)groups.get(GROUP);
+			var edited=groups.assoc(GROUP,entries.assoc(CVMLong.ONE,replacement));
+			var prepared=source.assoc(source.entryAt(18).getKey(),edited);
+			assertTrue(root.compareAndSet(held,prepared));
+			if (source==held) assertSame(prepared,root.get());
+			assertSinglePath(held,root.get(),replacement);
+			assertSame(root.get(),Maps.preferRepresentation(held,root.get()));
+		}
+	}
+
+	@Test void aSinglePathCASRechecksEverySiblingIfPersistenceWinsInstallation() {
+		Runnable[] landing={NOTHING};
+		Root<AHashMap<ACell,ACell>> root=new Root<>(tree()) {
+			@Override protected boolean install(AHashMap<ACell,ACell> held,AHashMap<ACell,ACell> next) {
+				landing[0].run();
+				return super.install(held,next);
+			}
+		};
+		var initial=root.get();
+		var replacement=blob(9000);
+		var entries=(AHashMap<?,?>)initial.get(GROUP);
+		var prepared=initial.assoc(GROUP,entries.assoc(CVMLong.ONE,replacement));
+		var saved=new AtomicReference<ACell>();
+		landing[0]=once(() -> {
+			persist(root);
+			saved.set(root.get());
+		});
+
+		assertTrue(root.compareAndSet(initial,prepared));
+		assertNotSame(prepared,root.get());
+		assertSinglePath(saved.get(),root.get(),replacement);
+	}
+
 	@Test void equalSiblingRefsNeedNoStoreRead() {
 		AHashMap<ACell,ACell> initial=Maps.of(GROUP,blob(99),CHILD,GROUP);
 		var missing=new MemoryStore();

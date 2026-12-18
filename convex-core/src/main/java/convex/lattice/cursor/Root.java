@@ -7,6 +7,7 @@ import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
+import convex.core.data.Maps;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
 
@@ -114,6 +115,18 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 			} else if (state.compareAndSet(current,new Claimed(next,claimed.claim))) {
 				return true;
 			}
+		}
+	}
+
+	@Override
+	public boolean compareAndSet(V expected,V newValue) {
+		// Inline the update to avoid capturing a function on each CAS. Preference
+		// returns held for every equal value, so no second value comparison is needed.
+		for (;;) {
+			V held=get();
+			if (!Utils.equals(held,expected)) return false;
+			V next=Maps.preferRepresentation(held,newValue);
+			if (next==held || install(held,next)) return true;
 		}
 	}
 
