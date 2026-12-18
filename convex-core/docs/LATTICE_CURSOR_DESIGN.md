@@ -370,10 +370,12 @@ the function when either side is the exact base object. Equal copies can
 reach the function, including after persistence. Once the function selects
 a value, publication reuses the destination's cells at unchanged locations.
 
-If a competing write prevents installation, the next reconciliation uses
-the previous destination as `base`, the previous proposal as `own` and the
-latest destination as `other`. This applies to fork sync and transaction
-commit. A fork advances its stored baseline only after publication succeeds.
+If another writer wins the CAS, publication discards the proposal and retries
+with the latest destination as `other`. The common ancestor (`base`) and the
+prepared edit (`own`) stay fixed for that fork sync or transaction run.
+A CAS retry does not rerun the transaction callback. If the policy reports
+a conflict, the transaction can make a fresh run under its claim.
+A fork advances its stored baseline only after publication succeeds.
 
 The fork retains no merge callback. On ordinary roots, paths and transformed
 views, reconciliation reads the current value without invoking the function

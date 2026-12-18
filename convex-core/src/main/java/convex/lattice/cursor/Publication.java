@@ -6,14 +6,13 @@ import convex.core.data.ACell;
 import convex.core.data.Maps;
 
 /**
- * The atomic update used by both a fork and a transaction. The supplied function
- * selects the value. Publication preserves the destination's representation and
- * records which changes the next attempt has already seen.
+ * A prepared edit for a fork or transaction. Each attempt reconciles the same
+ * edit with the current destination. Only a successful install publishes it.
  */
 final class Publication<V extends ACell> implements UnaryOperator<V> {
 	private final ThreeWayMerge<V> policy;
-	V base;
-	V own;
+	final V base;
+	final V own;
 
 	Publication(V base,V own,ThreeWayMerge<V> policy) {
 		this.base=base;
@@ -25,8 +24,6 @@ final class Publication<V extends ACell> implements UnaryOperator<V> {
 		if (own==base) return other;
 		// Even an edit based on the exact destination can contain equal copies.
 		V selected=(other==base)?own:policy.merge(base,own,other);
-		own=Maps.preferRepresentation(other,selected);
-		base=other;
-		return own;
+		return Maps.preferRepresentation(other,selected);
 	}
 }

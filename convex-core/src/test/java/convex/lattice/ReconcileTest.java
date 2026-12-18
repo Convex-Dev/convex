@@ -4,17 +4,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.ASet;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
+import convex.core.data.Sets;
 import convex.core.data.prim.CVMLong;
+import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
+import convex.lattice.cursor.ThreeWayMerge;
 import convex.lattice.cursor.Transactions;
 
 /**
@@ -30,24 +38,62 @@ class ReconcileTest {
 	private static final ACell OURS=CVMLong.create(1000);
 	private static final ACell THEIRS=CVMLong.create(2000);
 
-	@Test void reconcileGivesTheMergeTheBaseAndARetrySeesOnlyWhatIsNew() {
+	@Test void aForkRetriesTheOriginalEditAgainstTheLatestDestination() {
 		AHashMap<Keyword,ACell> original=Maps.of(A,ONE);
-		var root=new Root<AHashMap<Keyword,ACell>>(original);
+		var edit=original.assoc(B,OURS);
+		var first=original.assoc(X,THEIRS);
+		var latest=original.assoc(Y,THEIRS);
+		var root=new Root<>(original) {
+			@Override protected boolean install(AHashMap<Keyword,ACell> held,AHashMap<Keyword,ACell> next) {
+				if (held==first) set(latest);
+				return super.install(held,next);
+			}
+		};
 		var fork=root.fork();
-		fork.set(original.assoc(B,OURS));
-		root.set(original.assoc(X,THEIRS));
-		var firstDestination=root.get();
-		var bases=new ArrayList<AHashMap<Keyword,ACell>>();
+		fork.set(edit);
+		root.set(first);
+		var destinations=new ArrayList<AHashMap<Keyword,ACell>>();
 		var published=fork.reconcile((base,own,other) -> {
-			bases.add(base);
-			// A write landing during the merge makes the destination's update repeat
-			if (bases.size()==1) root.set(other.assoc(Y,THEIRS));
-			// Own changed only B, which nothing else touches
+			assertSame(original,base);
+			assertSame(edit,own);
+			destinations.add(other);
 			return other.assoc(B,own.get(B));
 		});
-		assertEquals(List.of(original,firstDestination),bases);
-		assertEquals(Maps.of(A,ONE,B,OURS,X,THEIRS,Y,THEIRS),published);
-		assertEquals(published,root.get());
+		assertEquals(List.of(first,latest),destinations);
+		assertEquals(Maps.of(A,ONE,B,OURS,Y,THEIRS),published);
+		assertSame(published,root.get());
+		assertSame(published,fork.get());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans={false,true})
+	void aLosingTransactionProposalCannotRestoreAWithdrawnEdit(boolean exclusive) {
+		ASet<CVMLong> original=Sets.empty();
+		ASet<CVMLong> edit=Sets.of(1);
+		ASet<CVMLong> temporary=Sets.of(2);
+		var root=new Root<>(original) {
+			int attempts;
+			@Override protected boolean install(ASet<CVMLong> held,ASet<CVMLong> next) {
+				// The first CAS loses to an addition. The union then loses to its removal.
+				switch (++attempts) {
+					case 1 -> set(temporary);
+					case 2 -> set(original);
+				}
+				return super.install(held,next);
+			}
+		};
+		var runs=new AtomicInteger();
+		Function<AForkableCursor<ASet<CVMLong>>,Integer> action=draft -> {
+			draft.set(edit);
+			return runs.incrementAndGet();
+		};
+		ThreeWayMerge<ASet<CVMLong>> union=(base,own,other) -> own.includeAll(other);
+		int output=exclusive ? Transactions.transactExclusively(root,action,union)
+				: Transactions.transact(root,action,union);
+		assertEquals(3,root.attempts);
+		assertEquals(1,output);
+		assertEquals(1,runs.get());
+		assertSame(edit,root.get());
 	}
 
 	@Test void aComponentReceivesTheActualSnapshotsWhenTheDestinationWasReplaced() {

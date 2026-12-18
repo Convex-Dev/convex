@@ -10,8 +10,9 @@ import convex.core.data.ACell;
  * when both produced the same object. Publication can skip the function when
  * either input is the base by identity. Equal copies can reach the function.</p>
  *
- * <p>The function may run again on contention. It selects a value. Publication
- * then prefers the destination's cells at unchanged locations.</p>
+ * <p>If installation fails, the function may run again with the same base and
+ * own values and a new destination. The previous result is discarded.
+ * Publication prefers the current destination's cells at unchanged locations.</p>
  *
  * @param <V> Value type
  */

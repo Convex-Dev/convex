@@ -56,9 +56,8 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 	/**
 	 * Reconciles and publishes through one atomic destination update. Its cursor
 	 * handles CAS retries and any signing or stamping. Concurrent working writes
-	 * wait until publication and adoption of the result are complete. The merge is
-	 * given the value both sides last agreed on; on a retry that is the destination
-	 * value already merged, so it sees only what is new.
+	 * wait until publication and adoption of the result are complete. Each retry
+	 * uses the same baseline and working value with the latest destination.
 	 * @param merge Total reconciliation of base, working and destination values (see
 	 *        {@link ThreeWayMerge}); must be retry-safe and must not mutate either cursor
 	 * @return Published value
