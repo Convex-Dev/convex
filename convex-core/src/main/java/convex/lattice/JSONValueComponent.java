@@ -15,7 +15,6 @@ import convex.core.data.Symbol;
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.AForkableCursor;
-import convex.lattice.cursor.ATransformCursor;
 import convex.lattice.cursor.PathCursor;
 
 /**
@@ -113,64 +112,22 @@ public class JSONValueComponent<V extends ACell> extends ValueComponent<V> {
 		return (key!=null && map.containsKey(key))?key:null;
 	}
 
-	/** Owns the keys produced by resolution; they never escape to a caller. */
-	private static final class JSONPathCursor extends ATransformCursor<ACell,ACell> {
-		private final ACell[] keys;
-
-		/** Which keys are sequence positions; the others are map keys, integers included. */
+	/** A sequence position must never become a map key, or vice versa. */
+	private static final class JSONPathCursor extends PathCursor<ACell> {
 		private final boolean[] positions;
 
-		@SuppressWarnings("unchecked")
 		JSONPathCursor(AForkableCursor<?> source,ACell[] keys,boolean[] positions) {
-			super((AForkableCursor<ACell>)source);
-			this.keys=keys;
+			super(source,keys);
 			this.positions=positions;
 		}
 
-		@Override protected boolean matches(ACell actual,ACell expected) {
-			return sourceMatches(actual,expected);
-		}
-
-		@Override protected Object viewValue(ACell stored) {
-			ACell current=stored;
-			for (int i=0; i<keys.length; i++) {
-				if (positions[i]) {
-					if (!(current instanceof ASequence<?> sequence)) return MISSING;
-					long index=((CVMLong)keys[i]).longValue();
-					if (index>=sequence.count()) return MISSING;
-					current=sequence.get(index);
-				} else {
-					if (!(current instanceof AMap<?,?> map)) return MISSING;
-					ACell value=map.get(keys[i]);
-					if (value==null && !map.containsKey(keys[i])) return MISSING;
-					current=value;
-				}
-			}
-			return current;
+		@Override protected boolean acceptsContainer(ADataStructure<?> container,int i) {
+			return positions[i] ? container instanceof ASequence<?> : container instanceof AMap<?,?>;
 		}
 
 		@Override protected ACell view(ACell stored) {
 			Object value=viewValue(stored);
 			return value==MISSING?null:(ACell)value;
-		}
-
-		/** A path writes only where its entry exists; writing back what is there finds a container that cannot hold it. */
-		@Override protected void requireWritable(ACell stored) {
-			write(stored,view(stored));
-			if (viewValue(stored)==MISSING) throw new PathWriteException("Cannot write an entry that does not exist",keys,keys.length-1);
-		}
-
-		@Override protected ACell write(ACell current,ACell value) {
-			ACell container=current;
-			for (int i=0; i<keys.length && container!=null; i++) {
-				// Missing containers are refused by assocExisting. A position must never
-				// become a map key, nor an integer map key a sequence position.
-				if (!(positions[i] ? container instanceof ASequence<?> : container instanceof AMap<?,?>)) {
-					throw new PathWriteException("Cannot write the key: its container is no longer the kind it was resolved against",keys,i);
-				}
-				container=((ADataStructure<?>)container).get(keys[i]);
-			}
-			return PathCursor.assocExisting(current,value,keys);
 		}
 	}
 

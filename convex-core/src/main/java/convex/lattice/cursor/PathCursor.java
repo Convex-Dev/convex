@@ -49,19 +49,48 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 		return sourceMatches(actual,expected);
 	}
 
-	@Override protected Object viewValue(ACell stored) {
-		return CursorValues.at(stored,path);
+	/** A resolved path may bind a key to a particular kind of container. */
+	protected boolean acceptsContainer(ADataStructure<?> container,int i) {
+		return true;
 	}
 
-	/** Write operations retain the existing nil input for absent entries. */
+	@Override protected Object viewValue(ACell stored) {
+		return readPath(stored,false);
+	}
+
+	/** After publication a write may have removed the entry, e.g. a set membership. */
 	@Override protected V view(ACell stored) {
 		return RT.getIn(stored,path);
 	}
 
-	/** A path writes only where its entry exists; writing back what is there finds a container that cannot hold it. */
-	@Override protected void requireWritable(ACell stored) {
-		write(stored,view(stored));
-		if (viewValue(stored)==MISSING) throw new PathWriteException("Cannot write an entry that does not exist",path,path.length-1);
+	@SuppressWarnings("unchecked")
+	@Override protected V readForUpdate(ACell stored) {
+		requireWritable(stored);
+		return (V)readPath(stored,true);
+	}
+
+	/** Validate on the way down. Only a changed write needs to rebuild the path. */
+	private Object readPath(ACell current,boolean writing) {
+		for (int i=0; i<path.length; i++) {
+			ADataStructure<?> container;
+			if (writing) container=writableContainer(current,path,i);
+			else if (current instanceof ADataStructure<?> data) container=data;
+			else return MISSING;
+			if (!acceptsContainer(container,i)) {
+				if (!writing) return MISSING;
+				throw new PathWriteException("Cannot write the key: its container is no longer the kind it was resolved against",path,i);
+			}
+			Object found=CursorValues.child(container,path[i]);
+			if (found==MISSING) {
+				if (!writing) return MISSING;
+				if (i==path.length-1) throw new PathWriteException("Cannot write an entry that does not exist",path,i);
+				// The next key identifies the absent container in the error.
+				current=null;
+			} else {
+				current=(ACell)found;
+			}
+		}
+		return current;
 	}
 
 	/** Associates through existing containers, preserving sibling values. */
@@ -95,6 +124,16 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 	 */
 	private static ACell assocExisting(ACell data,ACell value,ACell[] keys,int i) {
 		if (i>=keys.length) return value;
+		ADataStructure<?> struct=writableContainer(data,keys,i);
+		ACell child=struct.get(keys[i]);
+		ACell updated=assocChild(struct,keys[i],assocExisting(child,value,keys,i+1));
+		// A container refuses an unsupported key with null. Never install that null in its parent.
+		if (updated==null) throw new PathWriteException(
+			"Cannot write the key: "+Utils.getClassName(struct)+" cannot hold it",keys,i);
+		return updated;
+	}
+
+	private static ADataStructure<?> writableContainer(ACell data,ACell[] keys,int i) {
 		if (data==null) {
 			if (i==0) throw new PathWriteException(
 				"Cannot write through an absent value: no empty value is known for this position",keys,i);
@@ -115,12 +154,6 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 			throw new PathWriteException(
 				"Cannot write a key into "+Utils.getClassName(data)+", which is not a data structure",keys,i);
 		}
-		ACell child=struct.get(keys[i]);
-		ACell updated=assocChild(struct,keys[i],assocExisting(child,value,keys,i+1));
-		// A container refuses a key it cannot hold with null, which would otherwise
-		// be written in its place one level up
-		if (updated==null) throw new PathWriteException(
-			"Cannot write the key: "+Utils.getClassName(struct)+" cannot hold it",keys,i);
-		return updated;
+		return struct;
 	}
 }

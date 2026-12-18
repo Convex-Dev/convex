@@ -49,7 +49,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	 * Reads presence and value from one stored source value; an absent source is
 	 * absent here without this being called. A view that finds nothing at its place
 	 * in the stored value returns {@link #MISSING}; otherwise it returns its value,
-	 * including nil. This is for reads; updates use {@link #view} for their old value.
+	 * including nil. Updates use {@link #readForUpdate} for their old value.
 	 */
 	protected Object viewValue(S stored) { return view(stored); }
 
@@ -73,6 +73,12 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	 * is being written. A view that can always place a value has nothing to check.
 	 */
 	protected void requireWritable(S stored) {}
+
+	/** Checks writability and reads the old value from the same attempt, before user code runs. */
+	protected V readForUpdate(S stored) {
+		requireWritable(stored);
+		return view(stored);
+	}
 
 	/**
 	 * An Index lookup key can differ from the stored key. Switching an equal
@@ -120,8 +126,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	private SourceUpdate<S,V> sourceUpdate(UnaryOperator<V> action) {
 		return new SourceUpdate<>() {
 			@Override public S apply(S current) {
-				requireWritable(current);
-				previous=view(current);
+				previous=readForUpdate(current);
 				V next=action.apply(previous);
 				return matches(previous,next)?current:write(current,next);
 			}
@@ -132,8 +137,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	private SourceUpdate<S,V> sourceSet(V value) {
 		return new SourceUpdate<>() {
 			@Override public S apply(S current) {
-				requireWritable(current);
-				previous=view(current);
+				previous=readForUpdate(current);
 				return Utils.equals(previous,value)?current:write(current,value);
 			}
 		};
@@ -181,14 +185,10 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	 * @return Equal source storage holding the persisted cells
 	 * @throws IOException If the persister fails
 	 */
-	@SuppressWarnings("unchecked")
 	protected S persistIn(S stored,Persister persister) throws IOException {
-		if (stored==null) return null;
-		Object found=viewValue(stored);
-		if (found==MISSING) return stored;
-		requireWritable(stored);
-		if (found==null) return stored;
-		V value=(V)found;
+		if (stored==null || viewValue(stored)==MISSING) return stored;
+		V value=readForUpdate(stored);
+		if (value==null) return stored;
 		V persisted=persister.persist(value);
 		return (persisted==value)?stored:write(stored,persisted);
 	}

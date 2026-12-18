@@ -75,8 +75,12 @@ public abstract class ALazyCursor<V extends ACell> extends ATransformCursor<V,AC
 	Object locateForWrite(ACell stored) { return locate(stored); }
 
 	/** A location that cannot be constructed leaves nowhere to write, whatever the value. */
-	@Override protected final void requireWritable(ACell stored) {
-		if (locateForWrite(stored)==MISSING) construct(stored,defaultValue);
+	@SuppressWarnings("unchecked")
+	@Override protected final V readForUpdate(ACell stored) {
+		Object found=locateForWrite(stored);
+		if (found!=MISSING) return (V)found;
+		construct(stored,defaultValue);
+		return defaultValue;
 	}
 
 	@Override protected final ACell write(ACell current,V value) {

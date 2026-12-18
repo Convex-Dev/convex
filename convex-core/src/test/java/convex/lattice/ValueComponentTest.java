@@ -233,6 +233,20 @@ class ValueComponentTest {
 		assertFalse(json.resolve(twelve).exists());
 	}
 
+	@Test void JSONPositionIsCheckedAgainAfterAConflict() {
+		ACell initial=Vectors.of(CVMLong.ONE);
+		ACell changed=Maps.of(CVMLong.ZERO,CVMLong.ONE);
+		var root=new Root<ACell>(initial) {
+			@Override protected boolean install(ACell held,ACell next) {
+				if (held==initial) assertTrue(super.install(held,changed));
+				return super.install(held,next);
+			}
+		};
+		var position=new JSONValueComponent<>(root).resolve(ZERO);
+		assertThrows(PathWriteException.class,() -> position.cursor().set(CVMLong.TWO));
+		assertSame(changed,root.get());
+	}
+
 	@Test void JSONIntegerMapKeysNeverBecomePositions() {
 		var root=Root.<ACell>create(Maps.of(CVMLong.ZERO,CVMLong.ONE));
 		var key=new JSONValueComponent<>(root).resolve(ZERO);

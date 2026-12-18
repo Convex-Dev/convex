@@ -19,24 +19,21 @@ final class CursorValues {
 
 	static Object at(Object value,ACell[] path) {
 		for (int i=0; i<path.length; i++) {
-			if (value==ACursor.MISSING || value==null) return ACursor.MISSING;
 			if (!(value instanceof ADataStructure<?> data)) return ACursor.MISSING;
-			ACell key=path[i];
-			if (data instanceof ASequence<?> sequence) {
-				if (!AInteger.isLong(key)) return ACursor.MISSING;
-				long index=((AInteger)key).longValue();
-				if (index<0 || index>=sequence.count()) return ACursor.MISSING;
-				value=sequence.get(index);
-			} else {
-				ACell child=data.get(key);
-				if (data instanceof ASet<?>) {
-					if (CVMBool.FALSE.equals(child)) return ACursor.MISSING;
-				} else if (child==null && !data.containsKey(key)) {
-					return ACursor.MISSING;
-				}
-				value=child;
-			}
+			value=child(data,path[i]);
 		}
 		return value;
+	}
+
+	static Object child(ADataStructure<?> data,ACell key) {
+		if (data instanceof ASequence<?> sequence) {
+			if (!AInteger.isLong(key)) return ACursor.MISSING;
+			long index=((AInteger)key).longValue();
+			if (index<0 || index>=sequence.count()) return ACursor.MISSING;
+			return sequence.get(index);
+		}
+		ACell child=data.get(key);
+		if (data instanceof ASet<?>) return CVMBool.FALSE.equals(child)?ACursor.MISSING:child;
+		return (child==null && !data.containsKey(key))?ACursor.MISSING:child;
 	}
 }

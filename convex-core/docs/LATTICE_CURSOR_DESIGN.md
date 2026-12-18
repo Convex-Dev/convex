@@ -66,9 +66,11 @@ key, or an out-of-range position all mean the addressed value is absent. Require
 reads throw `MissingValueException`; optional reads return their fallback, and
 presence checks return false.
 
-`path(keys...)` creates a view without reading or changing state. Writes
-use `PathCursor.assocExisting` to rebuild existing ancestors atomically. A plain
-path write through a signed envelope is refused with `IllegalArgumentException`.
+`path(keys...)` creates a view without reading or changing state. Each update
+attempt checks the path as it reads the current value, before invoking the
+callback. A failed comparison or an unchanged result rebuilds no ancestors.
+A changed write uses `PathCursor.assocExisting` to rebuild the path atomically.
+A plain path write through a signed envelope throws `IllegalArgumentException`.
 
 Generic paths can read fields of a CVM record such as `AccountStatus`. Writing
 through the record throws `ReadOnlyCursorException`, including for a lazy field
