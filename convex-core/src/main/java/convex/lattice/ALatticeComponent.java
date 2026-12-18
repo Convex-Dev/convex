@@ -119,9 +119,9 @@ public abstract class ALatticeComponent<V extends ACell> {
 
 	/**
 	 * Reconciles this component's working value with its destination, given the value
-	 * both sides last agreed on. Called whatever changed: a side that changed nothing
-	 * contributes nothing. By default a side that changed nothing takes the other's value, and
-	 * {@link #reconcile(ACell,ACell)} resolves changes on both sides. Changes in
+	 * both sides last agreed on. Override this method for a full three-way policy,
+	 * or just {@link #reconcile(ACell,ACell)} for changes on both sides. A full
+	 * policy must take the other side whenever one side equals the base. Changes in
 	 * different places combine only where the component's value is independent place
 	 * by place, as a CRDT's is: an override that combines them must hold to that.
 	 *
@@ -159,7 +159,8 @@ public abstract class ALatticeComponent<V extends ACell> {
 	/**
 	 * Reconciles maps three-way, entry by entry: an entry changed on only one side takes
 	 * that side, removal included, and an entry both sides changed takes what
-	 * {@code both} gives. For a {@link #reconcile(ACell,ACell,ACell)} that opts in.
+	 * {@code both} gives. A missing map contributes no entries. A component
+	 * that can remove the whole map must handle that case before merging entries.
 	 *
 	 * @param <K> Key type
 	 * @param <V> Value type

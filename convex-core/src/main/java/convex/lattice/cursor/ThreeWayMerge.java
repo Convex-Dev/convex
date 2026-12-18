@@ -3,12 +3,15 @@ package convex.lattice.cursor;
 import convex.core.data.ACell;
 
 /**
- * Experimental. Reconciles two values that changed independently from a common base.
- * Having the base shows which side changed what, which a merge of the two values
- * alone cannot.
+ * Experimental. Reconciles a prepared value with the destination, given their common base.
  *
- * <p>A merge must handle every case. A side that changed nothing contributes
- * nothing. The caller may skip it when either side is unchanged by value.</p>
+ * <p>The function handles all three cases. If own equals base, take other.
+ * If other equals base, take own. If both changed, the policy decides, even
+ * when both produced the same object. Publication can skip the function when
+ * either input is the base by identity. Equal copies can reach the function.</p>
+ *
+ * <p>The function may run again on contention. It selects a value. Publication
+ * then prefers the destination's cells at unchanged locations.</p>
  *
  * @param <V> Value type
  */

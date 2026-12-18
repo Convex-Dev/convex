@@ -7,6 +7,7 @@ import convex.core.data.AHashMap;
 import convex.core.data.AccountKey;
 import convex.core.data.MapEntry;
 import convex.core.data.SignedData;
+import convex.core.util.Utils;
 import convex.lattice.OwnedMap;
 import convex.lattice.cursor.AForkableCursor;
 
@@ -56,6 +57,7 @@ public final class P2PIdentities extends OwnedMap<ACell,ACell> {
 	@Override
 	protected AHashMap<ACell,SignedData<ACell>> reconcile(AHashMap<ACell,SignedData<ACell>> base,
 			AHashMap<ACell,SignedData<ACell>> own,AHashMap<ACell,SignedData<ACell>> other) {
+		if (Utils.equals(other,base)) return own;
 		return reconcileEntries(base,own,other,(owner,was,mine,theirs) -> {
 			SignedData<ACell> merged=signingFor(owner).merge(value(mine),value(theirs));
 			return (merged==null)?null:MapEntry.create(owner,merged);

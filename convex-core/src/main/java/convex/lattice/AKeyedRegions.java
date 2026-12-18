@@ -14,6 +14,7 @@ import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.MapEntry;
 import convex.core.store.Persister;
+import convex.core.util.Utils;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.BoundaryCursor;
 
@@ -378,6 +379,7 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 	 */
 	@Override
 	protected Index<Keyword,ACell> reconcile(Index<Keyword,ACell> base,Index<Keyword,ACell> own,Index<Keyword,ACell> other) {
+		if (Utils.equals(other,base)) return own;
 		return reconcileEntries(base,own,other,(key,was,mine,theirs) -> {
 			// Stored keys are whatever blob-like cells arrived, not necessarily Keywords
 			Region region=served((ABlobLike<?>)(ACell)key);

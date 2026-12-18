@@ -9,11 +9,13 @@ import org.junit.jupiter.api.Test;
 
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
+import convex.lattice.cursor.Transactions;
 
 /**
  * Reconciling a working value with its destination, by a merge given the base.
@@ -46,6 +48,56 @@ class ReconcileTest {
 		assertEquals(List.of(original,firstDestination),bases);
 		assertEquals(Maps.of(A,ONE,B,OURS,X,THEIRS,Y,THEIRS),published);
 		assertEquals(published,root.get());
+	}
+
+	@Test void aComponentReceivesTheActualSnapshotsWhenTheDestinationWasReplaced() {
+		var root=Root.create(OURS);
+		var fork=root.fork();
+		fork.set(THEIRS);
+		ACell replacement=CVMLong.create(1000);
+		assertNotSame(OURS,replacement);
+		root.updateAndGet(v -> replacement);
+		var component=new ALatticeComponent<ACell>(fork) {
+			int calls;
+			@Override protected ACell reconcile(ACell base,ACell own,ACell other) {
+				calls++;
+				assertSame(OURS,base);
+				assertSame(THEIRS,own);
+				assertSame(replacement,other);
+				return super.reconcile(base,own,other);
+			}
+		};
+		assertSame(THEIRS,component.sync());
+		assertEquals(1,component.calls);
+	}
+
+	@Test void aTransactionSuppliesTheDraftAsProducedToItsReconciliationFunction() {
+		var root=Root.create(OURS);
+		ACell copy=CVMLong.create(1000);
+		assertNotSame(OURS,copy);
+		var inputs=new ArrayList<ACell>();
+		Transactions.executeExclusively(root,draft -> {
+			draft.updateAndGet(v -> copy);
+			root.set(THEIRS);
+		},(base,own,other) -> {
+			inputs.add(own);
+			return other;
+		});
+		assertEquals(1,inputs.size());
+		assertSame(copy,inputs.getFirst());
+		assertSame(THEIRS,root.get());
+	}
+
+	@Test void aComponentCanRemoveTheWholeMapAfterAnEqualReplacement() {
+		Index<Keyword,ACell> base=Index.of(A,ONE);
+		var root=Root.create(base);
+		var fork=root.fork();
+		var component=new Regions(fork);
+		fork.set(null);
+		root.updateAndGet(v -> Index.of(A,ONE));
+		assertNotSame(base,root.get());
+		assertNull(component.sync());
+		assertNull(root.get());
 	}
 
 	@Test void aReadOnlyViewRefusesToReconcile() {

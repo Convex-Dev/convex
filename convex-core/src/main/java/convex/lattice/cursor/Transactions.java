@@ -3,7 +3,6 @@ package convex.lattice.cursor;
 import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.util.Utils;
@@ -90,9 +89,17 @@ public final class Transactions {
 	public static <V extends ACell,R> R transact(AForkableCursor<V> cursor, Function<? super AForkableCursor<V>,? extends R> action, ThreeWayMerge<V> merge) {
 		Objects.requireNonNull(cursor);
 		Objects.requireNonNull(action);
-		Transaction<V,R> attempt=new Transaction<>(cursor,action,merge);
-		if (attempt.commit()) return attempt.output;
-		return attempt.commitClaimed();
+		V base=cursor.get();
+		var draft=Root.create(base);
+		R output=action.apply(draft);
+		Publication<V> edit=new Publication<>(base,draft.get(),merge!=null?merge:(b,o,d) -> strict(b,o,d,false));
+		try {
+			// Even a no-op must be refused on a cursor that cannot be written.
+			cursor.updateAndGet(edit);
+			return output;
+		} catch (MergeConflictException e) {
+			return commitClaimed(cursor,action,merge,edit,output);
+		}
 	}
 
 	/**
@@ -154,7 +161,7 @@ public final class Transactions {
 	public static <V extends ACell,R> R transactExclusively(AForkableCursor<V> cursor, Function<? super AForkableCursor<V>,? extends R> action, ThreeWayMerge<V> merge) {
 		Objects.requireNonNull(cursor);
 		Objects.requireNonNull(action);
-		return new Transaction<>(cursor,action,merge).commitClaimed();
+		return commitClaimed(cursor,action,merge,null,null);
 	}
 
 	/**
@@ -184,79 +191,31 @@ public final class Transactions {
 		},merge);
 	}
 
-	/** Reconciler calls this only when both sides changed. Recompute under the claim. */
-	private static <V extends ACell> V strict(V base,V own,V other) {
-		throw new MergeConflictException();
-	}
-
-	/** As {@link #strict}, for a change under the claim that there is no merge to reconcile. */
-	private static <V extends ACell> V refuse(V base,V own,V other) {
+	/** A strict commit can reuse a run if either side left the value unchanged. */
+	private static <V extends ACell> V strict(V base,V own,V other,boolean claimed) {
+		if (Utils.equals(other,base)) return own;
+		if (Utils.equals(own,base)) return other;
+		if (!claimed) throw new MergeConflictException();
 		throw new IllegalStateException("Value changed under a transaction's claim, by this thread or by a write that did not pass through the claimed boundary");
 	}
 
-	/** One transaction, and the update function that commits it. */
-	private static final class Transaction<V extends ACell,R> implements UnaryOperator<V> {
-		private final AForkableCursor<V> cursor;
-		private final Function<? super AForkableCursor<V>,? extends R> action;
-		/** Reconciles a concurrent change with the computed run, or null for the strict merge. */
-		private final ThreeWayMerge<V> merge;
-		/** Merge of the commit in progress. */
-		private ThreeWayMerge<V> merging;
-		private boolean computed;
-		/** Value the computed run started from, then the last value its commit merged with. */
-		private V base;
-		/** Value the computed run leaves in its draft, then the last value its commit made. */
-		private V own;
-		/** Result of the computed run, which is the committed run once commit succeeds. */
-		private R output;
-
-		Transaction(AForkableCursor<V> cursor, Function<? super AForkableCursor<V>,? extends R> action, ThreeWayMerge<V> merge) {
-			this.cursor=cursor;
-			this.action=action;
-			this.merge=merge;
-		}
-
-		private void run(V value) {
-			base=value;
-			var draft=new Root<>(base);
-			output=action.apply(draft);
-			V result=draft.get();
-			// Preserve the original immutable value for a no-op.
-			own=Utils.equals(base,result)?base:result;
-			computed=true;
-		}
-
-		@Override public V apply(V other) {
-			own=Reconciler.reconcile(base,own,other,merging);
-			base=other;
-			return own;
-		}
-
-		/** The one optimistic attempt. False leaves the caller to take the claim. */
-		boolean commit() {
-			run(cursor.get());
-			merging=(merge!=null)?merge:Transactions::strict;
-			try {
-				// A run that changed nothing still commits as a write, so a cursor that cannot be written refuses it
-				cursor.updateAndGet(this);
-				return true;
-			} catch (MergeConflictException e) {
-				return false;
+	/** An exclusive transaction starts here. After a conflict, reuse the run if its input still holds. */
+	private static <V extends ACell,R> R commitClaimed(AForkableCursor<V> cursor,
+			Function<? super AForkableCursor<V>,? extends R> action,ThreeWayMerge<V> merge,
+			Publication<V> previous,R output) {
+		try (Claim claim=cursor.claim()) {
+			V base=cursor.get();
+			V own;
+			if (previous!=null && Utils.equals(base,previous.base)) {
+				own=previous.own;
+			} else {
+				var draft=Root.create(base);
+				output=action.apply(draft);
+				own=draft.get();
 			}
-		}
-
-		/**
-		 * Finishes under the claim, where the value can change only through this thread
-		 * or through a write that bypasses the claimed boundary, which is merged or refused.
-		 */
-		R commitClaimed() {
-			try (Claim claim=cursor.claim()) {
-				V other=cursor.get();
-				if (!computed || !Utils.equals(other,base)) run(other);
-				merging=(merge!=null)?merge:Transactions::refuse;
-				cursor.updateAndGet(this);
-				return output;
-			}
+			if (merge==null) merge=(b,o,d) -> strict(b,o,d,true);
+			cursor.updateAndGet(new Publication<>(base,own,merge));
+			return output;
 		}
 	}
 }

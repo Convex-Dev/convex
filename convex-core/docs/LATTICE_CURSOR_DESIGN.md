@@ -363,13 +363,21 @@ destination and reconciliation baseline. Each `reconcile(merge)` supplies the po
 for that publication as a `ThreeWayMerge`, which receives the value both sides last
 agreed on, the working value and the destination's value.
 
-A three-way merge is total. An unchanged side contributes nothing, so the
-cursor can skip the callback whenever either side equals the base. If both
-changed, even to equal values, the policy decides the result. Representation
-precedence applies to the selected result independently of that decision.
-The fork retains no merge callback. Ordinary roots, paths
-and transformed views implement both as a read-only no-op without invoking that
-function or publishing any enclosing fork; a read-only view refuses them.
+A component supplies a complete three-way reconciliation function. When one
+side equals the base, the function takes the other side. When both changed,
+even to equal values, the policy decides the result. Publication can skip
+the function when either side is the exact base object. Equal copies can
+reach the function, including after persistence. Once the function selects
+a value, publication reuses the destination's cells at unchanged locations.
+
+If a competing write prevents installation, the next reconciliation uses
+the previous destination as `base`, the previous proposal as `own` and the
+latest destination as `other`. This applies to fork sync and transaction
+commit. A fork advances its stored baseline only after publication succeeds.
+
+The fork retains no merge callback. On ordinary roots, paths and transformed
+views, reconciliation reads the current value without invoking the function
+or publishing any enclosing fork. A read-only view refuses reconciliation.
 
 The destination has the same value type as the fork. Signing and stamping compose
 through cursor views, and where an authoring view sits relative to the fork decides
@@ -397,15 +405,16 @@ or re-entrancy guards.
 
 A component with an independent publication boundary owns such a fork and supplies
 its own reconciliation rule. `ALatticeComponent.reconcile(base, own, other)` is
-that component's three-way merge. By default a side that changed nothing takes the
-other's value, and `reconcile(own, other)`, the component's rule for a real conflict,
-is called only when both sides changed. No `ALattice` is
-required. `LatticeComponent` adapts a lattice for components that choose to use one. An application overrides it
+that component's three-way merge. The default handles one-sided changes and
+reports a conflict if both sides changed. Override `reconcile(own, other)` to
+resolve only the two-sided case, or override `reconcile(base, own, other)`
+to use the common base throughout. No `ALattice` is required.
+`LatticeComponent` adapts a lattice for components that choose to use one.
+An application overrides the three-way method
 to take regions that its own components publish from the destination; each such
 component publishes through its own fork of the host.
 A lattice join takes `own` first, since tie rules such as `LWWLattice`'s prefer that
-side. A component can override the three-value form instead, to use the value both
-sides last agreed on throughout. Changes in different places combine only where the
+side. Changes in different places combine only where the
 component's value is independent place by place, as a CRDT's is or a container's
 top-level regions are; anywhere else, a change on both sides is a conflict.
 For a detached snapshot use `Root.create(cursor.get())`; atomic multi-step edits use

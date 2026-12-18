@@ -959,7 +959,11 @@ public class PersistedCellsHeldSoftlyTest {
 		persist(fork);
 		assertHeldSoftly(store,fork.get());
 
-		assertEquals(mine,fork.reconcile((base,own,other) -> fail("Unchanged destination")));
+		assertEquals(mine,fork.reconcile((base,own,other) -> {
+			assertEquals(base,other);
+			assertSame(initial,other);
+			return own;
+		}));
 		assertSame(initial.get(CVMLong.ONE),root.get().get(CVMLong.ONE));
 		assertSame(root.get(),fork.get());
 	}

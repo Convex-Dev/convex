@@ -11,6 +11,7 @@ import convex.core.data.Keyword;
 import convex.core.data.MapEntry;
 import convex.core.data.SignedData;
 import convex.core.lang.RT;
+import convex.core.util.Utils;
 import convex.lattice.ALattice;
 import convex.lattice.AMapComponent;
 import convex.lattice.LatticeComponent;
@@ -79,6 +80,7 @@ public class P2PRegion extends AMapComponent<Keyword,ACell,Index<Keyword,ACell>>
 
 	@Override
 	protected Index<Keyword,ACell> reconcile(Index<Keyword,ACell> base,Index<Keyword,ACell> own,Index<Keyword,ACell> other) {
+		if (Utils.equals(other,base)) return own;
 		return reconcileEntries(base,own,other,(key,was,mine,theirs) -> {
 			if (isNodes(key)) return MapEntry.create(key,reconcileNodes(nodes(was),nodes(mine),nodes(theirs)));
 			// Other entries of the region join as its lattice declares
