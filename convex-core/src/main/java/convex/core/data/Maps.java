@@ -215,6 +215,82 @@ public class Maps {
 	private static ACell preferMaps(AMap<?,?> held,AMap<?,?> target) {
 		if (checkSharedRefs(held,target,MAX_SIDE_PATHS)>=0) return target;
 
+		// updateRefs visits each child in order and rebuilds only changed nodes.
+		// One visitor serves the entire edit. The JVM stack holds the parents.
+		Rebuild walk=new Rebuild();
+		ACell result=walk.rebuild(held,target);
+		if (!walk.fallback) return result;
+		return preferIterative(held,target);
+	}
+
+	/**
+	 * Keep stack depth and branching independent. A single edited path takes
+	 * no side paths. Bound the latter because repeated pairs in a shared DAG
+	 * can generate exponentially many paths even at moderate depth.
+	 *
+	 * On either limit, unwind and retry only this immutable ref walk. Never
+	 * catch an error from hashing or a store read, or repeat a user callback.
+	 */
+	private static final class Rebuild implements IRefFunction {
+		private static final int MAX_DEPTH=32;
+		private int depth,sidePaths;
+		private boolean descended,fallback;
+		private AMap<?,?> held,target;
+		private int i;
+		private Ref<?> valueRef;
+
+		ACell rebuild(AMap<?,?> held,AMap<?,?> target) {
+			var parentHeld=this.held;
+			var parentTarget=this.target;
+			int parentIndex=i;
+			this.held=held;
+			this.target=target;
+			i=0;
+			descended=false;
+			depth++;
+			ACell result=target.updateRefs(this);
+			depth--;
+			descended=true; // The parent has now visited at least one child.
+			this.held=parentHeld;
+			this.target=parentTarget;
+			i=parentIndex;
+			return result;
+		}
+
+		@Override @SuppressWarnings("rawtypes")
+		public Ref apply(Ref next) {
+			if (fallback) return next;
+			Ref<?> old;
+			int index=i++;
+			if (target instanceof MapLeaf<?,?> leaf) {
+				// The key and value are consecutive. Look up the entry once.
+				// Consume valueRef before descending into a nested map.
+				if ((index&1)==0) {
+					int pos=index>>1;
+					var entry=matchingEntry(held,leaf.entryAt(pos),pos);
+					valueRef=(entry==null)?null:entry.getValueRef();
+					return entry==null ? next : entry.getKeyRef();
+				}
+				old=valueRef;
+			} else {
+				old=matchingBranch(held,target,index);
+			}
+			if (old==null || old==next) return next;
+			if (old.equals(next)) return old;
+			if (next.getValue() instanceof AMap<?,?> child && old.getValue() instanceof AMap<?,?> prior
+					&& comparableMaps(prior,child)) {
+				if (depth>=MAX_DEPTH || (descended && ++sidePaths>MAX_SIDE_PATHS)) {
+					fallback=true;
+					return next;
+				}
+				ACell result=rebuild(prior,child);
+				if (result!=child) return result.getRef();
+			}
+			return next;
+		}
+	}
+
+	private static ACell preferIterative(AMap<?,?> held,AMap<?,?> target) {
 		// Walk the target bottom up. The explicit stack also handles deeply
 		// nested maps and Indexes. Only changed refs need a replacement array.
 		Frame frame=new Frame(null,held,target);

@@ -55,6 +55,54 @@ public class MapAssocCellsTest {
 		}
 	}
 
+	@Test void multipleEditedPathsKeepOneSharedSiblingAndRestoreTheOthers() {
+		var untouched=value(100);
+		AHashMap<ACell,ACell> held=Maps.of(0,untouched);
+		AHashMap<ACell,ACell> edit=held;
+		for (int i=1;i<=4;i++) {
+			AHashMap<ACell,ACell> before=Maps.of(0,value(i),1,0);
+			AHashMap<ACell,ACell> after=Maps.of(0,value(i),1,i);
+			for (int j=0;j<8;j++) {
+				before=Maps.of(0,before,1,untouched);
+				after=Maps.of(0,after,1,untouched);
+			}
+			held=held.assoc(CVMLong.create(i),before);
+			edit=edit.assoc(CVMLong.create(i),after);
+		}
+		var result=Maps.preferRepresentation(held,edit);
+		assertEquals(edit,result);
+		assertSame(untouched,result.get(CVMLong.ZERO));
+		for (int i=1;i<=4;i++) {
+			AMap<?,?> before=(AMap<?,?>)held.get(CVMLong.create(i));
+			AMap<?,?> after=(AMap<?,?>)result.get(CVMLong.create(i));
+			for (int j=0;j<8;j++) {
+				assertSame(before.get(CVMLong.ONE),after.get(CVMLong.ONE));
+				before=(AMap<?,?>)before.get(CVMLong.ZERO);
+				after=(AMap<?,?>)after.get(CVMLong.ZERO);
+			}
+			assertSame(before.get(CVMLong.ZERO),after.get(CVMLong.ZERO));
+		}
+		assertSame(result,Maps.preferRepresentation(held,result));
+	}
+
+	@Test void repeatedPathsInSavedGraphsStayShared() throws IOException {
+		// Keep every map non-embedded. Each side has 41 distinct maps but
+		// the changed leaf is reachable by 2^40 paths in both of them.
+		var s=value(200);
+		AHashMap<ACell,ACell> held=Maps.of(0,0,1,s,2,s,3,s,4,s,5,s);
+		var target=held.assoc(CVMLong.ZERO,CVMLong.ONE);
+		for (int i=0;i<40;i++) {
+			held=Maps.of(0,held,1,held,2,s,3,s,4,s);
+			target=Maps.of(0,target,1,target,2,s,3,s,4,s);
+		}
+		var store=new MemoryStore();
+		var saved=store.persist(held);
+		var edited=store.persist(target);
+		assertSame(saved.get(CVMLong.ZERO),saved.get(CVMLong.ONE));
+		assertSame(edited.get(CVMLong.ZERO),edited.get(CVMLong.ONE));
+		assertSame(edited,Maps.preferRepresentation(saved,edited));
+	}
+
 	@Test void aSharedEditKeepsTheSeniorCopyEvenAtDepth() {
 		var original=value(1);
 		AHashMap<ACell,ACell> held=Maps.of(0,original,1,0);

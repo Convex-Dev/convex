@@ -64,6 +64,29 @@ public class LatticeTransactionBenchmark {
 		return root.compareAndSet(base,independent);
 	}
 
+	// One edited child and one sibling at each level. Only the bottom
+	// sibling differs in representation in the second prepared edit.
+	private static AHashMap<ACell,ACell> path(ACell sibling,ACell value) {
+		AHashMap<ACell,ACell> result=Maps.of(OWNER,value,VALUE,sibling);
+		for (int i=1;i<8;i++) result=Maps.of(OWNER,result,VALUE,CVMLong.ZERO);
+		return result;
+	}
+
+	private final ACell sibling=Maps.of(0,0);
+	private final AHashMap<ACell,ACell> original=path(sibling,CVMLong.ZERO);
+	private final AHashMap<ACell,ACell> shared=path(sibling,CVMLong.ONE);
+	private final AHashMap<ACell,ACell> copied=path(Maps.of(0,0),CVMLong.ONE);
+
+	@Benchmark public boolean sharedPathCAS() {
+		root.set(original);
+		return root.compareAndSet(original,shared);
+	}
+
+	@Benchmark public boolean copiedSiblingCAS() {
+		root.set(original);
+		return root.compareAndSet(original,copied);
+	}
+
 	private static CVMLong toggle(CVMLong value) {
 		return value.longValue()==0?CVMLong.ONE:CVMLong.ZERO;
 	}
