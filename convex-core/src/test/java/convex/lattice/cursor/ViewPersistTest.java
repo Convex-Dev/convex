@@ -141,6 +141,26 @@ public class ViewPersistTest {
 		assertNotSame(read,((AHashMap<?,?>)top.get(B)).get(A));
 	}
 
+	@Test void rebuildingAPathLeavesTheFinalLookupToTheContainer() {
+		var original=branch();
+		var counted=new RefSoft<ACell>(store,original,original.getHash(),Ref.PERSISTED) {
+			int reads;
+			@Override public ACell getValue() {
+				reads++;
+				return super.getValue();
+			}
+		};
+		AHashMap<ACell,ACell> inner=Maps.of(A,original);
+		inner=inner.updateRefs(ref -> ref.getValue()==original ? counted : ref);
+		var root=Root.create(Maps.of(B,inner));
+
+		counted.reads=0;
+		root.assocIn(CVMLong.ONE,B,A);
+		// MapEntry.withValue reads its old value once to check identity.
+		assertEquals(1,counted.reads);
+		assertSame(CVMLong.ONE,root.get(B,A));
+	}
+
 	@Test void persistingAtAnIndexAliasPreservesTheStoredKeyAndSignature() throws IOException {
 		var index=Index.<ABlobLike<?>,ACell>none().assoc(Blob.SINGLE_A,Maps.of(BIG,drive(1)));
 		var before=KEY.signData(index);

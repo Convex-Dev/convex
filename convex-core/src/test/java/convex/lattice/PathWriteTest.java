@@ -158,6 +158,7 @@ public class PathWriteTest {
 		// Zero-length path just returns the value
 		ACell result = LatticeComponent.assocIn(CVMLong.create(1), CVMLong.create(2), null);
 		assertEquals(CVMLong.create(2), result);
+		assertEquals(CVMLong.TWO,PathCursor.assocExisting(null,CVMLong.TWO));
 	}
 
 	/** A container refuses a key it cannot hold; nothing is written in its place. */

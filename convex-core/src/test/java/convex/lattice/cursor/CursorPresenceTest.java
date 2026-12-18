@@ -29,6 +29,21 @@ class CursorPresenceTest {
 	private static final Keyword B=Keyword.intern("b");
 	private static final ACell FALLBACK=Strings.create("fallback");
 
+	@SuppressWarnings("deprecation")
+	@Test void legacyWriteGuardStillRunsBeforePathUpdates() {
+		var root=Root.create(Maps.of(A,CVMLong.ONE));
+		var path=new PathCursor<ACell>(root,A) {
+			@Override protected void requireWritable(ACell stored) {
+				throw new ReadOnlyCursorException();
+			}
+		};
+		assertSame(CVMLong.ONE,path.get());
+		assertThrows(ReadOnlyCursorException.class,() -> path.compareAndSet(CVMLong.ZERO,CVMLong.TWO));
+		assertThrows(ReadOnlyCursorException.class,() -> path.getAndUpdate(v -> fail("Guard must run first")));
+		assertThrows(ReadOnlyCursorException.class,() -> path.set(CVMLong.TWO));
+		assertThrows(ReadOnlyCursorException.class,() -> path.persist(Persisters.UNCHANGED));
+	}
+
 	@Test void pathRebuildsOnlyForAReplacement() throws IOException {
 		var root=Root.<ACell>create(Maps.of(A,Maps.of(B,CVMLong.ONE)));
 		var path=new PathCursor<ACell>(root,A,B) {

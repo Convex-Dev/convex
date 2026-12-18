@@ -69,15 +69,17 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	}
 
 	/**
-	 * Refuses a source value in which this view has nowhere to write, whatever value
-	 * is being written. A view that can always place a value has nothing to check.
+	 * @deprecated Override {@link #readForUpdate} to validate while reading the old value.
 	 */
+	@Deprecated(since="0.8.21")
 	protected void requireWritable(S stored) {}
 
-	/** Checks writability and reads the old value from the same attempt, before user code runs. */
-	protected V readForUpdate(S stored) {
-		requireWritable(stored);
-		return view(stored);
+	/** Checks writability and reads the old value from one snapshot before user code runs. */
+	protected V readForUpdate(S stored) { return view(stored); }
+
+	private V checkedRead(S stored) {
+		requireWritable(stored); // Preserve guards in subclasses compiled against 0.8.20.
+		return readForUpdate(stored);
 	}
 
 	/**
@@ -126,7 +128,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	private SourceUpdate<S,V> sourceUpdate(UnaryOperator<V> action) {
 		return new SourceUpdate<>() {
 			@Override public S apply(S current) {
-				previous=readForUpdate(current);
+				previous=checkedRead(current);
 				V next=action.apply(previous);
 				return matches(previous,next)?current:write(current,next);
 			}
@@ -137,7 +139,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	private SourceUpdate<S,V> sourceSet(V value) {
 		return new SourceUpdate<>() {
 			@Override public S apply(S current) {
-				previous=readForUpdate(current);
+				previous=checkedRead(current);
 				return Utils.equals(previous,value)?current:write(current,value);
 			}
 		};
@@ -187,7 +189,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	 */
 	protected S persistIn(S stored,Persister persister) throws IOException {
 		if (stored==null || viewValue(stored)==MISSING) return stored;
-		V value=readForUpdate(stored);
+		V value=checkedRead(stored);
 		if (value==null) return stored;
 		V persisted=persister.persist(value);
 		return (persisted==value)?stored:write(stored,persisted);

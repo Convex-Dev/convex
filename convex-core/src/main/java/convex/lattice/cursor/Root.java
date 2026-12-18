@@ -77,17 +77,22 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 		for (;;) {
 			Object current=state.get();
 			V held=valueOf(current);
-			if (!switching && Utils.equals(held,newValue)) return held;
+			if (held==newValue || (!switching && Utils.equals(held,newValue))) return held;
 			if (current instanceof Claimed claimed) {
-				if (claimed.claim.blocks(claimed.value,newValue)) {
-					claimed.claim.awaitRelease();
-				} else if (state.compareAndSet(current,new Claimed(newValue,claimed.claim))) {
-					return held;
-				}
+				if (installClaimed(claimed,newValue)) return held;
 			} else if (state.compareAndSet(current,newValue)) {
 				return held;
 			}
 		}
+	}
+
+	/** A blocked writer must retry against the state after release. */
+	private boolean installClaimed(Claimed current,V next) {
+		if (current.claim.blocks(current.value,next)) {
+			current.claim.awaitRelease();
+			return false;
+		}
+		return state.compareAndSet(current,current.value==next?current:new Claimed(next,current.claim));
 	}
 
 	/**
@@ -104,11 +109,7 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 			if (current==held) return true;
 			// Taking a claim wraps the same object. Only a change of object fails the CAS.
 			if (!(current instanceof Claimed claimed) || claimed.value!=held) return false;
-			if (claimed.claim.blocks(held,next)) {
-				claimed.claim.awaitRelease();
-			} else if (state.compareAndSet(current,held==next?current:new Claimed(next,claimed.claim))) {
-				return true;
-			}
+			if (installClaimed(claimed,next)) return true;
 		}
 	}
 

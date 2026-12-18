@@ -151,6 +151,20 @@ class RootClaimTest {
 		return Maps.of(A,copyOfBranch(tree,A),B,copyOfBranch(tree,B));
 	}
 
+	@Test void adoptionUnderAClaimKeepsTheSelectedReferenceEvenWhenEqual() {
+		var root=tree();
+		var held=root.get();
+		var copy=inNewCells(held);
+		try (var claim=root.claim()) {
+			assertSame(held,root.getAndSet(copy));
+			assertSame(held,root.get());
+			root.adopt(copy);
+			assertSame(copy,root.get());
+			root.adopt(copy);
+		}
+		assertSame(copy,root.get());
+	}
+
 	@Test void aClaimProtectsTheValueWhileCASChecksTheReference() {
 		var root=tree();
 		var held=root.get();

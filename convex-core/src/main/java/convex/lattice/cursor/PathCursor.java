@@ -65,7 +65,6 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 
 	@SuppressWarnings("unchecked")
 	@Override protected V readForUpdate(ACell stored) {
-		requireWritable(stored);
 		return (V)readPath(stored,true);
 	}
 
@@ -114,7 +113,7 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 	 */
 	@SuppressWarnings("unchecked")
 	public static <T extends ACell> T assocExisting(ACell data,ACell value,ACell... keys) {
-		return (T)assocExisting(data,value,keys,0);
+		return (T)((keys.length==0)?value:assocExisting(data,value,keys,0));
 	}
 
 	/**
@@ -123,10 +122,10 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 	 * change, so a no-op write allocates nothing.
 	 */
 	private static ACell assocExisting(ACell data,ACell value,ACell[] keys,int i) {
-		if (i>=keys.length) return value;
 		ADataStructure<?> struct=writableContainer(data,keys,i);
-		ACell child=struct.get(keys[i]);
-		ACell updated=assocChild(struct,keys[i],assocExisting(child,value,keys,i+1));
+		ACell key=keys[i];
+		ACell child=(i==keys.length-1)?value:assocExisting(struct.get(key),value,keys,i+1);
+		ACell updated=assocChild(struct,key,child);
 		// A container refuses an unsupported key with null. Never install that null in its parent.
 		if (updated==null) throw new PathWriteException(
 			"Cannot write the key: "+Utils.getClassName(struct)+" cannot hold it",keys,i);
