@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep unchanged map and Index branches in their destination representation across compare-and-set, transactions and fork publication. Preserve stored Index keys when persisting through a view. ([Cursor design](convex-core/docs/LATTICE_CURSOR_DESIGN.md#values-and-the-cells-that-hold-them))
 - Keep a mail receipt once accepted, even after its signer is no longer authorised, instead of letting a redelivered envelope replace it. ([Lattice mail](docs/proposals/lattice-mail.md#merge-rule))
 - Report a conflict when a forked queue, topic or message queue syncs after entries were also appended at its destination, instead of dropping one side's entries. ([CAD040](https://docs.convex.world/docs/cad/lattice_queue))
 - Guard Etch GC recovery against leftover GC files beside a backup path, and against a completion marker it cannot remove. ([Etch GC](convex-core/docs/ETCH_GC.md))

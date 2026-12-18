@@ -84,7 +84,7 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 
 	/**
 	 * Descends to depth {@code i}, then rebuilds on the way back up. Each level's
-	 * {@link RT#assoc} returns the existing structure when the child below it did not
+	 * {@link #assocChild} returns the existing structure when the child below it did not
 	 * change, so a no-op write allocates nothing.
 	 */
 	private static ACell assocExisting(ACell data,ACell value,ACell[] keys,int i) {
@@ -107,7 +107,7 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 				"Cannot write a key into "+Utils.getClassName(data)+", which is not a data structure",keys,i);
 		}
 		ACell child=struct.get(keys[i]);
-		ACell updated=RT.assoc(struct,keys[i],assocExisting(child,value,keys,i+1));
+		ACell updated=assocChild(struct,keys[i],assocExisting(child,value,keys,i+1));
 		// A container refuses a key it cannot hold with null, which would otherwise
 		// be written in its place one level up
 		if (updated==null) throw new PathWriteException(

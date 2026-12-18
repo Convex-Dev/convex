@@ -5,7 +5,10 @@ import java.util.Objects;
 import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
+import convex.core.data.ABlobLike;
 import convex.core.data.ACell;
+import convex.core.data.ADataStructure;
+import convex.core.data.Index;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
 
@@ -70,6 +73,24 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	 * is being written. A view that can always place a value has nothing to check.
 	 */
 	protected void requireWritable(S stored) {}
+
+	/**
+	 * An Index lookup key can differ from the stored key. Switching an equal
+	 * child to persisted cells must preserve the entire enclosing value.
+	 */
+	@SuppressWarnings("unchecked")
+	protected static ACell assocChild(ADataStructure<?> parent,ACell key,ACell value) {
+		if (parent instanceof Index<?,?> index) {
+			var entries=(Index<ABlobLike<?>,ACell>)index;
+			var entry=entries.getEntry(key);
+			if (entry!=null) {
+				ACell previous=entry.getValue();
+				if (previous==value) return parent;
+				if (Utils.equals(previous,value)) return entries.assocEntry(entry.withValue(value));
+			}
+		}
+		return parent.assoc(key,value);
+	}
 
 	/** Builds one source update, which leaves the source as it is when the view is unchanged. */
 	private UnaryOperator<S> sourceUpdate(UnaryOperator<V> action) {

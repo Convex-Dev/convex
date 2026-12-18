@@ -184,15 +184,13 @@ public final class Transactions {
 		},merge);
 	}
 
-	/** Commits a run only if nothing else changed its value, because its reads hold only then. */
+	/** Reconciler calls this only when both sides changed. Recompute under the claim. */
 	private static <V extends ACell> V strict(V base,V own,V other) {
-		if (Utils.equals(other,base)) return own;
 		throw new MergeConflictException();
 	}
 
 	/** As {@link #strict}, for a change under the claim that there is no merge to reconcile. */
 	private static <V extends ACell> V refuse(V base,V own,V other) {
-		if (Utils.equals(other,base)) return own;
 		throw new IllegalStateException("Value changed under a transaction's claim, by this thread or by a write that did not pass through the claimed boundary");
 	}
 

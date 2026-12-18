@@ -130,7 +130,7 @@ public abstract class AMapComponent<K extends ACell,V extends ACell,M extends AM
 			V value=map.get(key);
 			if (value==null) return stored;
 			V persisted=persister.persist(value);
-			return (persisted==value)?stored:map.assoc(key,persisted);
+			return (persisted==value)?stored:assocChild(map,key,persisted);
 		}
 	}
 }

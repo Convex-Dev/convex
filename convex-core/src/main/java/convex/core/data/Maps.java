@@ -129,6 +129,120 @@ public class Maps {
 		return (R) m;
 	}
 	
+	/**
+	 * Keep the value of a prepared edit, preferring the destination's cells at
+	 * unchanged locations. Hash maps and Indexes compare corresponding entries
+	 * recursively. Other values are whole replacements. Both inputs must be
+	 * usable in the same store.
+	 *
+	 * @param <T> Value type
+	 * @param held Destination, senior wherever the values agree
+	 * @param target Selected value, including the exact keys and any explicit nils
+	 * @return A value equal to target
+	 */
+	@SuppressWarnings("unchecked")
+	public static <T extends ACell> T preferRepresentation(T held,T target) {
+		if (Cells.equals(held,target)) return held;
+		if (held instanceof AMap<?,?> a && target instanceof AMap<?,?> b && comparableMaps(a,b)) {
+			return (T)preferMaps(a,b);
+		}
+		return target;
+	}
+
+	private static ACell preferMaps(AMap<?,?> held,AMap<?,?> target) {
+		// Walk the target bottom up. The explicit stack also handles deeply
+		// nested maps and Indexes. Only changed refs need a replacement array.
+		Frame frame=new Frame(null,held,target);
+		HashMap<Frame,ACell> shared=null;
+		for (;;) {
+			if (frame.i==frame.target.getRefCount()) {
+				ACell result=frame.result();
+				if (frame.parent==null) return result;
+				// A repeated pair of branching nodes can have exponentially many
+				// paths. A single edited path never needs a memo table.
+				if (frame.descents>1) {
+					if (shared==null) shared=new HashMap<>();
+					shared.put(frame,result);
+				}
+				if (result!=frame.target) frame.parent.replace(result.getRef());
+				frame=frame.parent;
+				frame.i++;
+				continue;
+			}
+			Ref<?> old=frame.match();
+			Ref<?> next=frame.target.getRef(frame.i);
+			if (old!=null && old!=next) {
+				if (old.equals(next)) {
+					frame.replace(old);
+				} else if (next.getValue() instanceof AMap<?,?> child
+						&& old.getValue() instanceof AMap<?,?> prior && comparableMaps(prior,child)) {
+					frame.descents++;
+					Frame sub=new Frame(frame,prior,child);
+					ACell known=(shared==null)?null:shared.get(sub);
+					if (known==null) {
+						frame=sub;
+						continue;
+					}
+					if (known!=child) frame.replace(known.getRef());
+				}
+			}
+			frame.i++;
+		}
+	}
+
+	private static boolean comparableMaps(AMap<?,?> held,AMap<?,?> target) {
+		if (held.isEmpty() || target.isEmpty()) return false;
+		return (held instanceof AHashMap<?,?> && target instanceof AHashMap<?,?>)
+				|| (held instanceof Index<?,?> && target instanceof Index<?,?>);
+	}
+
+	private static final class Frame {
+		final Frame parent;
+		final AMap<?,?> held,target;
+		int i,descents;
+		MapEntry<?,?> prior;
+		Ref<?>[] refs;
+
+		Frame(Frame parent,AMap<?,?> held,AMap<?,?> target) {
+			this.parent=parent;
+			this.held=held;
+			this.target=target;
+		}
+
+		// Only the same pair of objects has the same representation choices.
+		@Override public boolean equals(Object o) {
+			return o instanceof Frame f && f.held==held && f.target==target;
+		}
+
+		@Override public int hashCode() {
+			return 31*System.identityHashCode(held)+System.identityHashCode(target);
+		}
+
+		Ref<?> match() {
+			if (target instanceof Index<?,?> index) return index.matchingRef((Index<?,?>)held,i);
+			if (target instanceof MapTree<?,?> tree) return tree.matchingChild((AHashMap<?,?>)held,i);
+			// Leaf refs alternate keys and values. Compare keys without resolving payloads.
+			if ((i&1)==0) {
+				int pos=i>>1;
+				var entry=target.entryAt(pos);
+				prior=(held instanceof MapLeaf<?,?> && pos<held.count() && held.entryAt(pos)==entry)
+						? entry : held.getKeyRefEntry(target.getRef(i));
+			}
+			return prior==null ? null : prior.getRef(i&1);
+		}
+
+		void replace(Ref<?> ref) {
+			if (refs==null) refs=target.getChildRefs();
+			refs[i]=ref;
+		}
+
+		ACell result() {
+			if (refs==null) return target;
+			i=0;
+			return target.updateRefs(ref -> refs[i++]);
+		}
+	}
+
 	public static int MAX_ENCODING_SIZE = Math.max(MapTree.MAX_ENCODING_LENGTH, MapLeaf.MAX_ENCODING_LENGTH);
 
 	public static <K extends ACell, V extends ACell> Hash getFirstHash(AHashMap<K, V> map) {

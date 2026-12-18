@@ -5,6 +5,7 @@ import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
+import convex.core.data.Maps;
 import convex.core.exceptions.StoreException;
 import convex.core.lang.RT;
 import convex.core.store.Persister;
@@ -154,11 +155,10 @@ public abstract class ACursor<V extends ACell> {
 	 */
 	public abstract V getAndSet(V newValue);
 
-	/** On a compare-and-set value mismatch, keep the destination value unchanged. */
-	private static final ThreeWayMerge<ACell> KEEP_OTHER=(base,own,other) -> other;
-
 	/**
 	 * Atomically writes {@code newValue} if the current value equals {@code expected}, by value.
+	 * Unchanged map and Index branches keep the current value's cells, whichever
+	 * equivalent representation the caller used for {@code expected}.
 	 *
 	 * @param expected Value expected
 	 * @param newValue Value to write
@@ -166,10 +166,9 @@ public abstract class ACursor<V extends ACell> {
 	 * @throws ReadOnlyCursorException If this cursor is read-only
 	 * @throws convex.lattice.PathWriteException If this cursor has nowhere to write
 	 */
-	@SuppressWarnings("unchecked")
 	public boolean compareAndSet(V expected, V newValue) {
-		ThreeWayMerge<V> keepOther=(ThreeWayMerge<V>)KEEP_OTHER;
-		V before=getAndUpdate(current -> Reconciler.reconcile(expected,newValue,current,keepOther));
+		V before=getAndUpdate(current -> Utils.equals(current,expected)
+				? Maps.preferRepresentation(current,newValue) : current);
 		return Utils.equals(before,expected);
 	}
 

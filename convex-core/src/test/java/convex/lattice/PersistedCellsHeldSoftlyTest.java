@@ -32,6 +32,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ABlob;
+import convex.core.data.ABlobLike;
+import convex.core.data.Blob;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.Blobs;
@@ -40,9 +42,12 @@ import convex.core.data.Hash;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
+import convex.core.data.RefSoft;
 import convex.core.data.SignedData;
+import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
+import convex.core.store.MemoryStore;
 import convex.core.store.Persister;
 import convex.etch.EtchStore;
 import convex.lattice.cursor.AForkableCursor;
@@ -863,7 +868,7 @@ public class PersistedCellsHeldSoftlyTest {
 		assertOnlyStrongAround(root.get(),blob(9000));
 	}
 
-	private enum Commit { CAS, TRANSACTION, EXCLUSIVE }
+	private enum Commit { CAS, TRANSACTION, EXCLUSIVE, HELD_CAS, SAVED_TRANSACTION, SAVED_FORK }
 
 	/** Compare both the value and the retained branches with an edit made after persistence. */
 	private <T extends ACell> void check(Commit commit,T initial,UnaryOperator<T> edit) {
@@ -873,6 +878,21 @@ public class PersistedCellsHeldSoftlyTest {
 			case CAS -> {
 				persist(root);
 				assertTrue(root.compareAndSet(initial,expected));
+			}
+			case HELD_CAS -> {
+				persist(root);
+				assertTrue(root.compareAndSet(root.get(),expected));
+			}
+			case SAVED_TRANSACTION -> {
+				persist(root);
+				Transactions.execute(root,draft -> draft.set(expected));
+			}
+			case SAVED_FORK -> {
+				persist(root);
+				var fork=root.fork();
+				fork.set(expected);
+				fork.reconcile((base,own,other) -> fail("Unchanged destination"));
+				assertSame(root.get(),fork.get());
 			}
 			case TRANSACTION -> Transactions.execute(root,draft -> { persist(root); draft.set(expected); });
 			case EXCLUSIVE -> Transactions.executeExclusively(root,draft -> { persist(root); draft.set(expected); });
@@ -908,6 +928,78 @@ public class PersistedCellsHeldSoftlyTest {
 		check(commit,initial,m -> m.assoc(key,null));
 		check(commit,initial,m -> m.assoc(m.entryAt(5).getKey(),null));
 		check(commit,initial.assoc(key,null),m -> m.dissoc(key));
+	}
+
+	@ParameterizedTest @EnumSource(Commit.class)
+	@SuppressWarnings("unchecked")
+	void preparedEditsKeepTheDestinationsEqualBranches(Commit commit) {
+		check(commit,tree(),m -> with(m,9000));
+		Index<ABlobLike<?>,ACell> index=Index.none();
+		for (int i=0;i<60;i++) index=index.assoc(Blobs.createRandom(new Random(i),16),blob(i));
+		var initial=index.assoc(Blob.SINGLE_A,tree());
+		check(commit,initial,m -> m.assoc(Strings.create("A"),m.get(Blob.SINGLE_A)));
+		check(commit,initial,m -> m.assoc(Strings.create("A"),with((AHashMap<ACell,ACell>)m.get(Blob.SINGLE_A),9000)));
+	}
+
+	@Test void anUnsavedDestinationIsStillSeniorToASavedFork() {
+		var initial=tree();
+		var root=Cursors.root(initial);
+		var fork=root.fork();
+		var mine=with(initial,9000);
+		fork.set(mine);
+		persist(fork);
+		assertHeldSoftly(store,fork.get());
+
+		assertEquals(mine,fork.reconcile((base,own,other) -> fail("Unchanged destination")));
+		assertSame(initial.get(CVMLong.ONE),root.get().get(CVMLong.ONE));
+		assertSame(root.get(),fork.get());
+	}
+
+	@Test void indexPreferenceFollowsCompressedPrefixesInBothDirections() {
+		var a=Blob.fromHex("1234");
+		var b=Blob.fromHex("1235");
+		var c=Blob.fromHex("ff");
+		Index<ABlob,ACell> small=Index.of(a,blob(1),b,blob(2));
+		Index<ABlob,ACell> large=Index.of(a,blob(1),b,blob(2),c,blob(3));
+		var split=Maps.preferRepresentation(small,large);
+		var promoted=Maps.preferRepresentation(large,small);
+		assertEquals(large,split);
+		assertEquals(small,promoted);
+		assertSame(small.get(a),split.get(a));
+		assertSame(large.get(b),promoted.get(b));
+		assertSame(large.get(c),split.get(c));
+	}
+
+	@Test void aTwoSidedMergeSelectsTheValueAndTheDestinationSuppliesUnchangedCells() {
+		var initial=tree();
+		var root=Cursors.root(initial);
+		persist(root);
+		var fork=root.fork();
+		var mine=with(initial,9000);
+		fork.set(mine);
+		root.updateAndGet(m -> m.assoc(CHILD,blob(9001)));
+		assertEquals(mine,fork.reconcile((base,own,other) -> own));
+		assertSame(root.get(),fork.get());
+		assertOnlyStrongAround(root.get(),blob(9000));
+	}
+
+	@Test void persistingAnIndexComponentEntryKeepsTheStoredKey() throws IOException {
+		var initial=Index.<ABlobLike<?>,ACell>none().assoc(Blob.SINGLE_A,tree());
+		var root=Cursors.root(initial);
+		new IndexComponent<>(root).entry(Strings.create("A")).persist(store);
+		assertEquals(initial,root.get());
+		assertHeldSoftly(store,root.get().get(Blob.SINGLE_A));
+	}
+
+	@Test void equalSiblingRefsNeedNoStoreRead() {
+		AHashMap<ACell,ACell> initial=Maps.of(GROUP,blob(99),CHILD,GROUP);
+		var missing=new MemoryStore();
+		AHashMap<ACell,ACell> held=initial.updateRefs(r -> r.isEmbedded()?r:RefSoft.createForHash(r.getHash(),missing));
+		var root=Cursors.root(held);
+		var expected=initial.assoc(CHILD,CVMLong.ONE);
+		assertTrue(root.compareAndSet(initial,expected));
+		assertEquals(expected,root.get());
+		assertSame(held.getEntry(GROUP).getValueRef(),root.get().getEntry(GROUP).getValueRef());
 	}
 
 	@Test void aPersistLandingDuringANonMapReplacementKeepsUnchangedSiblingsSoft() {

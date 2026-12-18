@@ -1654,6 +1654,33 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 		return children[i];
 	}
 
+	/** Corresponding ref in the held radix tree, for Maps.preferRepresentation. */
+	Ref<?> matchingRef(Index<?,?> held,int i) {
+		// An equal key identifies the entry even when its depth is still unresolved.
+		if (i<2 && entry!=null && held.entry!=null && entry.getKeyRef().equals(held.entry.getKeyRef())) {
+			return held.entry.getRef(i);
+		}
+		long d=getDepth();
+		while (held.getDepth()<d) {
+			// The target was promoted past a split in the held tree.
+			long at=held.getDepth();
+			held=held.getChild(getPrefix().getHexDigit(at));
+			if (held==null || held.getDepth()<=at) return null;
+		}
+		if (entry!=null) {
+			if (i<2) {
+				if (held.entry==null || held.getDepth()!=d) return null;
+				// A slot can keep its value while the exact key changes.
+				if (i==0) return held.entry.getKeyRef();
+				return entryKeyMatch(entry.getKey(),held.entry) ? held.entry.getValueRef() : null;
+			}
+			i-=2;
+		}
+		int digit=Integer.numberOfTrailingZeros(Integer.expand(1<<i,mask & 0xffff));
+		if (held.getDepth()==d) return held.getChildRef(digit);
+		return held.getPrefix().getHexDigit(d)==digit ? held.getRef() : null;
+	}
+
 	/**
 	 * Structural recursive merge of two Index nodes. See {@link #mergeDifferences(Index, MergeFunction)}.
 	 */

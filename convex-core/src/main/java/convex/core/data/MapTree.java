@@ -561,6 +561,28 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		return new MapTree<>(newChildren, shift, mask, count);
 	}
 
+	/** Corresponding branch of a map with possibly different splits, for Maps.preferRepresentation. */
+	Ref<?> matchingChild(AHashMap<?,?> held,int i) {
+		// A deletion can promote a deeper split to this level.
+		while (held instanceof MapTree<?,?> tree && tree.shift<shift) {
+			int digit=getFirstHash().getHexDigit(tree.shift);
+			held=tree.childForDigit(digit).getValue();
+		}
+		int bit=Integer.expand(1<<i,mask & 0xffff);
+		if (held instanceof MapTree<?,?> tree) {
+			int digit=Integer.numberOfTrailingZeros(bit);
+			if (tree.shift==shift) return ((tree.mask & bit)==0) ? null : tree.childForDigit(digit);
+			// A new split above the old tree puts the whole old prefix under one digit.
+			return tree.getFirstHash().getHexDigit(shift)==digit ? tree.getRef() : null;
+		}
+		// A leaf may span several new children. Match their entries against
+		// the original leaf to keep the original key and value refs.
+		for (int j=0;j<held.count();j++) {
+			if ((1<<held.entryAt(j).getKeyHash().getHexDigit(shift))==bit) return held.getRef();
+		}
+		return null;
+	}
+
 	@Override
 	public AHashMap<K, V> merge(AHashMap<K, V> b) {
 		if ((b == this) || b.isEmpty()) return this;

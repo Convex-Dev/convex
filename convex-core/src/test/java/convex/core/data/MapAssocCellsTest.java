@@ -38,6 +38,38 @@ public class MapAssocCellsTest {
 		return map;
 	}
 
+	@Test void preferenceFollowsKeysAcrossSplitsAndPromotions() {
+		for (int size=1;size<=MAX_SIZE;size++) {
+			var small=map(size);
+			var large=map(size+1);
+			var added=Maps.preferRepresentation(small,large);
+			var removed=Maps.preferRepresentation(large,small);
+			assertEquals(large.getEncoding(),added.getEncoding());
+			assertEquals(small.getEncoding(),removed.getEncoding());
+			for (int i=0;i<size;i++) {
+				ACell key=CVMLong.create(i);
+				assertSame(small.get(key),added.get(key));
+				assertSame(large.get(key),removed.get(key));
+			}
+			assertSame(added,Maps.preferRepresentation(small,added));
+		}
+	}
+
+	@Test void aSharedEditKeepsTheSeniorCopyEvenAtDepth() {
+		var original=value(1);
+		AHashMap<ACell,ACell> held=Maps.of(0,original,1,0);
+		AHashMap<ACell,ACell> target=Maps.of(0,value(1),1,1);
+		// Two paths to the same child at each of 40 levels, then a deep chain.
+		for (int i=0;i<2000;i++) {
+			held=i<40 ? Maps.of(0,held,1,held) : Maps.of(0,held);
+			target=i<40 ? Maps.of(0,target,1,target) : Maps.of(0,target);
+		}
+		AMap<?,?> result=Maps.preferRepresentation(held,target);
+		assertEquals(target.getHash(),result.getHash());
+		for (int i=0;i<2000;i++) result=(AMap<?,?>)result.get(CVMLong.ZERO);
+		assertSame(original,result.get(CVMLong.ZERO));
+	}
+
 	@Test public void assocOfTheIdenticalValueReturnsTheSameMap() throws IOException {
 		for (int size=0;size<=MAX_SIZE;size++) {
 			AHashMap<ACell,ACell> map=map(size);

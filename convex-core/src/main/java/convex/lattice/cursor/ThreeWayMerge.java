@@ -7,9 +7,8 @@ import convex.core.data.ACell;
  * Having the base shows which side changed what, which a merge of the two values
  * alone cannot.
  *
- * <p>A merge is total: it is given every case, and a side that changed nothing
- * contributes nothing. The caller may skip it where the result is already known by
- * reference.</p>
+ * <p>A merge must handle every case. A side that changed nothing contributes
+ * nothing. The caller may skip it when either side is unchanged by value.</p>
  *
  * @param <V> Value type
  */

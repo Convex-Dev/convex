@@ -25,7 +25,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
 import convex.core.crypto.AKeyPair;
+import convex.core.data.ABlobLike;
 import convex.core.data.ACell;
+import convex.core.data.Blob;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
@@ -85,6 +87,32 @@ public class ViewPersistTest {
 	private static <T> T result(Future<T> work) {
 		try { return work.get(10,TimeUnit.SECONDS); }
 		catch (Exception e) { throw new AssertionError(e); }
+	}
+
+	@Test void persistingAtAnIndexAliasPreservesTheStoredKeyAndSignature() throws IOException {
+		var index=Index.<ABlobLike<?>,ACell>none().assoc(Blob.SINGLE_A,Maps.of(BIG,drive(1)));
+		var before=KEY.signData(index);
+		var root=Root.create(before);
+		var view=SignedCursor.create(root,KEY);
+		var alias=Strings.create("A");
+		var persisted=view.path(alias,BIG).persist(store);
+
+		assertEquals(before,root.get());
+		assertTrue(root.get().checkSignature());
+		assertSame(persisted,view.get(Blob.SINGLE_A,BIG));
+		assertHeldSoftly(store,persisted);
+	}
+
+	@Test void persistingALazyIndexEntryPreservesBytesBeyondTheKeyLimit() throws IOException {
+		byte[] bytes=new byte[256];
+		bytes[255]=1;
+		var key=Blob.wrap(new byte[256]);
+		var index=Index.of(key,drive(2));
+		var root=Root.create(index);
+		var persisted=LazyCursor.create(root,Blob.wrap(bytes)).persist(store);
+		assertEquals(index,root.get());
+		assertSame(persisted,root.get().get(key));
+		assertHeldSoftly(store,persisted);
 	}
 
 	@Test void aPathPersistsItsOwnPlaceAndTheRootKeepsItsCellsElsewhere() throws IOException {

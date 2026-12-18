@@ -68,7 +68,7 @@ public final class LazyCursor<V extends ACell> extends ALazyCursor<V> {
 
 	@Override protected ACell construct(ACell stored,V value) {
 		if (stored==null) throw new IllegalStateException("No container to construct a lazy location in");
-		ACell updated=structure(stored).assoc(key,value);
+		ACell updated=assocChild(structure(stored),key,value);
 		if (updated==null) throw new IllegalArgumentException("Key is not supported by the container");
 		return updated;
 	}

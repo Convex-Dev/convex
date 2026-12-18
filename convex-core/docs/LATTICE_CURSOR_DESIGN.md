@@ -145,16 +145,14 @@ decides only memory use, and cursors keep the two apart with four rules.
    fork holds two, its working value and its baseline; a view holds none. `persist`
    is the switch, and a fork also adopts its destination's cells at sync. Neither is
    a write, so rule 2 does not stop them and a claim does not delay them.
-4. **A changed write is built on the cells held when it lands, where the cursor
-   has the function to run.** An update function, at a root or through any view,
-   runs again if the cells were switched beneath it, so what it leaves untouched
-   stays persisted. Compare-and-set and a transaction commit bring a finished
-   value for the cursor's own place. When persistence has replaced the original
-   cells, the cursor reapplies map and index changes to the saved cells. Through
-   a view, the source around that place is still built on the cells held.
+4. **A prepared edit keeps the destination's cells at unchanged locations.**
+   Compare-and-set, transaction commit and fork publication first decide the
+   result by value. For hash maps and Indexes they then reuse the destination's
+   equal branches recursively, even if the edit came from an independent copy.
+   The expected value and the common base carry no representation preference.
 
-`Root.install` is the one place a changed write lands and the cursors' only test of
-object identity; whatever fails there looks again by value. Component code that
+`Root.install` checks that an atomic update still has the exact cells it read.
+A failed attempt looks again by value. Component code that
 edits through update functions needs no such test. The exception is work prepared
 outside an update function because it does I/O, as DLFS prepares and checkpoints
 file content: it is built on the cells it read, so it goes in only over those very
@@ -172,10 +170,22 @@ Rule 2 costs one comparison per write: the same object is recognised at once, an
 otherwise the comparison hashes the branch cells on the changed path, which are
 kept and needed again when the value is saved ([Equality](EQUALITY.md)).
 
-Reapplying an edit preserves explicit nil entries as required by
-[CAD035](https://docs.convex.world/docs/cad/cursors). Other values, including
-vectors and sets, are replaced whole. An application merge that resolves
-concurrent changes chooses its own result and the cells it holds.
+These are the Java guarantees for [CAD035 representation precedence](https://docs.convex.world/docs/cad/cursors#representation-precedence).
+Precedence follows the operation. The destination is senior during publication,
+even if only the fork was persisted. On adoption, the published result is senior
+for both the fork's working value and its baseline. On persistence the saved
+representation is senior at the saved location. Persisting through an Index
+path preserves the exact stored key, even if another key addresses the same slot.
+
+A prepared edit retains the chosen result's exact keys and presence, including
+explicit nils. Vectors, sets and records are whole values at this level.
+A path write preserves its siblings. A changed whole replacement by `set` or
+a constant update function supplies its own interior. An update function using
+its input runs again on the current cells after a failed installation.
+
+A cursor and its forks must use [compatible store references](https://docs.convex.world/docs/cad/stores#references-and-store-identity).
+Transfer a foreign value into the receiving store before incorporating it.
+The cursor has no store of its own and does no implicit transfer.
 
 ## Persistence
 
@@ -339,12 +349,11 @@ destination and reconciliation baseline. Each `reconcile(merge)` supplies the po
 for that publication as a `ThreeWayMerge`, which receives the value both sides last
 agreed on, the working value and the destination's value.
 
-A three-way merge is total: it is given every case, and a side that changed nothing
-contributes nothing. It decides the value only, whatever the value's structure.
-Where the result is known by reference, the update that applies the merge skips it: a destination still
-holding the base takes `own`, which was built from it, and an unchanged `own` takes
-the destination's value. These checks cost nothing, so a sync or commit that meets
-no concurrent change does no merge work. The fork retains no merge callback. Ordinary roots, paths
+A three-way merge is total. An unchanged side contributes nothing, so the
+cursor can skip the callback whenever either side equals the base. If both
+changed, even to equal values, the policy decides the result. Representation
+precedence applies to the selected result independently of that decision.
+The fork retains no merge callback. Ordinary roots, paths
 and transformed views implement both as a read-only no-op without invoking that
 function or publishing any enclosing fork; a read-only view refuses them.
 
