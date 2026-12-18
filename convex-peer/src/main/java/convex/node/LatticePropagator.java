@@ -105,6 +105,7 @@ public class LatticePropagator implements Closeable {
 	private Predicate<Message> applicationMessageHandler;
 	private InboundLatticeListener inboundLatticeListener;
 	private Predicate<AccountKey> challengerAdmission;
+	private InboundAdmission inboundAdmission;
 
 	/** Background publication worker. */
 	private Thread propagationThread;
@@ -368,6 +369,7 @@ public class LatticePropagator implements Closeable {
 			endpoint.setApplicationMessageHandler(applicationMessageHandler);
 			endpoint.setInboundLatticeListener(inboundLatticeListener);
 			endpoint.setChallengerAdmission(challengerAdmission);
+			endpoint.setInboundAdmission(inboundAdmission);
 		}
 	}
 
@@ -449,6 +451,19 @@ public class LatticePropagator implements Closeable {
 		synchronized (writeLock) {
 			this.inboundLatticeListener=listener;
 			if (endpoint!=null) endpoint.setInboundLatticeListener(listener);
+		}
+	}
+
+	/**
+	 * Sets the sender policy for values received through this group: a value
+	 * it refuses is not merged. See {@link InboundAdmission}.
+	 *
+	 * @param admission policy, or {@code null} to let every value through
+	 */
+	public void setInboundAdmission(InboundAdmission admission) {
+		synchronized (writeLock) {
+			this.inboundAdmission=admission;
+			if (endpoint!=null) endpoint.setInboundAdmission(admission);
 		}
 	}
 
