@@ -22,12 +22,7 @@ import convex.core.data.Blobs;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 
-/**
- * Atomic operations decide by value, never by which object represents it, and they
- * do so the same way on every kind of storage. Which object a cursor holds afterwards
- * follows one rule: a changed write holds the object written, and a write of an equal
- * value keeps the object already held.
- */
+/** Reference matching on storage, and value matching at a view or during reconciliation. */
 public class CursorValueAndIdentityTest {
 
 	private static final Keyword KEY=Keyword.intern("key");
@@ -40,7 +35,7 @@ public class CursorValueAndIdentityTest {
 
 	// ===== Kinds of storage =====
 
-	private record Storage(String name,Function<ABlob,AForkableCursor<ABlob>> holding) {
+	private record Storage(String name,boolean byIdentity,Function<ABlob,AForkableCursor<ABlob>> holding) {
 		@Override public String toString() { return name; }
 	}
 
@@ -51,48 +46,55 @@ public class CursorValueAndIdentityTest {
 
 	static Stream<Storage> storage() {
 		return Stream.of(
-			new Storage("root",Root::create),
-			new Storage("fork",value -> Root.create(value).fork()),
-			new Storage("path",value -> pathOver(root -> root,value)),
-			new Storage("path over a fork",value -> pathOver(Root::fork,value)),
-			new Storage("default view",value -> DefaultCursor.create(Root.create(value),blob(99))));
+			new Storage("root",true,Root::create),
+			new Storage("fork",true,value -> Root.create(value).fork()),
+			new Storage("path",true,value -> pathOver(root -> root,value)),
+			new Storage("path over a fork",true,value -> pathOver(Root::fork,value)),
+			new Storage("path across a boundary",true,value -> pathOver(BoundaryCursor::over,value)),
+			new Storage("default view",false,value -> DefaultCursor.create(Root.create(value),blob(99))));
 	}
 
 	// ===== Ways of writing a value =====
 
-	private record Writer(String name,BiConsumer<AForkableCursor<ABlob>,ABlob> write) {
+	private record Writer(String name,boolean replaceEqual,BiConsumer<AForkableCursor<ABlob>,ABlob> write) {
 		@Override public String toString() { return name; }
 	}
 
 	static Stream<Writer> writers() {
 		return Stream.of(
-			new Writer("set",(cursor,value) -> cursor.set(value)),
-			new Writer("getAndSet",(cursor,value) -> cursor.getAndSet(value)),
-			new Writer("getAndUpdate",(cursor,value) -> cursor.getAndUpdate(current -> value)),
-			new Writer("updateAndGet",(cursor,value) -> cursor.updateAndGet(current -> value)),
-			new Writer("getAndAccumulate",(cursor,value) -> cursor.getAndAccumulate(value,(current,x) -> x)),
-			new Writer("accumulateAndGet",(cursor,value) -> cursor.accumulateAndGet(value,(current,x) -> x)),
-			new Writer("compareAndSet",(cursor,value) -> assertTrue(cursor.compareAndSet(cursor.get(),value))),
-			new Writer("transaction",(cursor,value) -> Transactions.execute(cursor,draft -> draft.set(value))),
-			new Writer("exclusive transaction",(cursor,value) -> Transactions.executeExclusively(cursor,draft -> draft.set(value))));
+			new Writer("set",false,(cursor,value) -> cursor.set(value)),
+			new Writer("getAndSet",false,(cursor,value) -> cursor.getAndSet(value)),
+			new Writer("getAndUpdate",true,(cursor,value) -> cursor.getAndUpdate(current -> value)),
+			new Writer("updateAndGet",true,(cursor,value) -> cursor.updateAndGet(current -> value)),
+			new Writer("getAndAccumulate",true,(cursor,value) -> cursor.getAndAccumulate(value,(current,x) -> x)),
+			new Writer("accumulateAndGet",true,(cursor,value) -> cursor.accumulateAndGet(value,(current,x) -> x)),
+			new Writer("compareAndSet",true,(cursor,value) -> assertTrue(cursor.compareAndSet(cursor.get(),value))),
+			new Writer("transaction",false,(cursor,value) -> Transactions.execute(cursor,draft -> draft.set(value))),
+			new Writer("exclusive transaction",false,(cursor,value) -> Transactions.executeExclusively(cursor,draft -> draft.set(value))));
 	}
 
 	static Stream<Arguments> storageAndWriters() {
 		return storage().flatMap(storage -> writers().map(writer -> Arguments.of(storage,writer)));
 	}
 
-	// ===== Deciding by value =====
+	// ===== Matching an expected value =====
 
 	@ParameterizedTest(name="{0}")
 	@MethodSource("storage")
-	void compareAndSetAcceptsAnEqualValueHeldAsAnotherObject(Storage storage) {
+	void onlyAValueViewMatchesAnEqualCopy(Storage storage) {
 		ABlob held=blob(1);
 		ABlob expected=blob(1);
 		ABlob next=blob(2);
 		var cursor=storage.holding.apply(held);
 		assertNotSame(held,expected,"The test needs two objects with one value");
 
-		assertTrue(cursor.compareAndSet(expected,next));
+		if (storage.byIdentity) {
+			assertFalse(cursor.compareAndSet(expected,next));
+			assertSame(held,cursor.get());
+			assertTrue(cursor.compareAndSet(held,next));
+		} else {
+			assertTrue(cursor.compareAndSet(expected,next));
+		}
 		assertSame(next,cursor.get());
 	}
 
@@ -121,13 +123,33 @@ public class CursorValueAndIdentityTest {
 
 	@ParameterizedTest(name="{0}, {1}")
 	@MethodSource("storageAndWriters")
-	void aWriteOfAnEqualValueKeepsTheObjectHeld(Storage storage,Writer writer) {
+	void anEqualReplacementFollowsTheOperationAndTheStorage(Storage storage,Writer writer) {
 		ABlob held=blob(1);
 		var cursor=storage.holding.apply(held);
 
-		writer.write.accept(cursor,blob(1));
+		var copy=blob(1);
+		writer.write.accept(cursor,copy);
 
-		assertSame(held,cursor.get());
+		assertSame(storage.byIdentity && writer.replaceEqual ? copy : held,cursor.get());
+	}
+
+	@Test void nestedPathCASChecksTheChildAfterASiblingEditAndAnEqualReplacement() {
+		var held=blob(1);
+		var sibling=blob(2);
+		var copy=blob(1);
+		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.of(KEY,Maps.of(KEY,held),OTHER,blob(3)));
+		var leaf=root.path(KEY).<ABlob>path(KEY);
+		var read=leaf.get();
+		root.path(OTHER).set(sibling);
+
+		assertTrue(leaf.compareAndSet(read,copy));
+		assertSame(copy,leaf.get());
+		assertFalse(leaf.compareAndSet(read,null));
+		assertSame(copy,leaf.getAndUpdate(v -> held));
+		assertSame(held,leaf.get());
+		assertSame(copy,leaf.updateAndGet(v -> copy));
+		assertSame(copy,root.get(KEY,KEY));
+		assertSame(sibling,root.get(OTHER));
 	}
 
 	@Test void anEditAtOnePathKeepsEveryOtherEntryAsTheObjectItWas() {

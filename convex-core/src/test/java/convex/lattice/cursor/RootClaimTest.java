@@ -50,7 +50,7 @@ class RootClaimTest {
 		return Stream.of(
 			writer("set",r -> r.set(CVMLong.TWO)),
 			writer("getAndSet",r -> r.getAndSet(CVMLong.TWO)),
-			writer("compareAndSet",r -> r.compareAndSet(CVMLong.ZERO,CVMLong.TWO)),
+			writer("compareAndSet",r -> assertFalse(r.compareAndSet(CVMLong.ZERO,CVMLong.TWO))),
 			writer("updateAndGet",r -> r.updateAndGet(v -> CVMLong.TWO)),
 			writer("getAndUpdate",r -> r.getAndUpdate(v -> CVMLong.TWO)),
 			writer("accumulateAndGet",r -> r.accumulateAndGet(CVMLong.TWO,(a,b) -> b)),
@@ -149,6 +149,19 @@ class RootClaimTest {
 	/** An equal tree in new cells, as persisting can give. Assoc would keep the existing map. */
 	private static AHashMap<Keyword,ACell> inNewCells(AHashMap<Keyword,ACell> tree) {
 		return Maps.of(A,copyOfBranch(tree,A),B,copyOfBranch(tree,B));
+	}
+
+	@Test void aClaimProtectsTheValueWhileCASChecksTheReference() {
+		var root=tree();
+		var held=root.get();
+		var copy=inNewCells(held);
+		try (var other=Executors.newVirtualThreadPerTaskExecutor(); var claim=root.claim()) {
+			assertTrue(result(other.submit(() -> root.compareAndSet(held,held))));
+			assertFalse(result(other.submit(() -> root.compareAndSet(copy,held))));
+			assertTrue(result(other.submit(() -> root.compareAndSet(held,copy))));
+			assertFalse(root.compareAndSet(held,null));
+		}
+		assertSame(copy,root.get());
 	}
 
 	@Test void anEqualValueDoesNotWaitAndIsTheValueKept() {

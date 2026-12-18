@@ -191,7 +191,12 @@ public class PersistedCellsHeldSoftlyTest {
 			new Edit("compare and set",(cursor,seed,during) -> {
 				var read=cursor.get();
 				during.run();
-				assertTrue(cursor.compareAndSet(read,with(read,seed)),"The cursor still holds the value that was read");
+				if (!cursor.compareAndSet(read,with(read,seed))) {
+					var saved=cursor.get();
+					assertNotSame(read,saved);
+					assertEquals(read,saved);
+					assertTrue(cursor.compareAndSet(saved,with(saved,seed)));
+				}
 			}),
 			new Edit("transaction",(cursor,seed,during) -> Transactions.execute(cursor,draft -> {
 				during.run();
@@ -230,18 +235,18 @@ public class PersistedCellsHeldSoftlyTest {
 	}
 
 	/** One way of writing a whole value. */
-	private record Write(String name,BiConsumer<AForkableCursor<AHashMap<ACell,ACell>>,AHashMap<ACell,ACell>> action) {
+	private record Write(String name,boolean replaceEqual,BiConsumer<AForkableCursor<AHashMap<ACell,ACell>>,AHashMap<ACell,ACell>> action) {
 		@Override public String toString() { return name; }
 	}
 
 	static Stream<Write> writes() {
 		return Stream.of(
-			new Write("set",(cursor,value) -> cursor.set(value)),
-			new Write("getAndSet",(cursor,value) -> cursor.getAndSet(value)),
-			new Write("update function",(cursor,value) -> cursor.updateAndGet(current -> value)),
-			new Write("compare and set",(cursor,value) -> assertTrue(cursor.compareAndSet(cursor.get(),value))),
-			new Write("transaction",(cursor,value) -> Transactions.execute(cursor,draft -> draft.set(value))),
-			new Write("exclusive transaction",(cursor,value) -> Transactions.executeExclusively(cursor,draft -> draft.set(value))));
+			new Write("set",false,(cursor,value) -> cursor.set(value)),
+			new Write("getAndSet",false,(cursor,value) -> cursor.getAndSet(value)),
+			new Write("update function",true,(cursor,value) -> cursor.updateAndGet(current -> value)),
+			new Write("compare and set",true,(cursor,value) -> assertTrue(cursor.compareAndSet(cursor.get(),value))),
+			new Write("transaction",false,(cursor,value) -> Transactions.execute(cursor,draft -> draft.set(value))),
+			new Write("exclusive transaction",false,(cursor,value) -> Transactions.executeExclusively(cursor,draft -> draft.set(value))));
 	}
 
 	// ===== Components under test =====
@@ -798,24 +803,26 @@ public class PersistedCellsHeldSoftlyTest {
 
 	@ParameterizedTest(name="{0}")
 	@MethodSource("writes")
-	void writingAnEqualValueToASavedRootKeepsTheSavedCells(Write write) {
+	void equalReplacementOnASavedRootDependsOnTheOperation(Write write) {
 		var root=savedRoot();
 		var saved=root.get();
 
-		write.action.accept(root,tree());
+		var supplied=tree();
+		write.action.accept(root,supplied);
 
-		assertSame(saved,root.get());
+		assertSame(write.replaceEqual?supplied:saved,root.get());
 	}
 
 	@ParameterizedTest(name="{0}")
 	@MethodSource("writes")
-	void writingAnEqualValueToAForkOfSavedDataKeepsTheSavedCells(Write write) {
+	void equalReplacementOnAForkOfSavedDataDependsOnTheOperation(Write write) {
 		var fork=savedRoot().fork();
 		var saved=fork.get();
 
-		write.action.accept(fork,tree());
+		var supplied=tree();
+		write.action.accept(fork,supplied);
 
-		assertSame(saved,fork.get());
+		assertSame(write.replaceEqual?supplied:saved,fork.get());
 	}
 
 	// ===== An edit and a persist at the same moment =====
@@ -868,20 +875,22 @@ public class PersistedCellsHeldSoftlyTest {
 		assertOnlyStrongAround(root.get(),blob(9000));
 	}
 
-	private enum Commit { CAS, TRANSACTION, EXCLUSIVE, HELD_CAS, SAVED_TRANSACTION, SAVED_FORK }
+	private enum Commit { RETRIED_CAS, TRANSACTION, EXCLUSIVE, SAVED_TRANSACTION, SAVED_FORK }
 
 	/** Compare both the value and the retained branches with an edit made after persistence. */
 	private <T extends ACell> void check(Commit commit,T initial,UnaryOperator<T> edit) {
 		var root=Cursors.root(initial);
 		T expected=edit.apply(initial);
 		switch (commit) {
-			case CAS -> {
+			case RETRIED_CAS -> {
 				persist(root);
-				assertTrue(root.compareAndSet(initial,expected));
-			}
-			case HELD_CAS -> {
-				persist(root);
-				assertTrue(root.compareAndSet(root.get(),expected));
+				var saved=root.get();
+				assertNotSame(initial,saved);
+				assertFalse(root.compareAndSet(initial,expected));
+				assertSame(saved,root.get());
+				T fresh=edit.apply(saved);
+				assertTrue(root.compareAndSet(saved,fresh));
+				assertSame(fresh,root.get());
 			}
 			case SAVED_TRANSACTION -> {
 				persist(root);
@@ -1022,22 +1031,41 @@ public class PersistedCellsHeldSoftlyTest {
 		var held=saved.get();
 		var replacement=blob(9000);
 
-		// Same expected object in both cases. Only the first edit already
-		// shares the destination's refs all the way down.
+		// Only the first edit already shares the destination refs all the way down.
 		for (var source:List.of(held,initial)) {
 			var root=Cursors.root(held);
 			var groups=(AHashMap<?,?>)source.get(key);
 			var entries=(AHashMap<?,?>)groups.get(GROUP);
 			var edited=groups.assoc(GROUP,entries.assoc(CVMLong.ONE,replacement));
 			var prepared=source.assoc(source.entryAt(18).getKey(),edited);
-			assertTrue(root.compareAndSet(held,prepared));
+			Transactions.execute(root,draft -> draft.set(prepared));
 			if (source==held) assertSame(prepared,root.get());
 			assertSinglePath(held,root.get(),replacement);
 			assertSame(root.get(),Maps.preferRepresentation(held,root.get()));
 		}
 	}
 
-	@Test void aSinglePathCASRechecksEverySiblingIfPersistenceWinsInstallation() {
+	@Test void aCallerCanChooseTheComparisonOnAnUpdateRetry() {
+		var initial=tree();
+		Root<AHashMap<ACell,ACell>> root=new Root<>(initial) {
+			final Runnable save=once(() -> PersistedCellsHeldSoftlyTest.this.persist(this));
+			@Override protected boolean install(AHashMap<ACell,ACell> held,AHashMap<ACell,ACell> next) {
+				save.run();
+				return super.install(held,next);
+			}
+		};
+
+		var saved=root.updateAndGet(current -> current==initial ? with(current,9000) : current);
+		assertNotSame(initial,saved);
+		assertEquals(initial,saved);
+		assertSame(saved,root.get());
+		assertFalse(root.compareAndSet(initial,with(initial,9000)));
+		assertSame(saved,root.getAndUpdate(current -> current.equals(initial) ? with(current,9000) : current));
+		assertTrue(holds(root.get(),9000));
+		assertOnlyStrongAround(root.get(),blob(9000));
+	}
+
+	@Test void aSinglePathCASFailsIfPersistenceWinsInstallation() {
 		Runnable[] landing={NOTHING};
 		Root<AHashMap<ACell,ACell>> root=new Root<>(tree()) {
 			@Override protected boolean install(AHashMap<ACell,ACell> held,AHashMap<ACell,ACell> next) {
@@ -1055,8 +1083,11 @@ public class PersistedCellsHeldSoftlyTest {
 			saved.set(root.get());
 		});
 
-		assertTrue(root.compareAndSet(initial,prepared));
-		assertNotSame(prepared,root.get());
+		assertFalse(root.compareAndSet(initial,prepared));
+		assertSame(saved.get(),root.get());
+		var fresh=root.get();
+		var freshEntries=(AHashMap<?,?>)fresh.get(GROUP);
+		assertTrue(root.compareAndSet(fresh,fresh.assoc(GROUP,freshEntries.assoc(CVMLong.ONE,replacement))));
 		assertSinglePath(saved.get(),root.get(),replacement);
 	}
 
@@ -1066,7 +1097,7 @@ public class PersistedCellsHeldSoftlyTest {
 		AHashMap<ACell,ACell> held=initial.updateRefs(r -> r.isEmbedded()?r:RefSoft.createForHash(r.getHash(),missing));
 		var root=Cursors.root(held);
 		var expected=initial.assoc(CHILD,CVMLong.ONE);
-		assertTrue(root.compareAndSet(initial,expected));
+		Transactions.execute(root,draft -> draft.set(expected));
 		assertEquals(expected,root.get());
 		assertSame(held.getEntry(GROUP).getValueRef(),root.get().getEntry(GROUP).getValueRef());
 	}
@@ -1103,7 +1134,15 @@ public class PersistedCellsHeldSoftlyTest {
 
 	static Stream<ViewWrite> finishedValuesThroughAView() {
 		return Stream.of(
-			new ViewWrite("compare and set",(view,value) -> assertTrue(view.compareAndSet(view.get(),value))),
+			new ViewWrite("compare and set",(view,value) -> {
+				var read=view.get();
+				if (!view.compareAndSet(read,value)) {
+					var saved=view.get();
+					assertNotSame(read,saved);
+					assertEquals(read,saved);
+					assertTrue(view.compareAndSet(saved,value));
+				}
+			}),
 			new ViewWrite("transaction",(view,value) -> Transactions.execute(view,draft -> draft.set(value))),
 			new ViewWrite("exclusive transaction",(view,value) -> Transactions.executeExclusively(view,draft -> draft.set(value))));
 	}

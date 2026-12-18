@@ -2,6 +2,7 @@ package convex.lattice;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -10,6 +11,7 @@ import java.util.function.LongFunction;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -32,11 +34,9 @@ import convex.lattice.cursor.StampedCursor;
 import convex.lattice.cursor.Transactions;
 
 /**
- * Compare-and-set is the atomic update "if the value equals the expected one then the
- * new value, otherwise unchanged", and its result says whether the value matched. That
- * holds for every kind of view, over a root and over a fork. The checks compare values
- * only: the contract says nothing about which object a cursor holds, and a cursor that
- * signs, stamps or builds containers writes the new value as it writes any other.
+ * Compare-and-set checks the selected location on the successful attempt.
+ * These checks cover concurrent changes and the effects of signing, stamping
+ * and creating storage. CursorValueAndIdentityTest covers reference matching.
  *
  * <p>Other writes are injected at the two moments a write has: after it has read, and
  * as it lands. A root offers both directly. A fork keeps its working root to itself,
@@ -103,6 +103,16 @@ public class CompareAndSetContractTest {
 	@SuppressWarnings("unchecked")
 	private static ACell unstamped(ACell value) {
 		return value==null?null:((AHashMap<Keyword,ACell>)value).dissoc(TIME);
+	}
+
+	@Test void aResolvedJSONPathMatchesTheStoredReference() {
+		var held=numbered(1);
+		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.of(KEY,held));
+		var path=jsonPath(root);
+		var copy=numbered(1);
+		assertFalse(path.compareAndSet(copy,null));
+		assertTrue(path.compareAndSet(held,copy));
+		assertSame(copy,root.get(KEY));
 	}
 
 	static Stream<Kind> kinds() {

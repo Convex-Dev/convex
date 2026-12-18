@@ -129,49 +129,44 @@ transaction is a write, so one that changes nothing is refused as well. `AView` 
 
 ## Values and the cells that hold them
 
-A value is what CAD3 equality sees. The same value can be held as different Java
-objects: cells built by an edit reach their children through strong references,
-and the equal cells a store returns reach theirs through soft ones. Which is held
-decides only memory use, and cursors keep the two apart with four rules.
+Two equal CVM values can occupy different Java objects. For example, persistence
+can replace an in-memory tree with an equal tree whose children are held softly.
 
-1. **Every operation decides by value.** Compare-and-set, an unchanged write, a
-   conflict, a claim and a fork's test of which side changed all compare values, on
-   a root, a fork and a view alike. No result depends on which object holds a
-   value.
-2. **A write of an equal value keeps the cells held.** It changes nothing, signs
-   and stamps nothing, and cannot displace persisted cells with a copy built
-   elsewhere.
-3. **Only a holder switches cells for equal ones.** A `Root` holds a value, and a
-   fork holds two, its working value and its baseline; a view holds none. `persist`
-   is the switch, and a fork also adopts its destination's cells at sync. Neither is
-   a write, so rule 2 does not stop them and a claim does not delay them.
-4. **A prepared edit keeps the destination's cells at unchanged locations.**
-   Compare-and-set, transaction commit and fork publication first decide the
-   result by value. For hash maps and Indexes they then reuse the destination's
-   equal branches recursively, even if the edit came from an independent copy.
-   Replacing one value under an existing key retains the exact sibling
-   references at every level. If the result differs in value and already
-   shares all unchanged references, the holder keeps the prepared root.
-   The expected value and the common base carry no representation preference.
+On a root, a fork's working storage or a path into either, `compareAndSet` tests
+the **reference at that location** with `==`. It installs the supplied object
+on success, even an equal copy. A sibling edit can change the root while
+leaving the child reference intact. A path CAS can still succeed in that case.
+Persistence can change the child reference without changing its value, causing
+CAS to fail. Read again and rebuild the edit against that snapshot before retrying.
 
-`Root.install` checks that an atomic update still has the exact cells it read.
-A failed attempt looks again by value. Component code that
-edits through update functions needs no such test. The exception is work prepared
-outside an update function because it does I/O, as DLFS prepares and checkpoints
-file content: it is built on the cells it read, so it goes in only over those very
-cells and is prepared again otherwise. That test decides whether work is redone,
-never what the result is.
+`updateAndGet` and `getAndUpdate` perform that retry for the caller. Returning
+the input keeps it. Returning a different reference replaces it, even when equal.
+The same rule applies to the accumulation methods. A caller can choose a different
+condition inside the update, for example to compare by CVM value and edit the
+current tree.
 
-Compare-and-set is the atomic update "if the value equals the expected one then
-the new value, otherwise unchanged" on every cursor, and its result says whether
-the value matched. It therefore fails only when the cursor's own value differs:
-a change elsewhere in a view's source makes the update run again, as it does for
-any update function. The contract is about values alone, so a cursor that signs,
-stamps or merges holds what that makes of the new value.
+```java
+cursor.updateAndGet(current ->
+    Utils.equals(current, expected) ? edit(current) : current);
+```
 
-Rule 2 costs one comparison per write: the same object is recognised at once, and
-otherwise the comparison hashes the branch cells on the changed path, which are
-kept and needed again when the value is saved ([Equality](EQUALITY.md)).
+A direct replacement can discard sharing with the saved tree. Build edits from
+the current input to retain its untouched branches. The unconditional `set` and
+`getAndSet` methods keep the existing cells for an equal value.
+
+A path inherits the comparison rule of its source, including through a
+transactional boundary. A resolved JSON path works the same way. Writable
+projections can produce fresh objects on every read, so they compare by value.
+Authoring and lazy views also compare by value to avoid signing, stamping or
+constructing storage for an unchanged result. A one-way transformation is
+read-only and refuses CAS along with all other writes.
+
+Transaction commit and fork publication reconcile by value. Once the result is
+chosen, unchanged map and Index branches reuse the destination's cells, even
+when the edit came from an independent copy. Replacing one value under an
+existing key retains the exact sibling references at every level. If a changed
+result already shares those references, the holder keeps the prepared root.
+The common base has no representation preference.
 
 These are the Java guarantees for [CAD035 representation precedence](https://docs.convex.world/docs/cad/cursors#representation-precedence).
 Precedence follows the operation. The destination is senior during publication,
@@ -182,9 +177,6 @@ path preserves the exact stored key, even if another key addresses the same slot
 
 A prepared edit retains the chosen result's exact keys and presence, including
 explicit nils. Vectors, sets and records are whole values at this level.
-A path write preserves its siblings. A changed whole replacement by `set` or
-a constant update function supplies its own interior. An update function using
-its input runs again on the current cells after a failed installation.
 
 A cursor and its forks must use [compatible store references](https://docs.convex.world/docs/cad/stores#references-and-store-identity).
 Transfer a foreign value into the receiving store before incorporating it.
@@ -195,8 +187,8 @@ The cursor has no store of its own and does no implicit transfer.
 Persisting a value builds new cells and leaves the ones it was given as they are.
 On an Etch store the new cells reach their children through soft references, so
 stored data can leave memory; the original cells keep strong references to theirs.
-The two values are equal, so only memory use tells them apart. Stored data is
-released only once whoever holds the value has switched to the new cells: a holder
+The two values are equal, though CAS distinguishes their references. Stored data
+is released only once whoever holds the value has switched to the new cells: a holder
 left on the original keeps the whole tree in memory, however much of it is stored.
 
 A `Persister` persists any value, not only a cursor's: every store is one, and a
@@ -213,10 +205,10 @@ replacing the baseline only if no sync has moved it meanwhile.
 Views hold no value of their own, so a view persists the value at its own place. It
 hands its source the persister narrowed to that place, and the cursor that holds the
 value switches to the persisted cells there and keeps the cells it holds everywhere
-else. To persist a whole working copy, persist the cursor that holds it. This travels
-as a persist, never as a write, because a write of an equal value changes nothing: a
-signed view keeps its key and signature and calls no signer, a stamped view keeps its
-timestamp, and a place that does not exist is not constructed. A projection, whose
+else. To persist a whole working copy, persist the cursor that holds it. Persistence
+preserves the value through each view. A signed view keeps its key and signature
+and calls no signer. A stamped view keeps its timestamp. An absent location
+stays absent. A projection, whose
 write is a supplied function, stores its value and leaves its source as it is. A
 read-only view refuses to persist, as it refuses any write.
 
@@ -473,9 +465,7 @@ claim on an enclosing boundary or the root stops writes through it too. A write 
 reaches a claimed boundary's storage without passing through it, such as a
 whole-container commit over one of its regions, or a write the claiming thread makes
 outside its draft, is merged into the claimed commit as a fork's sync is; the commit
-fails where that merge refuses it, or where there is no merge. Without a claim, each
-read or compare-and-set of the root adds one type check, and nothing is recorded per
-transaction.
+fails where that merge refuses it, or where there is no merge. An unclaimed root can swap a matching reference in one atomic operation.
 
 Transactions and forks take the claims they need; application code takes none
 directly. A callback that writes through another fork or boundary while holding a

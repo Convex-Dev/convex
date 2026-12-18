@@ -5,11 +5,9 @@ import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
-import convex.core.data.Maps;
 import convex.core.exceptions.StoreException;
 import convex.core.lang.RT;
 import convex.core.store.Persister;
-import convex.core.util.Utils;
 
 /**
  * Atomic read/write access to one immutable CVM value.
@@ -149,6 +147,7 @@ public abstract class ACursor<V extends ACell> {
 
 	/**
 	 * Atomically sets the cursor to the new value and returns the old value.
+	 * Like {@link #set(ACell)}, this keeps the cells held for an equal value.
 	 *
 	 * @param newValue New value to set
 	 * @return Previous value before the update
@@ -156,24 +155,34 @@ public abstract class ACursor<V extends ACell> {
 	public abstract V getAndSet(V newValue);
 
 	/**
-	 * Atomically writes {@code newValue} if the current value equals {@code expected}, by value.
-	 * Unchanged map and Index branches keep the current value's cells, whichever
-	 * equivalent representation the caller used for {@code expected}.
+	 * Tests whether a CAS matches or an update can keep its input. A view may
+	 * match by value if reads can produce fresh objects. Paths inherit the rule
+	 * for any cells reached through their source.
+	 */
+	protected boolean matches(ACell actual,ACell expected) {
+		return actual==expected;
+	}
+
+	/**
+	 * Atomically writes {@code newValue} if the current value matches {@code expected}.
+	 * Roots, forks and paths into them compare the reference by {@code ==}.
+	 * Persistence may replace that reference while preserving its value.
+	 * Computed views and paths through them compare by CVM value by default.
+	 * For a caller-defined condition use {@link #updateAndGet}.
 	 *
-	 * @param expected Value expected
+	 * @param expected Expected value at this location
 	 * @param newValue Value to write
-	 * @return true if the value equalled {@code expected}; false if it differed, leaving it unchanged
+	 * @return Whether the comparison matched
 	 * @throws ReadOnlyCursorException If this cursor is read-only
 	 * @throws convex.lattice.PathWriteException If this cursor has nowhere to write
 	 */
 	public boolean compareAndSet(V expected, V newValue) {
-		V before=getAndUpdate(current -> Utils.equals(current,expected)
-				? Maps.preferRepresentation(current,newValue) : current);
-		return Utils.equals(before,expected);
+		V before=getAndUpdate(current -> matches(current,expected)?newValue:current);
+		return matches(before,expected);
 	}
 
 	/**
-	 * Sets the cursor to the new value.
+	 * Sets the cursor to the new value, keeping the cells held for an equal value.
 	 *
 	 * <p>The write is immediately visible to subsequent reads. For concurrent
 	 * updates where you need to read-modify-write, use {@link #updateAndGet}
@@ -201,11 +210,8 @@ public abstract class ACursor<V extends ACell> {
 	}
 
 	/**
-	 * Atomically updates the value and returns the old value.
-	 *
-	 * <p>The update function is applied to the current value to produce the new value.
-	 * The function may be called multiple times if concurrent updates cause CAS failures,
-	 * so it should be side-effect free. An absent value is passed as null.</p>
+	 * Atomically updates the value and returns the value seen by the successful
+	 * attempt. The same callback rules apply as for {@link #updateAndGet}.
 	 *
 	 * @param updateFunction Function to compute new value from current value
 	 * @return Value before the update was applied
@@ -213,10 +219,12 @@ public abstract class ACursor<V extends ACell> {
 	public abstract V getAndUpdate(UnaryOperator<V> updateFunction);
 
 	/**
-	 * Atomically updates the value and returns the new value.
+	 * Atomically updates the value and returns the result at this location.
 	 *
-	 * <p>The update function is applied to the current value to produce the new value.
-	 * The function may be called multiple times if concurrent updates cause CAS failures,
+	 * <p>The caller can test a condition and compute a replacement in one function.
+	 * Return the input to leave it unchanged. Storage installs a distinct result
+	 * even when equal. Transformed views can retain an equal value.
+	 * The function may run again on a fresh snapshot, including after persistence,
 	 * so it should be side-effect free. An absent value is passed as null.</p>
 	 *
 	 * @param updateFunction Function to compute new value from current value

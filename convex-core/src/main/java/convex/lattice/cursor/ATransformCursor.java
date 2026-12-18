@@ -86,10 +86,21 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 			if (entry!=null) {
 				ACell previous=entry.getValue();
 				if (previous==value) return parent;
-				if (Utils.equals(previous,value)) return entries.assocEntry(entry.withValue(value));
+				if (entry.getKey()==key || Utils.equals(previous,value)) return entries.assocEntry(entry.withValue(value));
 			}
 		}
 		return parent.assoc(key,value);
+	}
+
+	// A view can compute a fresh object on each read. Equal results must not
+	// create lazy storage, sign again or acquire a new timestamp.
+	@Override protected boolean matches(ACell actual,ACell expected) {
+		return Utils.equals(actual,expected);
+	}
+
+	/** A path into the source uses the same matching rule as the source. */
+	protected final boolean sourceMatches(ACell actual,ACell expected) {
+		return base.matches(actual,expected);
 	}
 
 	/** Builds one source update, which leaves the source as it is when the view is unchanged. */
@@ -98,12 +109,20 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 			requireWritable(current);
 			V previous=view(current);
 			V next=action.apply(previous);
-			return Utils.equals(previous,next)?current:write(current,next);
+			return matches(previous,next)?current:write(current,next);
 		};
 	}
 
-	@Override public void set(V value) { base.getAndUpdate(sourceUpdate(previous -> value)); }
-	@Override public V getAndSet(V value) { return getAndUpdate(previous -> value); }
+	/** Unconditional setters keep equal cells, including on paths into storage. */
+	private UnaryOperator<S> sourceSet(V value) {
+		return current -> {
+			requireWritable(current);
+			return Utils.equals(view(current),value)?current:write(current,value);
+		};
+	}
+
+	@Override public void set(V value) { base.getAndUpdate(sourceSet(value)); }
+	@Override public V getAndSet(V value) { return view(base.getAndUpdate(sourceSet(value))); }
 
 	@Override public V getAndUpdate(UnaryOperator<V> action) {
 		return view(base.getAndUpdate(sourceUpdate(action)));

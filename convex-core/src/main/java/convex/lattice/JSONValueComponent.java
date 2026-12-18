@@ -127,6 +127,10 @@ public class JSONValueComponent<V extends ACell> extends ValueComponent<V> {
 			this.positions=positions;
 		}
 
+		@Override protected boolean matches(ACell actual,ACell expected) {
+			return sourceMatches(actual,expected);
+		}
+
 		@Override protected Object viewValue(ACell stored) {
 			ACell current=stored;
 			for (int i=0; i<keys.length; i++) {

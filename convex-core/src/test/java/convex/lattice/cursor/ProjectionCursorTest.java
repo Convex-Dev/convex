@@ -45,6 +45,22 @@ class ProjectionCursorTest {
 		assertEquals(CVMLong.TWO,root.get().get(OTHER));
 	}
 
+	@Test void aComputedPathCanMatchFreshValuesOnlyThroughAWritableProjection() {
+		var root=Root.create(CVMLong.ZERO);
+		var view=ProjectionCursor.<CVMLong,AHashMap<Keyword,ACell>>create(root,
+			v -> Maps.of(VALUE,Maps.of(OTHER,v)),(v,map) -> (CVMLong)((AHashMap<?,?>)map.get(VALUE)).get(OTHER));
+		var path=view.path(VALUE);
+		var expected=path.get();
+		assertNotSame(expected,path.get());
+		assertTrue(path.compareAndSet(expected,Maps.of(OTHER,CVMLong.ONE)));
+		assertSame(CVMLong.ONE,root.get());
+
+		var readOnly=new Transformer<>(root,v -> Maps.of(VALUE,v));
+		assertThrows(ReadOnlyCursorException.class,() -> readOnly.compareAndSet(readOnly.get(),Maps.empty()));
+		assertThrows(ReadOnlyCursorException.class,() -> readOnly.path(VALUE).compareAndSet(CVMLong.ONE,CVMLong.TWO));
+		assertSame(CVMLong.ONE,root.get());
+	}
+
 	@Test void failedProjectionWriteCannotPublishOrAdvanceForkBaseline() {
 		var root=Root.create(CVMLong.ZERO);
 		AtomicBoolean reject=new AtomicBoolean(true);

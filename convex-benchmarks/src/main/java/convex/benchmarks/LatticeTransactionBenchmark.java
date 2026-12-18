@@ -54,15 +54,13 @@ public class LatticeTransactionBenchmark {
 
 	@Benchmark public boolean identicalCAS() { return root.compareAndSet(base,base); }
 
-	@Benchmark public boolean singleChildCAS() {
-		root.set(base);
-		return root.compareAndSet(base,edited);
+	@Benchmark public boolean replacingCAS() {
+		var current=root.get();
+		return root.compareAndSet(current,current==base?independent:base);
 	}
 
-	@Benchmark public boolean independentEditCAS() {
-		root.set(base);
-		return root.compareAndSet(base,independent);
-	}
+	@Benchmark public ACell singleChildPreference() { return Maps.preferRepresentation(base,edited); }
+	@Benchmark public ACell independentEditPreference() { return Maps.preferRepresentation(base,independent); }
 
 	// One edited child and one sibling at each level. Only the bottom
 	// sibling differs in representation in the second prepared edit.
@@ -77,15 +75,8 @@ public class LatticeTransactionBenchmark {
 	private final AHashMap<ACell,ACell> shared=path(sibling,CVMLong.ONE);
 	private final AHashMap<ACell,ACell> copied=path(Maps.of(0,0),CVMLong.ONE);
 
-	@Benchmark public boolean sharedPathCAS() {
-		root.set(original);
-		return root.compareAndSet(original,shared);
-	}
-
-	@Benchmark public boolean copiedSiblingCAS() {
-		root.set(original);
-		return root.compareAndSet(original,copied);
-	}
+	@Benchmark public ACell sharedPathPreference() { return Maps.preferRepresentation(original,shared); }
+	@Benchmark public ACell copiedSiblingPreference() { return Maps.preferRepresentation(original,copied); }
 
 	private static CVMLong toggle(CVMLong value) {
 		return value.longValue()==0?CVMLong.ONE:CVMLong.ZERO;

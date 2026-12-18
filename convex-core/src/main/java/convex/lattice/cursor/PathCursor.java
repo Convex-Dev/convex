@@ -44,6 +44,10 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 		return new PathCursor<>(base,path);
 	}
 
+	@Override protected boolean matches(ACell actual,ACell expected) {
+		return sourceMatches(actual,expected);
+	}
+
 	@Override protected Object viewValue(ACell stored) {
 		return CursorValues.at(stored,path);
 	}

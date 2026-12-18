@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -80,6 +81,37 @@ public class LatticeCursorTest {
 		MaxLattice lattice = MaxLattice.INSTANCE;
 		Root<AInteger> root = Cursors.root(null);
 		doIntCursorTest(root);
+	}
+
+	@Test
+	public void testIdentityCASInstallsExactlyTheSuppliedObject() {
+		var first=Maps.of(1,2);
+		var copy=Maps.of(1,2);
+		assertEquals(first,copy);
+		assertNotSame(first,copy);
+		var root=Cursors.root(first);
+		assertFalse(root.compareAndSet(copy,null));
+		assertSame(first,root.get());
+		assertTrue(root.compareAndSet(first,copy));
+		assertSame(copy,root.get());
+		assertTrue(root.compareAndSet(copy,null));
+		assertNull(root.get());
+		assertTrue(root.compareAndSet(null,first));
+		assertSame(first,root.get());
+	}
+
+	@Test
+	public void testIdentityCASOnForkOnlyChangesWorkingStorage() {
+		var original=Maps.of(1,2);
+		var root=Cursors.root(original);
+		var fork=root.fork();
+		var edit=Maps.of(1,3);
+		assertFalse(fork.compareAndSet(Maps.of(1,2),edit));
+		assertTrue(fork.compareAndSet(original,edit));
+		assertSame(edit,fork.get());
+		assertSame(original,root.get());
+		assertEquals(edit,fork.reconcile((base,mine,theirs) -> fail("Only the working value changed")));
+		assertEquals(edit,root.get());
 	}
 
 	@Test

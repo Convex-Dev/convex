@@ -7,7 +7,6 @@ import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
-import convex.core.data.Maps;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
 
@@ -20,14 +19,9 @@ import convex.core.util.Utils;
  * for one thread, so another thread's write that would change the value waits for
  * the release. Reads never wait.</p>
  *
- * <p>Every operation decides by value. A write of a value equal to the one held
- * changes nothing and keeps the cells held, so a copy built elsewhere never displaces
- * persisted cells. Two operations replace the cells held with equal ones on purpose:
- * {@link #persist}, and a fork adopting its destination. Which object is held is
- * otherwise this class's own business: atomic updates, compare-and-set and persist
- * all replace it through {@link #install}, so an update that finds the cells switched
- * beneath it runs again on the new ones, and a subclass can observe or interleave
- * every attempt there.</p>
+ * <p>Compare-and-set matches the exact reference read. Atomic updates retry on
+ * fresh cells if the reference changes before installation, including when
+ * persistence replaces the object with an equal one.</p>
  *
  * @param <V> Value type
  */
@@ -97,9 +91,8 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 	}
 
 	/**
-	 * Replaces the object held, if it is still exactly {@code held}. This is the one
-	 * place a changed write lands, and the only test of object identity: a caller that
-	 * fails here looks again, by value.
+	 * Installs the supplied object only if the root still holds the exact reference
+	 * read by the caller. A claim can wrap that reference without changing it.
 	 *
 	 * @param held Object the caller read
 	 * @param next Object to hold in its place
@@ -107,12 +100,13 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 	 */
 	protected boolean install(V held,V next) {
 		for (;;) {
-			Object current=state.get();
-			if (!(current instanceof Claimed claimed)) return state.compareAndSet(held,next);
-			if (claimed.value!=held) return false;
-			if (claimed.claim.blocks(claimed.value,next)) {
+			Object current=state.compareAndExchange(held,next);
+			if (current==held) return true;
+			// Taking a claim wraps the same object. Only a change of object fails the CAS.
+			if (!(current instanceof Claimed claimed) || claimed.value!=held) return false;
+			if (claimed.claim.blocks(held,next)) {
 				claimed.claim.awaitRelease();
-			} else if (state.compareAndSet(current,new Claimed(next,claimed.claim))) {
+			} else if (state.compareAndSet(current,held==next?current:new Claimed(next,claimed.claim))) {
 				return true;
 			}
 		}
@@ -120,14 +114,7 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 
 	@Override
 	public boolean compareAndSet(V expected,V newValue) {
-		// Inline the update to avoid capturing a function on each CAS. Preference
-		// returns held for every equal value, so no second value comparison is needed.
-		for (;;) {
-			V held=get();
-			if (!Utils.equals(held,expected)) return false;
-			V next=Maps.preferRepresentation(held,newValue);
-			if (next==held || install(held,next)) return true;
-		}
+		return install(expected,newValue);
 	}
 
 	@Override
@@ -135,7 +122,7 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 		for (;;) {
 			V held=get();
 			V next=updateFunction.apply(held);
-			if (Utils.equals(held,next) || install(held,next)) return held;
+			if (held==next || install(held,next)) return held;
 		}
 	}
 
@@ -144,16 +131,13 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 		for (;;) {
 			V held=get();
 			V next=updateFunction.apply(held);
-			if (Utils.equals(held,next)) return held;
-			if (install(held,next)) return next;
+			if (held==next || install(held,next)) return next;
 		}
 	}
 
 	/**
-	 * Replaces the cells held with the equal ones the persister returns. This is not
-	 * a write: the value does not change, so it is never an unchanged write to skip,
-	 * and it proceeds during a claim. An edit landing meanwhile makes it persist the
-	 * edited value instead.
+	 * Installs the equal cells the persister returns, even during a claim.
+	 * An edit landing meanwhile makes it persist the edited value instead.
 	 */
 	@Override
 	public V persist(Persister persister) throws IOException {
@@ -216,12 +200,8 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 			return Thread.currentThread()==owner;
 		}
 
-		/**
-		 * Whether a write replacing the value held must wait: any change by another
-		 * thread does. Compares by value, as a transaction does: an equal value in new
-		 * cells, such as the persisted form of the same data, is no change. It proceeds,
-		 * and is the value the root then holds.
-		 */
+		// A claim reserves the value. Equal replacements, including persistence,
+		// can proceed even while another thread holds the claim.
 		boolean blocks(Object held,Object next) {
 			return !isOwnedByCaller() && !Utils.equals(held,next);
 		}
