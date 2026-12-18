@@ -71,9 +71,12 @@ public abstract class ALazyCursor<V extends ACell> extends ATransformCursor<V,AC
 		return viewValue((stored==MISSING)?null:(ACell)stored);
 	}
 
+	/** A readable field need not support a write through its container. */
+	Object locateForWrite(ACell stored) { return locate(stored); }
+
 	/** A location that cannot be constructed leaves nowhere to write, whatever the value. */
 	@Override protected final void requireWritable(ACell stored) {
-		if (locate(stored)==MISSING) construct(stored,defaultValue);
+		if (locateForWrite(stored)==MISSING) construct(stored,defaultValue);
 	}
 
 	@Override protected final ACell write(ACell current,V value) {
@@ -87,7 +90,7 @@ public abstract class ALazyCursor<V extends ACell> extends ATransformCursor<V,AC
 	 */
 	@SuppressWarnings("unchecked")
 	@Override protected ACell persistIn(ACell stored,Persister persister) throws IOException {
-		Object found=locate(stored);
+		Object found=locateForWrite(stored);
 		if (found==MISSING || found==null) return stored;
 		V value=(V)found;
 		V persisted=persister.persist(value);

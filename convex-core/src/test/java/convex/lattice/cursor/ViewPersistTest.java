@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ABlobLike;
@@ -36,6 +38,8 @@ import convex.core.data.Blobs;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
+import convex.core.data.Ref;
+import convex.core.data.RefSoft;
 import convex.core.data.Sets;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
@@ -43,6 +47,7 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.core.store.AStore;
+import convex.core.store.MemoryStore;
 import convex.core.store.Persister;
 import convex.lattice.JSONValueComponent;
 import convex.test.Persisters;
@@ -87,6 +92,53 @@ public class ViewPersistTest {
 	private static <T> T result(Future<T> work) {
 		try { return work.get(10,TimeUnit.SECONDS); }
 		catch (Exception e) { throw new AssertionError(e); }
+	}
+
+	/** Simulate collection of an intermediate map without relying on GC timing. */
+	private static final class Evictable extends RefSoft<ACell> {
+		Evictable(AStore store,ACell value) {
+			super(store,value,value.getHash(),Ref.PERSISTED);
+		}
+		void evict() { softRef.clear(); }
+	}
+
+	private static AHashMap<ACell,ACell> branch() {
+		AHashMap<ACell,ACell> branch=Maps.of(A,CVMLong.create(10000));
+		for (int i=0;i<8;i++) branch=branch.assoc(CVMLong.create(i),Blobs.createRandom(new Random(i),512));
+		return branch;
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings={"compareAndSet","getAndUpdate","getAndSet"})
+	void clearingAnOldAncestorAfterTheSwapCannotChangeTheResult(String operation) throws IOException {
+		var memory=new MemoryStore();
+		var reloaded=memory.persist(branch());
+		var original=branch();
+		assertFalse(original.isEmbedded());
+		assertEquals(original,reloaded);
+		assertNotSame(original.get(A),reloaded.get(A));
+		var ancestor=new Evictable(memory,original);
+		AHashMap<ACell,ACell> top=Maps.of(B,original);
+		top=top.updateRefs(ref -> ref.getValue()==original ? ancestor : ref);
+		assertSame(ancestor,top.getEntry(B).getValueRef());
+
+		var root=new Root<>(top) {
+			@Override protected boolean install(AHashMap<ACell,ACell> held,AHashMap<ACell,ACell> next) {
+				boolean installed=super.install(held,next);
+				if (installed) ancestor.evict();
+				return installed;
+			}
+		};
+		var path=root.<CVMLong>path(B,A);
+		var read=path.get();
+		switch (operation) {
+			case "compareAndSet" -> assertTrue(path.compareAndSet(read,CVMLong.ONE));
+			case "getAndUpdate" -> assertSame(read,path.getAndUpdate(current -> CVMLong.ONE));
+			case "getAndSet" -> assertSame(read,path.getAndSet(CVMLong.ONE));
+			default -> throw new AssertionError(operation);
+		}
+		assertSame(CVMLong.ONE,path.get());
+		assertNotSame(read,((AHashMap<?,?>)top.get(B)).get(A));
 	}
 
 	@Test void persistingAtAnIndexAliasPreservesTheStoredKeyAndSignature() throws IOException {

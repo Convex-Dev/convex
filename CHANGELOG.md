@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep path CAS results correct when an old branch is reloaded. Generic record fields are read-only to preserve record types. ([Cursor paths](convex-core/docs/LATTICE_CURSOR_DESIGN.md#atomic-operations-and-paths))
 - Cursor `compareAndSet` on storage and its paths now matches by reference. Atomic update functions can install equal copies. Transactions and fork publication retain unchanged destination branches. ([Cursor design](convex-core/docs/LATTICE_CURSOR_DESIGN.md#values-and-the-cells-that-hold-them))
 - Keep a mail receipt once accepted, even after its signer is no longer authorised, instead of letting a redelivered envelope replace it. ([Lattice mail](docs/proposals/lattice-mail.md#merge-rule))
 - Report a conflict when a forked queue, topic or message queue syncs after entries were also appended at its destination, instead of dropping one side's entries. ([CAD040](https://docs.convex.world/docs/cad/lattice_queue))

@@ -70,6 +70,19 @@ presence checks return false.
 use `PathCursor.assocExisting` to rebuild existing ancestors atomically. A plain
 path write through a signed envelope is refused with `IllegalArgumentException`.
 
+Generic paths can read fields of a CVM record such as `AccountStatus`. Writing
+through the record throws `ReadOnlyCursorException`, including for a lazy field
+or a resolved JSON path. A getter can compute a fresh object on each read, and
+ordinary association can turn the record into a map. You can replace the whole
+record or supply a typed projection whose writer preserves the record type.
+
+```java
+Root<AccountStatus> account = Root.create(initial);
+var balance = ProjectionCursor.create(account,
+    a -> CVMLong.create(a.getBalance()),
+    (a, value) -> a.withBalance(value.longValue()));
+```
+
 A write lands only where the cursor's place exists. For a path that is where its
 `exists()` is true: a path whose entry or any container above it is missing throws
 `PathWriteException`, and so does a write to a container that cannot hold its key,
@@ -138,6 +151,10 @@ on success, even an equal copy. A sibling edit can change the root while
 leaving the child reference intact. A path CAS can still succeed in that case.
 Persistence can change the child reference without changing its value, causing
 CAS to fail. Read again and rebuild the edit against that snapshot before retrying.
+
+`getAndUpdate` and `getAndSet` return the exact object observed on the successful
+attempt. Reloading a soft reference in the old tree after publication cannot
+change this result or the success reported by `compareAndSet`.
 
 `updateAndGet` and `getAndUpdate` perform that retry for the caller. Returning
 the input keeps it. Returning a different reference replaces it, even when equal.

@@ -2,6 +2,7 @@ package convex.lattice.cursor;
 
 import convex.core.data.ACell;
 import convex.core.data.ADataStructure;
+import convex.core.data.ARecord;
 import convex.core.data.type.AType;
 
 /**
@@ -64,6 +65,11 @@ public final class LazyCursor<V extends ACell> extends ALazyCursor<V> {
 			throw new IllegalStateException("Lazy location holds a value of another type than its default");
 		}
 		return value;
+	}
+
+	@Override Object locateForWrite(ACell stored) {
+		if (stored instanceof ARecord<?,?>) throw new ReadOnlyCursorException();
+		return locate(stored);
 	}
 
 	@Override protected ACell construct(ACell stored,V value) {

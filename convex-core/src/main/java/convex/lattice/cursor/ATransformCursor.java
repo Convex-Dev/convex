@@ -103,29 +103,47 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 		return base.matches(actual,expected);
 	}
 
-	/** Builds one source update, which leaves the source as it is when the view is unchanged. */
-	private UnaryOperator<S> sourceUpdate(UnaryOperator<V> action) {
-		return current -> {
-			requireWritable(current);
-			V previous=view(current);
-			V next=action.apply(previous);
-			return matches(previous,next)?current:write(current,next);
+	/**
+	 * Retain the object seen by the last attempt. Reading the old source again
+	 * after publication can reload a soft ancestor and return an equal copy,
+	 * making an identity CAS report failure after it actually wrote.
+	 */
+	private abstract static class SourceUpdate<S extends ACell,V> implements UnaryOperator<S> {
+		V previous;
+
+		final V applyTo(ACursor<S> base) {
+			base.getAndUpdate(this);
+			return previous;
+		}
+	}
+
+	private SourceUpdate<S,V> sourceUpdate(UnaryOperator<V> action) {
+		return new SourceUpdate<>() {
+			@Override public S apply(S current) {
+				requireWritable(current);
+				previous=view(current);
+				V next=action.apply(previous);
+				return matches(previous,next)?current:write(current,next);
+			}
 		};
 	}
 
 	/** Unconditional setters keep equal cells, including on paths into storage. */
-	private UnaryOperator<S> sourceSet(V value) {
-		return current -> {
-			requireWritable(current);
-			return Utils.equals(view(current),value)?current:write(current,value);
+	private SourceUpdate<S,V> sourceSet(V value) {
+		return new SourceUpdate<>() {
+			@Override public S apply(S current) {
+				requireWritable(current);
+				previous=view(current);
+				return Utils.equals(previous,value)?current:write(current,value);
+			}
 		};
 	}
 
-	@Override public void set(V value) { base.getAndUpdate(sourceSet(value)); }
-	@Override public V getAndSet(V value) { return view(base.getAndUpdate(sourceSet(value))); }
+	@Override public void set(V value) { sourceSet(value).applyTo(base); }
+	@Override public V getAndSet(V value) { return sourceSet(value).applyTo(base); }
 
 	@Override public V getAndUpdate(UnaryOperator<V> action) {
-		return view(base.getAndUpdate(sourceUpdate(action)));
+		return sourceUpdate(action).applyTo(base);
 	}
 
 	@Override public V updateAndGet(UnaryOperator<V> action) {
@@ -167,7 +185,9 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	protected S persistIn(S stored,Persister persister) throws IOException {
 		if (stored==null) return null;
 		Object found=viewValue(stored);
-		if (found==MISSING || found==null) return stored;
+		if (found==MISSING) return stored;
+		requireWritable(stored);
+		if (found==null) return stored;
 		V value=(V)found;
 		V persisted=persister.persist(value);
 		return (persisted==value)?stored:write(stored,persisted);

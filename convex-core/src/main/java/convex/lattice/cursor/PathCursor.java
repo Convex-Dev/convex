@@ -5,6 +5,7 @@ import java.util.Objects;
 
 import convex.core.data.ACell;
 import convex.core.data.ADataStructure;
+import convex.core.data.ARecord;
 import convex.core.data.SignedData;
 import convex.core.lang.RT;
 import convex.core.util.Utils;
@@ -17,8 +18,8 @@ import convex.lattice.PathWriteException;
  * nil. Optional reads handle absence explicitly. Changed writes rebuild existing ancestors.
  * Any write where the entry does not exist, or to a container that cannot hold its key,
  * throws {@link convex.lattice.PathWriteException} at that key.
- * Update functions receive the actual
- * value, including null; components supply any defaults or construction logic.
+ * Generic record fields are read-only. Use a typed projection to rebuild a record.
+ * Update functions receive the actual value, including null.
  * Atomic operations, unchanged-write handling and claims come from
  * {@link ATransformCursor}.</p>
  *
@@ -80,6 +81,7 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 	 * @throws PathWriteException If a container is absent, is not a data structure or
 	 *         cannot hold its key
 	 * @throws IllegalArgumentException If a container is a signed envelope
+	 * @throws ReadOnlyCursorException If a container is another record
 	 */
 	@SuppressWarnings("unchecked")
 	public static <T extends ACell> T assocExisting(ACell data,ACell value,ACell... keys) {
@@ -106,6 +108,9 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 			throw new IllegalArgumentException(
 				"Cannot write through a signed envelope at depth "+i+": wrap the owner's slot with SignedCursor.create");
 		}
+		// ARecord.assoc converts the record to a map. Only a type-specific
+		// write can rebuild it while preserving the record's invariants.
+		if (data instanceof ARecord<?,?>) throw new ReadOnlyCursorException();
 		if (!(data instanceof ADataStructure<?> struct)) {
 			throw new PathWriteException(
 				"Cannot write a key into "+Utils.getClassName(data)+", which is not a data structure",keys,i);

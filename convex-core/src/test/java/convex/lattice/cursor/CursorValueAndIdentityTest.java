@@ -1,9 +1,12 @@
 package convex.lattice.cursor;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.util.Random;
 import java.util.function.BiConsumer;
@@ -14,13 +17,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import convex.core.cvm.AccountStatus;
+import convex.core.cvm.Keywords;
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.Blobs;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
+import convex.core.data.Strings;
+import convex.core.data.prim.CVMLong;
+import convex.lattice.JSONValueComponent;
+import convex.test.Persisters;
 
 /** Reference matching on storage, and value matching at a view or during reconciliation. */
 public class CursorValueAndIdentityTest {
@@ -131,6 +141,62 @@ public class CursorValueAndIdentityTest {
 		writer.write.accept(cursor,copy);
 
 		assertSame(storage.byIdentity && writer.replaceEqual ? copy : held,cursor.get());
+	}
+
+	@Test void getAndUpdateReturnsTheObjectFromTheWinningAttempt() {
+		var first=blob(1);
+		var copy=blob(1);
+		AHashMap<Keyword,ACell> initial=Maps.of(KEY,first);
+		var root=new Root<>(initial) {
+			@Override protected boolean install(AHashMap<Keyword,ACell> held,AHashMap<Keyword,ACell> next) {
+				if (held==initial) assertTrue(super.install(held,held.assoc(KEY,copy)));
+				return super.install(held,next);
+			}
+		};
+		var path=root.<ABlob>path(KEY);
+		var next=blob(2);
+		assertSame(copy,path.getAndUpdate(current -> next));
+		assertSame(next,path.get());
+	}
+
+	@ParameterizedTest
+	@ValueSource(longs={1,256,10000})
+	void genericRecordFieldsAreReadOnlyRegardlessOfNumberCaching(long amount) {
+		var account=AccountStatus.create(0,amount,null);
+		var root=Root.create(account);
+		var field=root.<CVMLong>path(Keywords.BALANCE);
+		var balance=field.get();
+		assertEquals(amount,balance.longValue());
+		assertThrows(ReadOnlyCursorException.class,() -> field.compareAndSet(balance,CVMLong.TWO));
+		assertThrows(ReadOnlyCursorException.class,() -> field.compareAndSet(null,null));
+		assertThrows(ReadOnlyCursorException.class,() -> field.getAndSet(balance));
+		assertThrows(ReadOnlyCursorException.class,() -> field.updateAndGet(v -> fail("Read-only")));
+		var never=Persisters.after(v -> fail("Read-only"),Persisters.UNCHANGED);
+		assertThrows(ReadOnlyCursorException.class,() -> field.persist(never));
+		assertThrows(ReadOnlyCursorException.class,() -> root.assoc(Keywords.BALANCE,CVMLong.TWO));
+		var lazy=LazyCursor.<CVMLong>create(root,Keywords.BALANCE);
+		assertEquals(balance,lazy.get());
+		assertThrows(ReadOnlyCursorException.class,() -> lazy.compareAndSet(null,null));
+		assertThrows(ReadOnlyCursorException.class,() -> lazy.set(CVMLong.TWO));
+		assertThrows(ReadOnlyCursorException.class,() -> lazy.persist(never));
+		assertSame(account,root.get());
+
+		var typed=ProjectionCursor.create(root,a -> CVMLong.create(a.getBalance()),
+			(a,value) -> a.withBalance(value.longValue()));
+		assertTrue(typed.compareAndSet(balance,CVMLong.TWO));
+		assertEquals(2,root.get().getBalance());
+	}
+
+	@Test void aRecordCanBeReplacedAsAWholeButNotEditedThroughAnEnclosingMap() {
+		var account=AccountStatus.create(0,256,null);
+		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.of(KEY,account));
+		assertThrows(ReadOnlyCursorException.class,() -> root.path(KEY,Keywords.BALANCE).set(CVMLong.ONE));
+		assertThrows(ReadOnlyCursorException.class,() -> root.assocIn(CVMLong.ONE,KEY,Keywords.BALANCE));
+		var json=new JSONValueComponent<>(root).resolve(Strings.create("key"),Strings.create("balance"));
+		assertThrows(ReadOnlyCursorException.class,() -> json.persist(Persisters.UNCHANGED));
+		var next=account.withBalance(42);
+		assertTrue(root.path(KEY).compareAndSet(account,next));
+		assertSame(next,root.get(KEY));
 	}
 
 	@Test void nestedPathCASChecksTheChildAfterASiblingEditAndAnEqualReplacement() {
