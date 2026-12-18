@@ -17,7 +17,7 @@ import convex.core.data.ACell;
  * @param <V> Value type
  */
 @FunctionalInterface
-public interface ThreeWayMerge<V extends ACell> {
+public interface ThreeWayMerge<V extends ACell> extends convex.core.util.ThreeWayMerge<V> {
 
 	/**
 	 * @param base Value both sides last agreed on, or null if there was none

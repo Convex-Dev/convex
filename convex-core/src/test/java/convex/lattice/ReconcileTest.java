@@ -18,6 +18,7 @@ import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Sets;
+import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.ReadOnlyCursorException;
@@ -132,6 +133,32 @@ class ReconcileTest {
 		assertEquals(1,inputs.size());
 		assertSame(copy,inputs.getFirst());
 		assertSame(THEIRS,root.get());
+	}
+
+	@Test void aRegionKeepsTheEntireChosenEntryWhenKeysShareAnIndexSlot() {
+		var alias=Strings.create("a");
+		assertTrue(Index.keyMatch(A,alias));
+		for (ACell key:List.of(A,alias)) {
+			Index<Keyword,ACell> base=Index.<Keyword,ACell>none().assoc(key,ONE);
+			var root=Root.create(base);
+			var fork=root.fork();
+			fork.set(base.assoc(A,OURS));
+			var stored=base.assoc(key==A?alias:A,THEIRS);
+			root.set(stored);
+			// No child serves this slot. Keep the destination entry exactly.
+			assertSame(stored,new Regions(fork).sync());
+		}
+	}
+
+	@Test void changingOnlyAnIndexKeySurvivesAnUnrelatedConcurrentEdit() {
+		Index<Keyword,ACell> base=Index.of(A,ONE);
+		var root=Root.create(base);
+		var fork=root.fork();
+		var own=base.assoc(Strings.create("a"),ONE);
+		assertNotEquals(own,base);
+		fork.set(own);
+		root.set(base.assoc(B,THEIRS));
+		assertEquals(own.assoc(B,THEIRS),new Regions(fork).sync());
 	}
 
 	@Test void aComponentCanRemoveTheWholeMapAfterAnEqualReplacement() {

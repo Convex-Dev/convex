@@ -380,11 +380,12 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 	@Override
 	protected Index<Keyword,ACell> reconcile(Index<Keyword,ACell> base,Index<Keyword,ACell> own,Index<Keyword,ACell> other) {
 		if (Utils.equals(other,base)) return own;
-		return reconcileEntries(base,own,other,(key,was,mine,theirs) -> {
-			// Stored keys are whatever blob-like cells arrived, not necessarily Keywords
-			Region region=served((ABlobLike<?>)(ACell)key);
+		return reconcileEntries(base,own,other,(was,mine,theirs) -> {
+			var slot=theirs!=null?theirs:mine!=null?mine:was;
+			// A string or blob may occupy a keyword's slot. Preserve the actual stored key.
+			Region region=served((ABlobLike<?>)(ACell)slot.getKey());
 			if (region==null) return theirs;
-			return MapEntry.create(key,region.reconcile(value(was),value(mine),value(theirs)));
+			return slot.withValue(region.reconcile(value(was),value(mine),value(theirs)));
 		});
 	}
 

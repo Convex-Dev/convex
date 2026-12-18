@@ -18,6 +18,7 @@ import convex.core.exceptions.TODOException;
 import convex.core.lang.RT;
 import convex.core.util.ErrorMessages;
 import convex.core.util.MergeFunction;
+import convex.core.util.ThreeWayMerge;
 import convex.core.util.Utils;
 
 /**
@@ -433,6 +434,62 @@ public abstract class AMap<K extends ACell, V extends ACell> extends ADataStruct
 		ArrayList<V> al = new ArrayList<V>(len);
 		accumulateValues(al);
 		return Vectors.create(al);
+	}
+
+	/**
+	 * Applies the changes from base to own to this destination. Matches entries by
+	 * map slot and compares the whole stored entry, including the key. If one side
+	 * left a slot unchanged, the other side wins. Only a change on both sides
+	 * invokes the function, even for identical changes or two deletions.
+	 *
+	 * <p>A null entry means absence. A present entry may contain a nil value.
+	 * The function must be pure and return an entry for the same slot, or null to
+	 * remove it. Returns this object for an unchanged result. Unilateral changes
+	 * may reuse entire branches of own. Use an empty base for a union with a
+	 * function to resolve collisions.</p>
+	 *
+	 * @param base Common ancestor, of the same map kind as this map
+	 * @param own Edited map, of the same kind
+	 * @param merge Resolves concurrent changes given base, own and destination entries
+	 * @return Merged map
+	 * @throws IllegalArgumentException For different map kinds or a result in another slot
+	 * @throws UnsupportedOperationException For maps such as records without structural merge
+	 */
+	public AMap<K,V> mergeThreeWay(AMap<K,V> base,AMap<K,V> own,ThreeWayMerge<MapEntry<K,V>> merge) {
+		throw new UnsupportedOperationException("Three-way merge not supported for "+getClass().getSimpleName());
+	}
+
+	/**
+	 * A shared first subtree (or Index entry key) proves a common prefix through
+	 * the shallowest split, even when the subtree is only a hash. A hash-map
+	 * leaf can span several digits, so its first key alone is insufficient.
+	 */
+	static boolean sharedPrefix(AMap<?,?> base,AMap<?,?> own,AMap<?,?> dest) {
+		AMap<?,?> first=base.isEmpty()?own:base;
+		return sameStart(first,own) && sameStart(first,dest);
+	}
+
+	private static boolean sameStart(AMap<?,?> first,AMap<?,?> next) {
+		if (first==next || next.isEmpty()) return true;
+		if (first instanceof MapLeaf || next instanceof MapLeaf) return false;
+		return first.getRef(0).equals(next.getRef(0));
+	}
+
+	/** Called with entries already aligned to a single slot. Keep the destination on ties. */
+	final MapEntry<K,V> mergeSlot(MapEntry<K,V> base,MapEntry<K,V> own,
+			MapEntry<K,V> dest,ThreeWayMerge<MapEntry<K,V>> merge) {
+		if (Utils.equals(base,own)) return dest;
+		if (Utils.equals(base,dest)) return own;
+		MapEntry<K,V> result=merge.merge(base,own,dest);
+		if (result==null || result==dest) return result;
+		if (result!=own && result!=base) {
+			MapEntry<K,V> slot=(dest!=null)?dest:own!=null?own:base;
+			if (!slot.keyEquals(result) && !(this instanceof Index<?,?> && slot.getKey() instanceof ABlobLike<?> a
+					&& result.getKey() instanceof ABlobLike<?> b && Index.keyMatch(a,b))) {
+				throw new IllegalArgumentException("Merge changed the entry's slot");
+			}
+		}
+		return Utils.equals(dest,result)?dest:result;
 	}
 
 	/**

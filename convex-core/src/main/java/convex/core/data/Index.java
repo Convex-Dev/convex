@@ -18,6 +18,7 @@ import convex.core.exceptions.TODOException;
 import convex.core.lang.RT;
 import convex.core.util.Bits;
 import convex.core.util.MergeFunction;
+import convex.core.util.ThreeWayMerge;
 import convex.core.util.Utils;
 
 /**
@@ -1549,6 +1550,117 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 		} catch (StackOverflowError e) {
 			return mergeIntoDeep(this, other, mode);
 		}
+	}
+
+	@Override
+	public Index<K,V> mergeThreeWay(AMap<K,V> base,AMap<K,V> own,ThreeWayMerge<MapEntry<K,V>> merge) {
+		if (!(base instanceof Index<K,V> b) || !(own instanceof Index<K,V> o)) {
+			throw new IllegalArgumentException("Expected two indexes");
+		}
+		Objects.requireNonNull(merge);
+		if (Cells.equals(b,o)) return this;
+		if (Cells.equals(b,this)) return o;
+		return mergeThree(b,o,this,merge,0,0);
+	}
+
+	/** Align the compressed prefixes. A node below the split contributes one whole child. */
+	@SuppressWarnings({"unchecked","rawtypes"})
+	private static <K extends ABlobLike<?>,V extends ACell> Index<K,V> mergeThree(Index<K,V> base,
+			Index<K,V> own,Index<K,V> dest,ThreeWayMerge<MapEntry<K,V>> merge,long prefix,int level) {
+		// Switch before exhausting the stack. Never replay completed callbacks or catch a callback's error.
+		if (level==64) return mergeThreeDeep(base,own,dest,merge);
+		long split=Math.min(base.branchDepth(),Math.min(own.branchDepth(),dest.branchDepth()));
+		if (split<prefix) throw new IllegalArgumentException("Non-increasing Index depth");
+		if (split>prefix && !sharedPrefix(base,own,dest)) {
+			ABlob first=(base.isEmpty()?own:base).getPrefix();
+			if (!own.isEmpty()) split=prefix+first.hexMatch(own.getPrefix(),prefix,split-prefix);
+			if (!dest.isEmpty()) split=prefix+first.hexMatch(dest.getPrefix(),prefix,split-prefix);
+		}
+		MapEntry<K,V> prior=dest.getDepth()==split?dest.entry:null;
+		MapEntry<K,V> entry=dest.mergeSlot(base.getDepth()==split?base.entry:null,
+				own.getDepth()==split?own.entry:null,prior,merge);
+		long size=dest.count+(entry==null?0:1)-(prior==null?0:1);
+		int bm=base.maskAt(split),om=own.maskAt(split),dm=dest.maskAt(split);
+		int mask=0;
+		Ref<Index<K,V>>[] out=null;
+		for (int bits=bm|om|dm;bits!=0;bits&=bits-1) {
+			int digit=Integer.numberOfTrailingZeros(bits);
+			Ref<Index<K,V>> b=base.part(split,bm,digit);
+			Ref<Index<K,V>> o=own.part(split,om,digit);
+			Ref<Index<K,V>> d=dest.part(split,dm,digit);
+			Ref<Index<K,V>> kept=d;
+			if (!Objects.equals(b,o)) {
+				if (Objects.equals(b,d)) {
+					kept=o;
+				} else {
+					Index<K,V> old=(d==null)?none():d.getValue();
+					Index<K,V> next=mergeThree(b==null?none():b.getValue(),o==null?none():o.getValue(),
+							old,merge,split+1,level+1);
+					if (next!=old) kept=next.isEmpty()?null:next.getRef();
+				}
+			}
+			if (kept!=d) {
+				if (d!=null) size-=d.getValue().count;
+				if (kept!=null) size+=kept.getValue().count;
+				if (out==null) {
+					out=new Ref[Integer.bitCount(bm|om|dm)];
+					if (mask!=0) {
+						if (dest.getDepth()==split) System.arraycopy(dest.children,0,out,0,Integer.bitCount(mask));
+						else out[0]=dest.getRef();
+					}
+				}
+			}
+			if (kept!=null) {
+				if (out!=null) out[Integer.bitCount(mask)]=kept;
+				mask|=1<<digit;
+			}
+		}
+		if (out==null && entry==prior) return dest;
+		if (size==0) return none();
+		if (out==null) {
+			if (dest.isEmpty() || dest.getDepth()==split) out=dest.children;
+			else out=new Ref[]{dest.getRef()};
+		}
+		int n=Integer.bitCount(mask);
+		if (entry==null && n==1) return out[0].getValue();
+		if (out.length!=n) out=Arrays.copyOf(out,n);
+		return new Index<>(split,entry,(Ref[])out,(short)mask,size);
+	}
+
+	private long branchDepth() {
+		return isEmpty()?MAX_DEPTH:getDepth();
+	}
+
+	private int maskAt(long split) {
+		if (isEmpty()) return 0;
+		return getDepth()==split?(mask&0xffff):1<<getPrefix().getHexDigit(split);
+	}
+
+	private Ref<Index<K,V>> part(long split,int digits,int digit) {
+		if ((digits & (1<<digit))==0) return null;
+		return getDepth()==split?getChildRef(digit):getRef();
+	}
+
+	/** Ordered walk of just the deep sub-trie, using stack-safe point operations. */
+	private static <K extends ABlobLike<?>,V extends ACell> Index<K,V> mergeThreeDeep(Index<K,V> base,
+			Index<K,V> own,Index<K,V> dest,ThreeWayMerge<MapEntry<K,V>> merge) {
+		Index<K,V> result=dest;
+		long bi=0,oi=0;
+		while (bi<base.count || oi<own.count) {
+			MapEntry<K,V> b=bi<base.count?base.entryAt(bi):null;
+			MapEntry<K,V> o=oi<own.count?own.entryAt(oi):null;
+			if (b!=null && o!=null && !keyMatch(b.getKey(),o.getKey())) {
+				if (b.getKey().compareTo(o.getKey())<0) o=null; else b=null;
+			}
+			if (b!=null) bi++;
+			if (o!=null) oi++;
+			if (Utils.equals(b,o)) continue;
+			K key=(b==null?o:b).getKey();
+			MapEntry<K,V> d=dest.getEntry(key);
+			MapEntry<K,V> kept=dest.mergeSlot(b,o,d,merge);
+			if (kept!=d) result=kept==null?result.dissocDeep(key):result.assocEntryDeep(kept,0);
+		}
+		return result;
 	}
 
 	@Override

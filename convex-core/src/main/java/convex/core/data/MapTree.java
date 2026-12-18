@@ -15,6 +15,7 @@ import convex.core.exceptions.Panic;
 import convex.core.exceptions.TODOException;
 import convex.core.util.Bits;
 import convex.core.util.MergeFunction;
+import convex.core.util.ThreeWayMerge;
 import convex.core.util.Utils;
 
 /**
@@ -804,6 +805,88 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		return result;
 	}
 	
+	/**
+	 * Split at the first digit on which any of the three maps branches or their
+	 * prefixes diverge. A deeper tree occupies one digit intact. Only a small
+	 * leaf that straddles a split needs partitioning.
+	 */
+	@SuppressWarnings("unchecked")
+	static <K extends ACell,V extends ACell> AHashMap<K,V> mergeThree(AHashMap<K,V> base,AHashMap<K,V> own,
+			AHashMap<K,V> dest,ThreeWayMerge<MapEntry<K,V>> merge,int prefix) {
+		if (base instanceof MapLeaf<K,V> b && own instanceof MapLeaf<K,V> o && dest instanceof MapLeaf<K,V> d) {
+			return MapLeaf.mergeThree(b,o,d,merge);
+		}
+		int split=Math.min(branchAt(base),Math.min(branchAt(own),branchAt(dest)));
+		if (split>prefix && !sharedPrefix(base,own,dest)) {
+			Hash first=(base.isEmpty()?own:base).getFirstHash();
+			split=common(first,base,split);
+			split=common(first,own,split);
+			split=common(first,dest,split);
+		}
+
+		Ref<AHashMap<K,V>> empty=Maps.emptyRef();
+		Ref<AHashMap<K,V>>[] out=null;
+		long size=dest.count;
+		int mask=0;
+		for (int digit=0;digit<FANOUT;digit++) {
+			Ref<AHashMap<K,V>> b=part(base,split,digit);
+			Ref<AHashMap<K,V>> o=part(own,split,digit);
+			Ref<AHashMap<K,V>> d=part(dest,split,digit);
+			Ref<AHashMap<K,V>> kept=d;
+			if (b!=o && !b.equals(o)) {
+				if (b==d || b.equals(d)) {
+					kept=o;
+				} else {
+					AHashMap<K,V> prior=d.getValue();
+					AHashMap<K,V> next=mergeThree(b.getValue(),o.getValue(),prior,merge,split+1);
+					if (next!=prior) kept=next.isEmpty()?empty:next.getRef();
+				}
+			}
+			if (kept!=d) {
+				size+=kept.getValue().count-d.getValue().count;
+				if (out==null) {
+					out=new Ref[FANOUT];
+					for (int i=0;i<digit;i++) if ((mask & (1<<i))!=0) {
+						out[Bits.indexForDigit(i,(short)mask)]=part(dest,split,i);
+					}
+				}
+			}
+			if (kept!=empty) {
+				if (out!=null) out[Integer.bitCount(mask)]=kept;
+				mask|=1<<digit;
+			}
+		}
+		if (out==null) return dest;
+		if (size==0) return Maps.empty();
+		int n=Integer.bitCount(mask);
+		if (n==1) return out[0].getValue();
+		if (n<FANOUT) out=Arrays.copyOf(out,n);
+		if (size<=MapLeaf.MAX_ENTRIES) return create(out,split,(short)mask,size);
+		return new MapTree<>(out,split,(short)mask,size);
+	}
+
+	private static int branchAt(AHashMap<?,?> map) {
+		return (map instanceof MapTree<?,?> tree)?tree.shift:Hash.HEX_LENGTH;
+	}
+
+	private static int common(Hash first,AHashMap<?,?> map,int limit) {
+		if (map.isEmpty() || limit==0) return limit;
+		int n=first.commonHexPrefixLength(map.getFirstHash(),limit);
+		if (map instanceof MapLeaf<?,?> && map.count>1) {
+			n=first.commonHexPrefixLength(map.entryAt(map.count-1).getKeyHash(),n);
+		}
+		return n;
+	}
+
+	private static <K extends ACell,V extends ACell> Ref<AHashMap<K,V>> part(AHashMap<K,V> map,int split,int digit) {
+		if (map instanceof MapTree<K,V> tree) {
+			if (tree.shift==split) return tree.childForDigit(digit);
+			return tree.getFirstHash().getHexDigit(split)==digit?tree.getRef():Maps.emptyRef();
+		}
+		MapLeaf<K,V> part=((MapLeaf<K,V>)map).filterHexDigits(split,1<<digit);
+		return part.isEmpty()?Maps.emptyRef():part.getRef();
+	}
+
 	@Override
 	protected AHashMap<K, V> mergeDifferences(AHashMap<K, V> b, MergeFunction<V> func, int prefix) {
 		if ((b instanceof MapTree)) {

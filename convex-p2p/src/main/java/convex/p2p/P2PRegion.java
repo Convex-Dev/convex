@@ -81,11 +81,13 @@ public class P2PRegion extends AMapComponent<Keyword,ACell,Index<Keyword,ACell>>
 	@Override
 	protected Index<Keyword,ACell> reconcile(Index<Keyword,ACell> base,Index<Keyword,ACell> own,Index<Keyword,ACell> other) {
 		if (Utils.equals(other,base)) return own;
-		return reconcileEntries(base,own,other,(key,was,mine,theirs) -> {
-			if (isNodes(key)) return MapEntry.create(key,reconcileNodes(nodes(was),nodes(mine),nodes(theirs)));
+		return reconcileEntries(base,own,other,(was,mine,theirs) -> {
+			var slot=theirs!=null?theirs:mine!=null?mine:was;
+			ACell key=slot.getKey();
+			if (isNodes(key)) return slot.withValue(reconcileNodes(nodes(was),nodes(mine),nodes(theirs)));
 			// Other entries of the region join as its lattice declares
 			ALattice<ACell> lattice=P2PLattice.P2P_LATTICE.path(key);
-			return (lattice==null)?theirs:MapEntry.create(key,lattice.merge(value(mine),value(theirs)));
+			return (lattice==null)?theirs:slot.withValue(lattice.merge(value(mine),value(theirs)));
 		});
 	}
 

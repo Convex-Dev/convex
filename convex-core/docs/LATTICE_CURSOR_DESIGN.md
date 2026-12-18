@@ -370,6 +370,27 @@ the function when either side is the exact base object. Equal copies can
 reach the function, including after persistence. Once the function selects
 a value, publication reuses the destination's cells at unchanged locations.
 
+For maps with independent entries, `destination.mergeThreeWay(base, own, merge)`
+applies the edit to a hash map or Index of the same kind. The callback
+receives three complete entries in the order `base`, `own`, `destination`.
+It runs only for slots changed on both sides, including identical edits
+and two removals. A null entry is absent. An entry with a null value
+stores nil. Return a complete entry in the same slot, or null to remove it.
+
+An Index matches slots by [effective key bytes](https://docs.convex.world/docs/cad/encoding).
+The stored key is part of the entry. Replacing a keyword with a string
+that addresses the same slot counts as a change. For example, to keep
+the exact destination entry on conflicts, including a deletion, use
+
+```java
+destination.mergeThreeWay(base, own, (was, mine, theirs) -> theirs);
+```
+
+An empty base gives a union whose callback handles every collision.
+Components that assign meaning to removing the whole map handle that
+decision before merging entries. A policy that needs to check an
+invariant across keys can reconcile the whole value instead.
+
 If another writer wins the CAS, publication discards the proposal and retries
 with the latest destination as `other`. The common ancestor (`base`) and the
 prepared edit (`own`) stay fixed for that fork sync or transaction run.

@@ -13,6 +13,7 @@ import convex.core.exceptions.InvalidDataException;
 import convex.core.exceptions.Panic;
 import convex.core.exceptions.TODOException;
 import convex.core.util.MergeFunction;
+import convex.core.util.ThreeWayMerge;
 import convex.core.util.Utils;
 
 /**
@@ -585,6 +586,43 @@ public class MapLeaf<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		return Maps.createWithShift(shift, results);
 	}
 	
+	/** Merge three sorted runs. Allocate output only at the first deviation from dest. */
+	@SuppressWarnings("unchecked")
+	static <K extends ACell,V extends ACell> AHashMap<K,V> mergeThree(MapLeaf<K,V> base,MapLeaf<K,V> own,
+			MapLeaf<K,V> dest,ThreeWayMerge<MapEntry<K,V>> merge) {
+		int bi=0,oi=0,di=0,n=0;
+		MapEntry<K,V>[] out=null;
+		while (bi<base.count || oi<own.count || di<dest.count) {
+			MapEntry<K,V> b=bi<base.count?base.entries[bi]:null;
+			MapEntry<K,V> o=oi<own.count?own.entries[oi]:null;
+			MapEntry<K,V> d=di<dest.count?dest.entries[di]:null;
+			if (b==o && o==d) {
+				bi++; oi++; di++;
+				if (out!=null) out[n]=d;
+				n++;
+				continue;
+			}
+			Hash key=(b==null)?null:b.getKeyHash();
+			if (o!=null && (key==null || o.getKeyHash().compareTo(key)<0)) key=o.getKeyHash();
+			if (d!=null && (key==null || d.getKeyHash().compareTo(key)<0)) key=d.getKeyHash();
+			if (b!=null && key.equals(b.getKeyHash())) bi++; else b=null;
+			if (o!=null && key.equals(o.getKeyHash())) oi++; else o=null;
+			if (d!=null && key.equals(d.getKeyHash())) di++; else d=null;
+			MapEntry<K,V> kept=dest.mergeSlot(b,o,d,merge);
+			if (out==null && kept!=d) {
+				out=Arrays.copyOf(dest.entries,(int)(base.count+own.count+dest.count));
+			}
+			if (kept!=null) {
+				if (out!=null) out[n]=kept;
+				n++;
+			}
+		}
+		if (out==null) return dest;
+		if (n==0) return Maps.empty();
+		if (out.length!=n) out=Arrays.copyOf(out,n);
+		return n<=MAX_ENTRIES?new MapLeaf<>(out):MapTree.create(out);
+	}
+
 	@Override
 	protected AHashMap<K, V> mergeDifferences(AHashMap<K, V> b, MergeFunction<V> func, int prefix) {
 		if (b instanceof MapLeaf) return mergeDifferences((MapLeaf<K, V>) b, func, prefix);

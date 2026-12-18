@@ -68,6 +68,17 @@ class P2PComponentStorageTest {
 		assertNull(published.get(bob),"the record the merging application dropped stays dropped");
 	}
 
+	@Test void mergingAnUnknownSlotRetainsTheDestinationKey() {
+		var key=Keyword.intern("unregistered");
+		Index<Keyword,ACell> base=Index.of(key,CVMLong.ZERO);
+		var root=new Root<>(base);
+		var fork=root.fork();
+		fork.set(base.assoc(key,CVMLong.ONE));
+		var dest=base.assoc(Strings.create("unregistered"),CVMLong.TWO);
+		root.set(dest);
+		assertSame(dest,new P2PRegion(fork).sync());
+	}
+
 	/** A view's published edit merges a user both sides changed and keeps another user's removal. */
 	@SuppressWarnings("unchecked")
 	@Test void viewedIdentitiesReconcileUserByUser() {

@@ -1,9 +1,7 @@
 package convex.lattice;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Objects;
 
 import convex.core.data.ACell;
@@ -12,7 +10,6 @@ import convex.core.data.AString;
 import convex.core.data.MapEntry;
 import convex.core.data.Path;
 import convex.core.store.Persister;
-import convex.core.util.MergeFunction;
 import convex.core.util.Utils;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.ForkedCursor;
@@ -171,58 +168,23 @@ public abstract class ALatticeComponent<V extends ACell> {
 	 * @param both Reconciles an entry both sides changed
 	 * @return Reconciled map
 	 */
-	@SuppressWarnings("unchecked")
 	protected static <K extends ACell,V extends ACell,M extends AMap<K,V>> M reconcileEntries(M base,M own,M other,
 			EntryReconciler<K,V> both) {
-		M result=other;
-		for (K key:changedKeys(base,own)) {
-			MapEntry<K,V> was=entry(base,key);
-			MapEntry<K,V> mine=entry(own,key);
-			if (sameEntry(mine,was)) continue;
-			MapEntry<K,V> theirs=entry(other,key);
-			MapEntry<K,V> kept=sameEntry(theirs,was)?mine:both.reconcile(key,was,mine,theirs);
-			if (kept!=null) {
-				AMap<K,V> into=(result!=null)?result:((own!=null)?own:base).empty();
-				result=(M)into.assoc(key,kept.getValue());
-			} else if (result!=null) {
-				result=(M)result.dissoc(key);
-			}
-		}
-		return result;
-	}
-
-	/** Keys whose entries may differ between two maps; branches they share are skipped. */
-	@SuppressWarnings("unchecked")
-	private static <K extends ACell,V extends ACell> List<K> changedKeys(AMap<K,V> base,AMap<K,V> own) {
-		List<K> keys=new ArrayList<>();
-		if (base==null || own==null) {
-			AMap<K,V> side=(base==null)?own:base;
-			if (side!=null) {
-				long n=side.count();
-				for (long i=0;i<n;i++) keys.add(side.entryAt(i).getKey());
-			}
-			return keys;
-		}
-		base.mergeDifferences(own,new MergeFunction<V>() {
-			@Override public V merge(V a,V b) {
-				throw new IllegalStateException("Differences are found by key");
-			}
-			@Override public V merge(Object key,V a,V b) {
-				keys.add((K)key);
-				return a;
-			}
+		return reconcileEntries(base,own,other,(was,mine,theirs) -> {
+			var slot=theirs!=null?theirs:mine!=null?mine:was;
+			return both.reconcile(slot.getKey(),was,mine,theirs);
 		});
-		return keys;
 	}
 
-	private static <K extends ACell,V extends ACell> MapEntry<K,V> entry(AMap<K,V> map,K key) {
-		return (map==null)?null:map.getEntry(key);
-	}
-
-	/** Whether two entries, either absent, are the same: both absent, or present with equal values. */
-	private static boolean sameEntry(MapEntry<?,?> a,MapEntry<?,?> b) {
-		if (a==null || b==null) return a==b;
-		return Utils.equals(a.getValue(),b.getValue());
+	/** Apply the same entry rule to nullable component snapshots. An absent destination
+	 * remains absent until an entry is actually added. */
+	@SuppressWarnings("unchecked")
+	protected static <K extends ACell,V extends ACell,M extends AMap<K,V>> M reconcileEntries(M base,M own,M other,
+			convex.core.util.ThreeWayMerge<MapEntry<K,V>> both) {
+		if (base==own) return other;
+		AMap<K,V> empty=(own==null?base:own).empty();
+		AMap<K,V> result=(other==null?empty:other).mergeThreeWay(base==null?empty:base,own==null?empty:own,both);
+		return (other==null && result.isEmpty())?null:(M)result;
 	}
 
 	/**
