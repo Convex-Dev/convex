@@ -241,9 +241,14 @@ public abstract class ACursor<V extends ACell> {
 		@Override default T apply(T value) { return at(value); }
 	}
 
-	/** Like readValue, returns the installed value or MISSING. Holders always have a value. */
-	Object updateLocation(LocationUpdate<V> edit) {
-		return updateAndGet(edit);
+	/**
+	 * Publish through this cursor. A fork needs the installed value (or MISSING)
+	 * to adopt as its baseline. Transactions discard it and can skip projecting
+	 * the result back through the views.
+	 */
+	Object updateLocation(LocationUpdate<V> edit,boolean readBack) {
+		V installed=updateAndGet(edit);
+		return readBack?installed:null;
 	}
 
 	/**

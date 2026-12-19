@@ -74,8 +74,9 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	}
 
 	/** Propagate absence through views without projecting a fictitious nil. */
-	@Override final Object updateLocation(LocationUpdate<V> edit) {
-		return fromSource(base.updateLocation(stored -> updateIn(stored,edit)));
+	@Override final Object updateLocation(LocationUpdate<V> edit,boolean readBack) {
+		Object installed=base.updateLocation(stored -> updateIn(stored,edit),readBack);
+		return readBack?fromSource(installed):null;
 	}
 
 	S updateIn(Object stored,LocationUpdate<V> edit) {

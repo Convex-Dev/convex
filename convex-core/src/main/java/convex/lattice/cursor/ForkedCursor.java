@@ -69,7 +69,7 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 	public V reconcile(ThreeWayMerge<V> merge) {
 		Objects.requireNonNull(merge,"Merge function must not be null");
 		try (Claim claim=working.claim()) {
-			Object installed=destination.updateLocation(new Publication<>(baseline.get(),working.get(),merge));
+			Object installed=destination.updateLocation(new Publication<>(baseline.get(),working.get(),merge),true);
 			V published=CursorValues.orNull(installed);
 			// The destination's cells, even where they only equal the working value: they
 			// may be persisted, and one copy is then held, not two.

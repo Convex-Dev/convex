@@ -145,7 +145,7 @@ public final class Transactions {
 		Publication<V> edit=new Publication<>(base,draft.get(),merge!=null?merge:(b,o,d) -> strict(b,o,d,false));
 		try {
 			// Even a no-op must be refused on a cursor that cannot be written.
-			cursor.updateLocation(edit);
+			cursor.updateLocation(edit,false);
 			return output;
 		} catch (MergeConflictException e) {
 			return commitClaimed(cursor,action,merge,edit,output);
@@ -265,7 +265,7 @@ public final class Transactions {
 				own=draft.get();
 			}
 			if (merge==null) merge=(b,o,d) -> strict(b,o,d,true);
-			cursor.updateLocation(new Publication<>(base,own,merge));
+			cursor.updateLocation(new Publication<>(base,own,merge),false);
 			return output;
 		}
 	}

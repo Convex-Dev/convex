@@ -45,6 +45,29 @@ class ProjectionCursorTest {
 		assertEquals(CVMLong.TWO,root.get().get(OTHER));
 	}
 
+	@Test void transactionsSkipResultProjectionButForksAdoptIt() {
+		var root=Root.create(CVMLong.ZERO);
+		var reads=new AtomicInteger();
+		var view=ProjectionCursor.create(root,value -> {
+			reads.incrementAndGet();
+			return value;
+		},(old,value) -> value);
+		var boundary=BoundaryCursor.over(view);
+
+		Transactions.execute(boundary,draft -> draft.set(CVMLong.ONE));
+		assertEquals(2,reads.getAndSet(0),"One initial read and one read to prepare the update");
+		assertSame(CVMLong.ONE,root.get());
+		Transactions.executeExclusively(boundary,draft -> draft.set(CVMLong.TWO));
+		assertEquals(2,reads.getAndSet(0));
+		assertSame(CVMLong.TWO,root.get());
+
+		var fork=boundary.fork();
+		fork.set(CVMLong.ZERO);
+		assertSame(CVMLong.ZERO,fork.reconcile((base,own,other) -> own));
+		assertEquals(3,reads.get(),"Fork creation, update and projection of the installed result");
+		assertSame(root.get(),fork.get());
+	}
+
 	@Test void aComputedPathCanMatchFreshValuesOnlyThroughAWritableProjection() {
 		var root=Root.create(CVMLong.ZERO);
 		var view=ProjectionCursor.<CVMLong,AHashMap<Keyword,ACell>>create(root,
