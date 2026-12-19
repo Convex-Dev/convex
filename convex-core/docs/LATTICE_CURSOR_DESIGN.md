@@ -1,54 +1,44 @@
 # Lattice Cursor Design
 
-Cursors provide atomic access to immutable CVM values. Components own lattice
-structure, merge policy, signing policy and publication. Cursors carry no lattice,
-shape, context or store, and do not construct missing containers.
+A cursor gives atomic access to one immutable CVM value. A component chooses
+where to edit, how to construct missing storage and how to reconcile its edits.
+This guide describes the Java implementation of [CAD035](https://docs.convex.world/docs/cad/cursors).
 
-This document describes the current implementation of CAD035's cursor mechanisms.
-See [LATTICE_APPLICATIONS.md](LATTICE_APPLICATIONS.md) for application assembly,
-component-owned working state and batched signing.
+For the distinction between local reconciliation, lattice merge and consensus,
+see [Lattice application design](LATTICE_APPLICATIONS.md#atomicity-invariants-and-ordering).
 
 ## Class hierarchy
 
 ```text
 ACursor<V>                                get / atomic update / persist / path
-└── AForkableCursor<V>                    typed paths; fork(); reconcile(merge)
-    ├── Root<V>                           atomic value holder; the outermost boundary
-    ├── ForkedCursor<V>                   working copy; reconciles with a plug-in three-way merge
-    ├── ReadOnlyCursor<V>                 refuses every write; reads, paths and forks pass through
-    ├── BoundaryCursor<V>                 writes pass through; claims stop here
-    └── ATransformCursor<V,S>             shared atomic mutable-view operations
+├── AView<V>                              read-only view, including caches
+└── AForkableCursor<V>                    typed paths, fork(), reconcile(merge)
+    ├── Root<V>                           atomic value holder and outermost boundary
+    ├── ForkedCursor<V>                   working copy with a destination
+    ├── ReadOnlyCursor<V>                 read-only source for paths and forks
+    ├── BoundaryCursor<V>                 forwards writes and stops claims
+    └── ATransformCursor<V,S>             atomic view over source S
         ├── PathCursor<V>                 navigation through existing containers
-        ├── ProjectionCursor<S,V>         caller-supplied read/rebuild functions
+        ├── ProjectionCursor<S,V>         supplied read and rebuild functions
+        ├── PersistingCursor<V>           persists changed writes
         ├── StampedCursor<V>              explicit clock and stamp function
         ├── SignedCursor<V>               explicit signing function
-        └── ALazyCursor<V>                location constructed by its first changed write
-            ├── LazyCursor<V>             one key of its container, with a default
-            └── DefaultCursor<V>          its source's whole value, with a default
-AView<T>                                  read-only cursor views
-Transactions                              optimistic and exclusive subtree transactions
+        └── ALazyCursor<V>                construction on the first changed write
+            ├── LazyCursor<V>             one key with an optional default
+            └── DefaultCursor<V>          a default for an absent or nil source
 ```
 
-There are no `Merge`, `Ownership`, `Signing`, `Stamping` or `Shape` interfaces.
-Lattice classes retain their domain methods directly. Specialised cursors accept
-ordinary Java functions supplied by their owning components.
-
-The base contract stays minimal: get, atomic update and path at one location.
-Subclasses and compositions add behaviour; the base gains no capability hooks that
-every subclass and view would have to forward. A service owned by a transactional
-boundary gets at most one hook, resolved through existing source links: `claim()`,
-for transactions and fork publication, is the only one. Storage, durability and
-publication attach at the host, and a module that saves content mid-write, such as
-DLFS writing blob checkpoints, takes a `Persister` as an explicit parameter. `persist` is not a
-hook: it is one method with a store-agnostic `Persister`, which views inherit and
-only the cursors that hold a value, `Root` and `ForkedCursor`, override.
+`Transactions` runs optimistic and exclusive operations over forkable cursors.
+Views pass a claim request to their source until it reaches a boundary or
+root. Components provide signing, stamping and other policies as functions.
+Callers supply a `Persister` to [persist](#persistence) a value.
 
 ## Atomic operations and paths
 
 `get`, `set`, `getAndSet`, `compareAndSet`, `getAndUpdate`, `updateAndGet`,
-`getAndAccumulate` and `accumulateAndGet` operate on one immutable value. Update
-callbacks may retry and must be side-effect free. They receive the actual current
-value, including `null`; no empty value is substituted.
+`getAndAccumulate` and `accumulateAndGet` operate on one immutable value.
+Update callbacks may retry and must be side-effect free. They receive the
+current value through the cursor's view, including any explicit default.
 
 `get()` returns the cursor's declared value type. Both nested `get(keys...)`
 overloads return `ACell`: a child need not have its parent's type. Callers cast or
@@ -85,35 +75,18 @@ var balance = ProjectionCursor.create(account,
     (a, value) -> a.withBalance(value.longValue()));
 ```
 
-A write lands only where the cursor's place exists. For a path that is where its
-`exists()` is true: a path whose entry or any container above it is missing throws
-`PathWriteException`, and so does a write to a container that cannot hold its key,
-such as a vector given a key that is not an index within it. The exception carries
-the keys from the one that does not fit, and its depth. A read-only view throws
-`ReadOnlyCursorException`. Both refuse every write, whatever the values: a write
-that would change nothing and a compare-and-set that would not match are refused
-like any other. A transaction is refused as well: at its first read where its
-place does not exist, and at commit on a read-only view. The refusal of a write is
-decided on the value the write would land on and leaves it untouched, so a fork
-whose place has been deleted is refused at sync and keeps its edits. Views over a
-path, such as a default, a signed view or a stamp, write through it and are
-refused with it.
+**A required read and a write have different preconditions.** A path can
+read a record field that it cannot write. A missing or unsupported path
+throws `PathWriteException` on every write, including an unchanged write
+or a CAS that would not match. The exception identifies the failing key and
+depth. A signed, stamped or default view over a path still writes through it.
 
-A cursor creates a place only through construction supplied by whoever made it, as
-a lazy cursor, below. Otherwise an entry is created by writing the container that
-holds it: `assoc` and `assocIn` on the container's cursor, or an update function
-there. This is the standard, and what applications should do by default. A
-component may instead bind a child within its own value to a lazy cursor whose
-construction it supplies, which creates the entry, and its containers, atomically
-with a changed write: `AMapComponent.entry` and `LazyCursor` are the ones Convex
-supplies. It suits places
-whose absence means empty, such as regions, owner slots and fields. A record whose
-existence matters is bound by a plain path instead, so a write after the record is
-deleted is refused rather than writing it back. Such a view creates nothing on a read
-or a write that changes nothing, and where the component cannot create its place it
-refuses every write, whatever the value, as a path does. A value the cursor will
-not accept, such as one no signer is authorised for, is refused only when it would
-be written.
+Create entries by writing their container with `assoc`, `assocIn` or an update
+function. Where absence means empty, a component can supply
+[construction](#component-supplied-construction) through `AMapComponent.entry`
+or `LazyCursor`. Use a plain path when deletion must prevent later writes.
+A location that cannot be constructed refuses every write. A value-specific
+check, such as obtaining an authorised signature, runs only on a changed write.
 
 Transformations propagate source absence without applying their read function.
 A projection over present storage returns the value its supplied function defines,
@@ -130,17 +103,12 @@ presence matters. CVM collection lookups and `RT.getIn` retain their existing ru
 Multi-key paths use one `PathCursor`. External key conversion remains a lattice or
 component concern; cursors accept canonical CVM keys.
 
-`readOnly()` returns a read-only view of a forkable cursor, which a component can
-bind like any other storage. Reads pass through under the same contract. Every
-write, even one that changes nothing, throws `ReadOnlyCursorException` before the
-source is touched. Paths, defaults and transformed views over it write through it,
-so they are refused too, and a component built over it is read-only throughout. A
-fork of the view is ordinary writable storage, but its sync publishes through the
-view and is refused. Syncing the view itself is refused as well: it can publish
-nothing, so a component bound to it fails instead of appearing to publish its
-source. Paths and views over it keep the ordinary sync, which only reads. A
-transaction is a write, so one that changes nothing is refused as well. `AView` subclasses refuse writes with the same exception, an
-`UnsupportedOperationException`.
+`readOnly()` preserves reads and refuses writes, including persistence
+and unchanged writes, with `ReadOnlyCursorException`. Derived paths and
+views write through it. A fork has writable working storage, but publishing
+back through the read-only view fails. The read-only view itself refuses
+reconciliation. Ordinary paths and transforms over it only read on sync.
+`AView` also refuses writes and has no fork operation.
 
 ## Values and the cells that hold them
 
@@ -359,21 +327,18 @@ root.updateAndGet(values -> values.include(item));
 
 ## Forks, transactions and publication
 
-A transaction commits into the cursor on which it was started. A live path
-installs the change in its enclosing storage; a fork installs it in its own
-working root. Sync is the separate reconciliation of that fork with its
-publication destination. Neither step implies publication beyond its destination.
+A **commit** installs the reconciled value at the transaction's cursor.
+A **fork** has its own working root. Committing there leaves the destination
+untouched until the fork publishes. Both operations use the same three-way
+reconciliation contract.
 
-`fork()` creates an isolated working copy, a `ForkedCursor`, retaining its
-destination and reconciliation baseline. Each `reconcile(merge)` supplies the policy
-for that publication as a `ThreeWayMerge`, which receives the value both sides last
-agreed on, the working value and the destination's value.
+### Reconciliation inputs
 
-A fork of a missing entry starts with nil in working storage. Its first
-changed sync can create the entry if the destination permits creation.
-If another writer creates the entry first, the policy receives both values
-and a null base. A fork of an existing entry, including one storing nil,
-cannot publish an edit after that entry is removed. The fork keeps its edits.
+| Argument | Transaction commit | Fork publication |
+|---|---|---|
+| `base` | Initial value read by this run | Value adopted at creation or the last successful sync |
+| `own` | Completed draft | Current working value |
+| `other` | Current value at the transaction cursor | Current value at the fork's destination |
 
 A component supplies a complete three-way reconciliation function. When one
 side equals the base, the function takes the other side. When both changed,
@@ -381,6 +346,29 @@ even to equal values, the policy decides the result. Publication can skip
 the function when either side is the exact base object. Equal copies can
 reach the function, including after persistence. Once the function selects
 a value, publication reuses the destination's cells at unchanged locations.
+
+`ALatticeComponent.reconcile(base, own, other)` delegates changes on both
+sides to `reconcile(own, other)`, which throws `MergeConflictException` by
+default. Override the two-argument method when the two values suffice, or
+the three-argument method when the decision needs the base. `LatticeComponent`
+uses the supplied lattice with `own` first, which matters for directional ties.
+When a region publishes independently, the enclosing application's policy
+can preserve the value already at the destination for that region.
+
+### Retries and conflicts
+
+| Event | What happens next |
+|---|---|
+| Another writer wins the CAS | Discard the proposal. Retry with the same `base` and `own` and a fresh `other`. |
+| Optimistic commit raises `MergeConflictException` | Claim the boundary and read again. Reuse the completed run if the input is equal, otherwise run the callback once more. |
+| Commit conflicts under a claim | Fail the transaction. |
+| Fork publication fails | Keep the working edits and the previous baseline. |
+
+A CAS retry can repeat reconciliation and authoring without rerunning the
+transaction callback. An edit to a sibling outside the transaction's path
+can cause such a retry. It does not change the transaction's input.
+
+### Entries and regions
 
 For maps with independent entries, `destination.mergeThreeWay(base, own, merge)`
 applies the edit to a hash map or Index of the same kind. The callback
@@ -405,166 +393,112 @@ destination.mergeThreeWay(base, own, (was, mine, theirs) -> theirs);
 An empty base gives a union whose callback handles every collision.
 Components that assign meaning to removing the whole map handle that
 decision before merging entries. A policy that needs to check an
-invariant across keys can reconcile the whole value instead.
+invariant across keys can validate the combined result or reconcile the
+whole value.
 
-If another writer wins the CAS, publication discards the proposal and retries
-with the latest destination as `other`. The common ancestor (`base`) and the
-prepared edit (`own`) stay fixed for that fork sync or transaction run.
-A CAS retry does not rerun the transaction callback. If the policy reports
-a conflict, the transaction can make a fresh run under its claim.
-A fork advances its stored baseline only after publication succeeds.
+### Transaction drafts
 
-The fork retains no merge callback. On ordinary roots, paths and transformed
-views, reconciliation reads the current value without invoking the function
-or publishing any enclosing fork. A read-only view refuses reconciliation.
+`Transactions` requires an initial value. A missing location raises
+`MissingValueException` before the callback, even if an ordinary write could
+create it. A lazy view with a default starts from that default. Stored nil
+is present.
 
-The destination has the same value type as the fork. Signing and stamping compose
-through cursor views, and where an authoring view sits relative to the fork decides
-when it applies. A fork of an authoring view keeps unauthored working state and
-authors once, on publication: `SignedCursor.create(slot, signer).fork()` signs at
-sync, and a fork of a `StampedCursor` stamps at sync. An authoring view built over a
-fork instead authors each local edit. The component chooses this order through what
-it binds: `fork()` forks bound storage and rebinding rebuilds the views above it, so
-an authoring view within bound storage applies on publication, and one the component
-builds over its storage applies to each edit. Transaction drafts follow the same rule.
+Each run uses a fresh, thread-safe `Root`. Finish all work on the draft before
+returning. Nested transactions on that draft commit into it. Later edits to a
+retained draft stay private. `transact` returns the callback result of the run
+that committed. Reconciliation and authoring can change the installed value
+without changing that result. `execute` returns nothing.
 
-A fork that takes part in timestamp-ordered merges sits outside its stamp. Inside
-it, the fork's working value keeps the timestamp it was forked from, so incoming
-merges and reconciliation at sync select older records over its edits.
+Without a supplied policy, a plain cursor accepts the draft if the destination
+value is unchanged and keeps the destination if the draft is unchanged.
+Otherwise the edits conflict. The engine records no read set. A component
+that combines concurrent edits must preserve its own
+[invariants](LATTICE_APPLICATIONS.md#transactions-across-regions-and-working-copies).
 
-Each fork uses an independent `Root`. Sync holds the claim on all of it while the
-destination's atomic update reconciles and commits by CAS.
-Fork reads never wait: a read during sync sees the working value from before it,
-and a read after sync returns sees the published value. A successful commit installs the reconciled working
-value and advances the baseline without further user code or merging. Failed
-reconciliation or preparation commits nothing; competing destination writes remain
-independent. Destination write functions and the merge must not write or sync the same fork,
-or wait for operations on it. This is a callback contract, without thread ownership
-or re-entrancy guards.
+An exclusive transaction claims the boundary before its initial read and
+never retries the callback. A read-only cursor holding a value allows the
+callback to run, then refuses even an unchanged commit. Validation or
+reconciliation can also fail. Failure leaves the draft unpublished and
+cannot undo effects outside it.
 
-A component with an independent publication boundary owns such a fork and supplies
-its own reconciliation rule. `ALatticeComponent.reconcile(base, own, other)` is
-that component's three-way merge. The default handles one-sided changes and
-reports a conflict if both sides changed. Override `reconcile(own, other)` to
-resolve only the two-sided case, or override `reconcile(base, own, other)`
-to use the common base throughout. No `ALattice` is required.
-`LatticeComponent` adapts a lattice for components that choose to use one.
-An application overrides the three-way method
-to take regions that its own components publish from the destination; each such
-component publishes through its own fork of the host.
-A lattice join takes `own` first, since tie rules such as `LWWLattice`'s prefer that
-side. Changes in different places combine only where the
-component's value is independent place by place, as a CRDT's is or a container's
-top-level regions are; anywhere else, a change on both sides is a conflict.
-For a detached snapshot use `Root.create(cursor.get())`; atomic multi-step edits use
-`Transactions`.
+### Absence during publication
 
-`LatticeHost.cursor()` is ordinary storage. Call the owning component's `sync()` to
-publish; it updates only its destination and never publishes that cursor further.
-The component which supplied the destination owns the next publication step, and
-the host's own `sync()` persists and replicates. Lightweight components have no
-independent publication work. No cursor starts a worker or timer.
+An entry can disappear between the initial read and a publication attempt.
+The enclosing container checks presence on each attempt. When a lazy entry
+without a default disappears, publishing a changed draft or fork throws
+`MissingValueException` before invoking the value policy. An unchanged draft
+leaves the deletion in place if the entry permits creation. A plain path or a
+view that cannot create its location refuses even an unchanged write.
 
-Component constructors bind their supplied working cursor directly. `rebind(cursor)`
-makes the same component over new storage, without creating another fork: a
-component's `fork()` rebinds to a fork of its bound storage, and a transaction
-rebinds to each attempt's draft. Only the cursor's value commits or publishes. The
-component decides what happens to everything else it holds: a reference for what is
-only read or safe to reuse, its own copy for what it changes, and child components
-made on the new cursor when they are needed. Region containers keep their factories
-and make children on demand, so a rebound container's children are on its own
-cursor. Concrete subclasses can refine the return type without adding self-type
-parameters to the component hierarchy.
+A fork can start at a missing location with nil in working storage. A changed
+sync can create the entry if its destination permits it. If another writer
+also creates the entry, the policy receives the two present values with a
+null base. A fork that started at stored nil has an existing entry to edit.
 
-The base component retains one bound `storage` cursor. Its overridable `cursor()`
-exposes the editing view, which may stamp local changes. Sync always uses bound
-storage, so an editing-view override cannot hide the publication boundary. Wrappers
-bound to the same fork share publication; a path or transformed view over that fork
-has no publication of its own. Sync returns the bound value, which may be nil even
-when the editing view supplies a default. Reads and ordinary view sync never author
-state. A component that manages children in forks of their own syncs them first,
-through `syncChildren()`; applications may also add preparation.
+### Forks and component bindings
 
-`Transactions` runs a synchronous callback against a private draft. Execution
-produces a transaction value and a return value. Commit applies any required
-reconciliation and authoring, then atomically installs the resulting state.
-`transact` returns the callback result from the execution whose transaction value
-was used for the successful commit; `execute` returns nothing. The additional
-transformations do not recompute the return value. Component merge policy
-determines which changes survive reconciliation. The transaction value need not
-be separately visible in storage before these transformations.
+`fork()` creates a `ForkedCursor` with the same value type as its destination.
+For a detached snapshot use `Root.create(cursor.get())`. Each call to
+`reconcile(merge)` supplies the fork's policy. Ordinary roots, paths and
+transforms just read their value on reconciliation, even over a fork.
 
-A transaction starts with a required read of its cursor, so a place that does not
-exist throws `MissingValueException` before the callback runs, also through an
-entry view that an ordinary write would create. An ordinary write creates the
-place first. A lazy cursor with a default reads as it wherever its location is
-missing, so a transaction through one starts from the default and its commit is a
-write like any other.
+Sync holds the fork's working root under a claim for the duration of the
+attempt. After the destination accepts the publication, the fork adopts the
+result as its working value and baseline. Reads remain available throughout.
+Reconciliation and destination writes must never mutate or sync the
+publishing fork or wait for another operation on it.
 
-If the entry disappears during the transaction, a changed draft cannot restore
-it. An entry view without a default throws `MissingValueException` before
-calling the value policy. A stored nil is still a value. An unchanged draft
-leaves the deletion in place if the entry view permits creation. A plain path
-or a view that cannot create its place refuses even an unchanged draft.
+A component binds the supplied `storage` directly. Its `cursor()` can add an
+editing view. A fork rebinds the component to new working storage. A typed
+transaction uses `TransactionalComponent.rebind` to build a component on each
+draft. Rebuild children and editing views there. Share only dependencies
+safe to reuse and copy mutable state as needed. Only the cursor value commits.
 
-Optimistic execution is the fast path for transactions that do not collide. Commit
-is a three-way merge on the transaction's own value: the value the run started
-from, the run's value and the value as held. A change elsewhere under the root never
-reruns the callback, and its finished result is applied to the new root. A
-component's transaction commits by the component's own merge, so a concurrent change
-the component can reconcile, such as one to a different region, commits with the
-run. Transactions record no reads: what the merge accepts is valid by the
-component's rules. By default a component's merge treats a change on both sides as
-a conflict. A transaction on a plain cursor, given no merge, commits strictly: only
-if its own value is unchanged, which it is if it was only persisted during the run,
-and a run that changed nothing commits whatever changed meanwhile, as of the value
-it read. On a conflict, the transaction takes the claim of its nearest boundary
-and finishes under it. Claims on the same boundary run one at a time, and an
-optimistic callback runs at most twice.
+`sync()` first calls `syncChildren()` for managed children, then reconciles
+bound storage. A transaction gathers its draft's managed children before
+commit. Wrappers bound to the same fork share publication. The bound value
+can be nil even when the editing view has a default. Publishing to a host's
+cursor stops there. The host controls retention and replication separately.
 
-An exclusive transaction takes the claim, reads the initial value, runs the
-callback on a private draft and attempts to commit before releasing the claim.
-It never retries the callback. If the initial read fails, the callback never
-runs. A read-only cursor with a readable value lets the callback run, then
-refuses the commit even if the draft is unchanged. Validation or reconciliation
-can also fail at commit. A failed commit leaves the draft unpublished and
-cannot undo effects outside the draft.
+**View placement determines when authoring happens.** A signing or stamping
+view within bound storage runs on each changed publication attempt.
+For example, `SignedCursor.create(slot, signer).fork()` keeps an unsigned
+draft and signs when publishing. A view built over the working cursor
+authors each changed edit instead. For timestamp-ordered merges, stamp
+edits in the working copy so reconciliation sees the new timestamp.
 
-A claim reserves a transactional boundary for one thread: the nearest
-`BoundaryCursor` beneath the claiming cursor, or else the root, which is the
-outermost boundary. While it is held, a write through the boundary from another
-thread that would change its value waits, then recalculates; reads, persisting and
-writes that leave the value equal carry on. A `BoundaryCursor` passes reads and
-writes straight through and stops claims, so exclusive transactions under separate
-boundaries, such as the regions of one container, run at the same time, while a
-claim on an enclosing boundary or the root stops writes through it too. A write that
-reaches a claimed boundary's storage without passing through it, such as a
-whole-container commit over one of its regions, or a write the claiming thread makes
-outside its draft, is merged into the claimed commit as a fork's sync is; the commit
-fails where that merge refuses it, or where there is no merge. An unclaimed root can swap a matching reference in one atomic operation.
+### Claims and lock order
 
-Transactions and forks take the claims they need; application code takes none
-directly. A callback that writes through another fork or boundary while holding a
-claim must already hold that one's claim, in the order the `ExclusiveComponent`
-Javadoc gives, or it can deadlock. The application side is in
-[transactions across regions and working copies](LATTICE_APPLICATIONS.md#transactions-across-regions-and-working-copies).
+A **claim** reserves the nearest `BoundaryCursor`, or the root if there is
+none, for one thread. A view forwards claim requests to its source. A
+boundary stops the request but forwards writes. Separate region boundaries
+can therefore be claimed concurrently. A claim on the enclosing root still
+blocks changes through those regions.
 
-Typed domain
-transactions use `rebind` to retain component policy; a component opts in by
-declaring `TransactionalComponent` and refining `rebind` to return its own type.
-`TransactionalComponent.exclusive()` gives an `ExclusiveComponent`, built from bound
-storage as a fork is: a read-only view of it, whose transactions rebind the domain
-component to a draft and commit to that storage under its nearest boundary's claim.
-The transaction targets bound `storage()`, while the rebound view rebuilds the
-component's editing views over the draft. An authoring view within bound storage
-applies at each commit attempt: a signing view signs the committed value, and a stamp
-there gives it the commit's time. A stamp the component builds over its storage applies
-within the draft instead, with the time of the edit, and commit does not apply it
-again. Unsigned staged components defer signing to publication.
-Each attempt uses a fresh `Root` for its draft, supporting
-concurrent edits and nested transactions through the existing cursor machinery.
-The callback must finish its work before returning. Only the captured immutable
-value is committed; later edits to a retained draft or its forks remain private.
+Reads and persistence continue during a claim. Other threads' writes through
+a claimed boundary wait for release. A claimed root still permits replacement
+of a value by an equal representation. A whole-container write can bypass a
+region's claim, and the claiming thread can write outside its draft. The
+commit reconciles any resulting change or fails.
+
+`TransactionalComponent.exclusive()` exposes a read-only view and runs
+transactions against the original storage. Transactions and fork syncs take
+claims internally. If an exclusive callback must also write through another
+boundary, acquire the necessary claims through nested exclusive operations
+in this order to avoid deadlock.
+
+1. Claim the fork whose edits you intend to publish.
+2. Claim the regions that contain its destination, innermost first.
+3. Claim the enclosing container. Use a common parent for siblings.
+
+A thread may reacquire its own claim. Never wait for another thread that
+needs a claim you hold.
+
+For example, in the container callback, edit its draft, transact on the
+staged copy itself and sync that copy last. Sync publishes the copy's
+working value immediately. It cannot include an unfinished draft. The
+container reconciles the publication with its own draft at commit. If the
+callback fails, the sync still stands. See [local ordering](LATTICE_APPLICATIONS.md#when-a-decision-needs-local-ordering).
 
 ## Signing and stamping composition
 

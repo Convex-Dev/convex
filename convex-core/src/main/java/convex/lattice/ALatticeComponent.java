@@ -16,33 +16,27 @@ import convex.lattice.cursor.ForkedCursor;
 import convex.lattice.cursor.ThreeWayMerge;
 
 /**
- * Domain operations over a cursor at one path.
+ * Domain operations over a cursor at one path. The component owns the rules
+ * for accepting incoming state, editing it and publishing local changes.
  *
- * <p>Lightweight components share a working cursor. Components with an independent
- * publication boundary bind a {@link ForkedCursor} of their destination. Sync
- * supplies this component's {@link #reconcile(ACell,ACell,ACell)} to that fork. Representation changes
- * compose through destination cursor views, such as signing or projection.
- * Publication uses ordinary cursor updates; there is no component parent link.
- * The cursor knows nothing about lattices: the component declares the structure of
- * the level it owns, supplying read/write functions for child views and binding
- * the authoring functions of signing and stamping views.
- * Merge and publication policy remain in components: {@link #merge} is a component's
- * own behaviour for an incoming value at its level, delegating to a lattice or not.</p>
+ * <ul>
+ * <li>{@link #cursor()} supplies the editing view, including any signing,
+ * stamping or child construction the component chooses.</li>
+ * <li>{@link #reconcile(ACell,ACell,ACell)} combines local work with the
+ * current destination at transaction commit or fork sync.</li>
+ * <li>{@link #merge(ACell)} checks and incorporates an incoming value.
+ * {@link LatticeComponent} adapts a supplied lattice for this purpose.</li>
+ * </ul>
  *
- * <p>Subclasses write each operation as one atomic update or a transaction and take
- * no locks; see "Concurrency without locks" in
+ * <p>Implement each operation as one atomic update or transaction. Preserve
+ * the component's invariants across edits, reconciliation and delivery.
+ * See "Concurrency without locks" in
  * {@code convex-core/docs/LATTICE_APPLICATIONS.md}.</p>
  *
- * <p>No abstract lattice definition is required. Domain components may call lattice
- * rules as implementation details. {@link LatticeComponent} adapts a supplied lattice
- * when its generic merge and navigation are the intended component behaviour.</p>
- *
- * <p>A component never holds a store. Its working state is persisted explicitly with
- * {@link #persist(Persister)}, through a function named at the call. Whether and when
- * to persist intermediate working state is the application's decision. Sync reconciles
- * into the destination, whose storage behaviour is its own concern. A component that
- * saves data of its own as it is written, as a DLFS drive saves file content, is
- * handed a function for that.</p>
+ * <p>Components can share a cursor or bind a {@link ForkedCursor} for
+ * independent publication. {@link #sync()} publishes to that fork's immediate
+ * destination. Pass a {@link Persister} to {@link #persist(Persister)} to
+ * save working state independently of publication.</p>
  *
  * @param <V> Value type of the wrapped cursor
  */
@@ -95,15 +89,14 @@ public abstract class ALatticeComponent<V extends ACell> {
 	}
 
 	/**
-	 * Resolves a working snapshot that conflicts with a concurrently changed
-	 * destination. Called by {@link #reconcile(ACell,ACell,ACell)} only when both sides
-	 * changed, within the destination's atomic update. Implementations must use the
-	 * supplied values without mutating working state. Both are accepted values, for
-	 * which the result must equal merging the two, so their admission checks need not
-	 * run again. Where the two cannot be ranked, the component chooses between a conflict
-	 * and keeping one side, which makes the result depend on which value is {@code own}.
-	 * A component that can merge the destination's changes, such as a CRDT,
-	 * overrides this; by default a change on both sides is a conflict.
+	 * Resolves two accepted values that both changed since their common base.
+	 * The default throws {@link MergeConflictException}. Override this method
+	 * when the two values suffice, for example to join two grow-only sets.
+	 * For a component governed by a lattice merge, preserve its result and
+	 * argument order. Admission checks have already run.
+	 *
+	 * <p>Called within the destination's atomic update. Use the supplied values
+	 * without mutating working state. The call may repeat.</p>
 	 *
 	 * @param own Working value
 	 * @param other Destination value
@@ -115,17 +108,21 @@ public abstract class ALatticeComponent<V extends ACell> {
 	}
 
 	/**
-	 * Reconciles this component's working value with its destination, given the value
-	 * both sides last agreed on. Override this method for a full three-way policy,
-	 * or just {@link #reconcile(ACell,ACell)} for changes on both sides. A full
-	 * policy must take the other side whenever one side equals the base. Changes in
-	 * different places combine only where the component's value is independent place
-	 * by place, as a CRDT's is: an override that combines them must hold to that.
+	 * Reconciles a completed transaction draft or fork with its destination.
+	 * If one side equals the base by value, take the other side. The default
+	 * delegates changes on both sides to {@link #reconcile(ACell,ACell)}, even
+	 * if the changes produced equal values.
+	 *
+	 * <p>Override this method when the policy needs the base. A policy that
+	 * combines edits must preserve any invariant spanning the changed entries.
+	 * Report a conflict if the combination would violate it. A CAS retry uses
+	 * the same base and working value with a fresh destination.</p>
 	 *
 	 * @param base Value both sides last agreed on, or null if there was none
 	 * @param own Working value
 	 * @param other Destination value
 	 * @return Reconciled value
+	 * @throws MergeConflictException If the edits cannot be reconciled
 	 */
 	protected V reconcile(V base,V own,V other) {
 		if (Utils.equals(own,base)) return other;
@@ -295,19 +292,18 @@ public abstract class ALatticeComponent<V extends ACell> {
 	}
 
 	/**
-	 * Merges an incoming value at this component's level into its working state. This
-	 * is the component's own behaviour: a lattice offers a default merge for the shape
-	 * it declares, and the component delegates to it, in whole or in part, or applies
-	 * another rule. Merge is the acceptance boundary for incoming data, so it enforces
-	 * any ownership, validity or limits itself, on the incoming value only: held state
-	 * was accepted when it arrived and is not checked again. The incoming value may be
-	 * of any type; one that is not of this component's value type, or that it otherwise
-	 * does not accept, leaves the working state unchanged. A component that receives
-	 * nothing need not define one; the base refuses, so a delivery routed to it fails
-	 * rather than vanishing.
+	 * Checks and merges incoming state into this component's working value.
+	 * Enforce ownership, validity and limits on the incoming value. Leave the
+	 * working value unchanged if its type or contents are unacceptable. The
+	 * held value has already passed admission.
 	 *
-	 * @param other Incoming value at this level, of any type; null if absent
+	 * <p>Components can delegate to a lattice or supply their own rule. The
+	 * default refuses delivery. Local commits and fork syncs use
+	 * {@link #reconcile(ACell,ACell,ACell)}.</p>
+	 *
+	 * @param other Incoming value at this level, possibly nil
 	 * @return Current working value
+	 * @throws UnsupportedOperationException If this component defines no incoming merge
 	 */
 	public V merge(ACell other) {
 		throw new UnsupportedOperationException(getClass().getSimpleName()+" defines no merge for incoming values");

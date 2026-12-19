@@ -18,76 +18,43 @@ import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.BoundaryCursor;
 
 /**
- * A component composed of named regions, at a host root or any nested index.
+ * A component composed of named regions at a root or nested index.
+ * An application can extend this component or hold one. See
+ * {@code convex-core/docs/LATTICE_APPLICATIONS.md}.
  *
- * <p>Registered children, other than viewed ones, define this component's interests.
- * Incoming entries and path deliveries go through each such child's {@link #mergeAt};
- * unknown and viewed keys and absent entries do nothing. An explicitly present null is delivered to the child.
- * No lattice merge is inferred from a child's shape.</p>
+ * <p><strong>Delivery.</strong> Register children during construction,
+ * before delivery or sync freezes registration. Registered children handle
+ * their own incoming values and paths. An absent entry delivers nothing.
+ * A present nil reaches the child. Unknown keys and regions added through
+ * {@link #viewRegion} receive no deliveries here. Another application on
+ * the host handles delivery for each viewed region.</p>
  *
- * <p>This container manages the regions it makes. Each region's factory is given a
- * {@link BoundaryCursor} over the region's place in the container: writes through
- * it land in the container at once, and claims stop at it. A factory may give its
- * region a working copy of its own by forking that cursor.
- * {@link #syncChildren()} syncs every region made so far, in registration order,
- * and {@link #sync()} then reconciles the container's own storage with its
- * destination, which does nothing for live storage. Sync is not atomic across
- * regions: earlier work stands if a later region fails.</p>
+ * <p><strong>Ownership.</strong> A factory receives a {@link BoundaryCursor}
+ * at its region. Live edits reach the container immediately. A factory may
+ * fork that cursor to stage edits. {@link #syncChildren()} syncs the children
+ * made by factories, including viewed regions, in registration order before
+ * the container publishes. If a later child fails, earlier syncs stand.</p>
  *
- * <p>A live region writes through its supplied boundary cursor into the container.
- * A transaction on that region commits into the container at the region's place,
- * and an exclusive one claims only that region's boundary, so regions transact
- * exclusively at the same time. A transaction
- * on the whole container, by a subclass that implements {@link TransactionalComponent},
- * spans its regions and works on their values published into the container. A region
- * write landing there during an attempt merges with its run region by region
- * ({@link #reconcile(Index,Index,Index)}); a region both changed whose component
- * cannot reconcile it reruns it under the claim. An exclusive
- * transaction on the container holds the claim beneath every region's boundary, so region writes wait
- * for it. Work a region keeps in a working copy of its own, including transactions
- * committed into that fork, has not yet been published into the container. It is
- * not part of a transaction on the container, and it merges with the container's
- * current value when the region next syncs. A live region's exclusive transaction,
- * and an ordinary one once it has taken the
- * claim after a conflict, holds against writes through its boundary; a
- * transaction on the container that changes the same region meanwhile does not pass
- * through it, so the region's commit reconciles that change with its own run by the
- * region's {@link #reconcile(Index,Index,Index)}, or fails if the region cannot.</p>
+ * <p>Explicitly registered instances retain their binding and lifecycle.
+ * Their owner syncs them. Shared instances must tolerate repeated and
+ * concurrent deliveries. A rebound container cannot recreate an explicit
+ * instance and refuses it when needed. It retains factories and nested
+ * registrations, creating fresh children on demand. A factory must bind
+ * only to the supplied cursor.</p>
  *
- * <p>A fork of this container, or a container built over a fork, reconciles at sync
- * region by region ({@link #reconcile(Index,Index,Index)}): a region changed
- * on only one side takes that side, so regions that update independently never
- * conflict. Two removals leave a region absent. Removing and editing the same
- * region conflict. Two present values are reconciled by the region's component,
- * which may refuse. A key this container does not serve that both sides changed keeps
- * the destination's value.</p>
+ * <p><strong>Transactions.</strong> A {@link TransactionalComponent}
+ * transaction on this container commits its draft across regions atomically.
+ * It sees each region's published state. Edits still pending in a child's
+ * original fork stay there until that fork syncs. Exclusive transactions
+ * on separate live regions can run concurrently. A container claim blocks
+ * changes through both regions, while a region claim allows a parent write
+ * to bypass it. A conflicting change under the claim can prevent commit.</p>
  *
- * <p>Register children during construction, before any delivery or sync;
- * registration takes no lock. The first merge, path delivery or sync freezes
- * this component's registrations. Explicit children may be shared
- * with other applications: registration neither rebinds them nor changes their
- * policy or lifecycle, and this container never syncs them. Whoever made an
- * explicit child syncs it. Shared children may receive repeated or concurrent
- * deliveries, so their operations must support that use.</p>
- *
- * <p>A region that another application on the same host merges can be viewed rather
- * than created ({@link #viewRegion}). A viewed region is made, synced, rebound and
- * reconciled as a created one, so this container's forks and transactions can use its
- * domain operations, but incoming values are not delivered to it: the application
- * that merges the region takes them for the host. A host therefore has one merging
- * inclusion of each shared region. Where both sides changed a viewed region, its
- * component reconciles it; one that supports a three-way reconcile keeps the merging
- * application's changes, removals included, beside this container's own.</p>
- *
- * <p>A rebound container keeps its factories but none of the children made by them.
- * It makes each child on its own cursor the first time that child is needed, so a
- * factory must only construct, and only from the cursor it is given. Regions added
- * to a nested container after its factory ran carry over too. An explicit child has
- * no factory and nothing says how it was bound, so a rebound container refuses it
- * when it is needed.</p>
- *
- * <p>An application made of regions can extend this component or hold one; see
- * {@code convex-core/docs/LATTICE_APPLICATIONS.md} for the choice.</p>
+ * <p><strong>Reconciliation.</strong> Fork sync and transaction commit use
+ * {@link #reconcile(Index,Index,Index)}. The default combines edits to
+ * distinct regions without checking which regions a callback read. When
+ * an invariant spans regions, the enclosing component must preserve it
+ * across the combined result or report a conflict.</p>
  */
 public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACell>> {
 
@@ -370,11 +337,11 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 	}
 
 	/**
-	 * Reconciles this container's working copy with a destination that also changed,
-	 * key by key. A key changed on only one side takes that side's value. A key this
-	 * container does not serve keeps the destination's value. For a served region,
-	 * the container handles removals. Only two present entries need the child's
-	 * {@link ALatticeComponent#reconcileStored}, even when their values are equal.
+	 * A one-sided change takes that side, including removal. When both sides
+	 * changed an unserved key, keep the destination entry. For a served region,
+	 * two removals leave it absent and removal against an edit conflicts.
+	 * Two present entries go to the child's {@link ALatticeComponent#reconcileStored},
+	 * even for equal values. If the child is unavailable, the edits conflict.
 	 */
 	@Override
 	protected Index<Keyword,ACell> reconcile(Index<Keyword,ACell> base,Index<Keyword,ACell> own,Index<Keyword,ACell> other) {

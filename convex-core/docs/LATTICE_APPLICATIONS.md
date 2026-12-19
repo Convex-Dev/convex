@@ -22,11 +22,43 @@ replaces a reference. Unchanged branches can be shared between versions. This
 makes a snapshot stable while other work continues, and gives persistence and
 replication the same value representation as local application code.
 
-A lattice describes how versions combine. Associativity permits grouping
-exchanges differently, idempotence makes repeated delivery harmless, and
-commutativity removes dependence on arrival order. Ownership and directional
-tie rules constrain where these properties hold, as described below. Local
-atomicity alone cannot settle conflicts between independently edited replicas.
+A lattice defines how values combine. Associativity permits different groupings,
+idempotence makes repeated delivery harmless, and commutativity makes arrival
+order irrelevant. Check which properties a rule provides. For example, a tie
+that favours the local value makes argument order significant.
+
+### Atomicity, invariants and ordering
+
+An **invariant** is a condition the component promises to preserve, such as
+stock never going below zero. The component must preserve it when editing,
+reconciling concurrent work and accepting incoming state.
+
+| Concept | Meaning |
+|---|---|
+| Atomic commit | A reader of the destination sees the entire committed change or none of it. |
+| Transaction | Operations work on a private draft and attempt one atomic commit into the component's storage. |
+| Exclusive transaction | The callback runs at most once. While the transaction holds a local claim, other threads wait to change state through that boundary. |
+| Serialisability | The final state and the results seen by callers could have come from running the transactions one at a time in some order. |
+| Consensus | Participants agree on a common order of transitions. |
+
+Atomicity alone does not guarantee serialisability. Two transactions can
+make decisions from the same snapshot and commit both changes. The component
+must check that the combination is valid. If all replicas must apply
+transitions in one agreed order, establish that order through
+[consensus](CONSENSUS.md) first. Each replica can then apply the agreed
+transitions atomically.
+
+### Two ways to combine state
+
+**Local reconciliation** decides what a transaction or fork can publish.
+`reconcile(base, own, other)` compares the starting value (`base`), the
+prepared edits (`own`) and the current destination (`other`). The component
+can combine the changes or report a conflict.
+
+**Lattice merge** combines the local and incoming values on delivery. It
+can also serve as a reconciliation policy when those two values suffice.
+The reverse need not hold. For example, [adding a counter's change](#adding-changes-and-checking-limits)
+requires a common base and would count a duplicate delivery twice.
 
 ## Responsibilities
 
@@ -41,64 +73,36 @@ atomicity alone cannot settle conflicts between independently edited replicas.
 | Node | Deliver and replicate published state, doing the network work its applications' decisions call for |
 | Service | Assemble and run the host, its applications and networking, and shut them down in order; see [service anatomy](#service-anatomy) |
 
-A component binds storage to meaning. Its cursor provides atomic operations;
-its domain logic supplies container creation, validation, signing, timestamps
-and merge behaviour. Reusable lattice classes can supply merge rules, but an
-application does not need a second object tree mirroring its components.
+A component supplies the rules for its part of the state, including construction,
+validation, signing and timestamps. It can delegate merge decisions to a reusable
+lattice. The cursor provides atomic access.
 
-This separation keeps storage reusable. A cursor cannot choose the right merge
-for a domain, decide who may sign, or know when a user intends to publish a draft.
-Those decisions belong to the component that understands the value. Conversely,
-a merge rule describes values independently of their location, so the same rule
-can serve local editing, reconciliation and incoming replication.
+The host delivers incoming state to registered applications. Each decides what
+to accept. A host with no receiving applications ignores incoming state.
 
-The host knows neither domain paths nor merge rules. It delivers incoming values
-to registered applications, which decide what to accept. With no receiving
-applications, a host ignores incoming state. Networking wraps the same host and
-uses the same delivery boundary.
-
-Clocks, signers and authority resolvers are explicit component dependencies.
-They are retained when constructing private views; they are not inherited from
-a host or discovered through a cursor.
-
-Explicit dependencies allow a read-only replica, an authoring service and a test
-with a controlled clock to use the same component design. Merely moving a
-component under another host must not grant it new signing authority or change
-its interpretation of incoming data.
+Pass clocks, signers and authority resolvers explicitly and retain them in
+private views. Moving a component to another host must preserve its authority
+and interpretation of incoming data.
 
 ## Concurrency without locks
 
-Application code on the lattice takes no locks. Each cursor write atomically
-transforms the latest value, and a component transaction commits several reads and
-writes as one change, merging or repeating its run when the value changed meanwhile.
-Components built this way can be called from any number of threads at once, and
-reads never wait. Correctness comes from how each operation is written, not from a
-lock around it.
+Choose the smallest component that contains everything the operation reads
+and writes. Update the current value in one operation. A separate read and
+write can overwrite an intervening change. A Java lock on one component
+object cannot protect against edits through other views, incoming merges
+or fork publications. It can also deadlock with a transaction.
 
-A Java lock is the wrong tool as well as an unnecessary one. `synchronized` on a
-component orders only the callers of that Java object. Other views of the same
-storage, a fork publishing into it, a transaction on an enclosing component and
-incoming merges all change the value without taking that lock, so it does not give
-the protection it appears to. A lock held across a component call can also deadlock
-with the claims that transactions take.
-
-Each operation takes one of three forms:
-
-| Operation | Form |
+| Operation | Use |
 |---|---|
-| One edit computed from the current value | An update function, `cursor().updateAndGet(v -> ...)`, or a domain operation built on one |
-| A decision on values it reads, or edits that must land together | `execute`, or `transact` for a result, on a component holding everything it reads and writes |
-| Work that must not be repeated | `exclusive().execute(...)` never retries the callback. Commit can still fail. |
+| Read several values consistently | Read one immutable snapshot of their common parent. |
+| Compute one edit from current state | `cursor().updateAndGet(v -> ...)` or a domain operation built on it. |
+| Commit several edits together | `execute`, or `transact` to return a result. |
+| Run a callback at most once | `exclusive().execute(...)` or `exclusive().transact(...)`. Commit can still fail. |
+
+For example, use the venue's transaction to check and book a seat and record
+the guest. Get both children from the draft.
 
 ```java
-// Wrong: the lock covers only callers of this object, and each call is its own step
-synchronized void book(Keyword seat, AString guest) {
-    if (bookings().get(seat) != null) throw new IllegalStateException("Taken: " + seat);
-    bookings().put(seat, guest);
-    guests().add(guest);
-}
-
-// Right: one transaction on the component holding both bookings and guests
 void book(Keyword seat, AString guest) {
     execute(venue -> {
         if (venue.bookings().get(seat) != null) throw new IllegalStateException("Taken: " + seat);
@@ -108,13 +112,10 @@ void book(Keyword seat, AString guest) {
 }
 ```
 
-**Read and write in one step.** Reading `value()` and later writing something
-computed from it loses any change made in between. Two live views editing different
-fields of one register both keep their changes only because each edit transforms the
-latest enclosing value; this local guarantee does not turn a whole-record replica
-merge into a field-wise merge. For a consistent read of several values, take one
-snapshot of a component holding them all rather than separate reads, which may see
-different versions.
+With the default strict reconciliation policy, a competing booking forces
+the later transaction to recheck the seat against the updated venue. A
+custom policy that combines bookings must prevent double booking itself.
+The transaction engine does not track which seats the callback read.
 
 **Keep retryable callbacks pure.** An update function or optimistic transaction
 callback may run more than once. Work only on the value or private view supplied.
@@ -124,18 +125,9 @@ external effects, but a failed commit cannot undo them. For example, if a
 message depends on a successful commit, send it after the transaction call
 returns successfully.
 
-**Choose the component by what the operation reads.** A transaction records no
-reads: it learns of a concurrent change only through its component's `reconcile`.
-With the default `reconcile`, a run that changes the component's value conflicts with
-any change another writer made to it meanwhile, and repeats against the current
-value, so a check in the callback holds at commit. A check against a value outside
-the component is not protected. Separate component calls and separate publications
-are not one transaction.
-
-Transactions and `exclusive()` take the claims they need. Components whose
-`reconcile` combines concurrent changes, and decisions that span regions or working
-copies, are covered in
-[transactions across regions and working copies](#transactions-across-regions-and-working-copies).
+See [forks and transactions](#forks-and-transactions) for commit and publication,
+and [transactions across regions and working copies](#transactions-across-regions-and-working-copies)
+for decisions that depend on several values.
 
 ## Data and merge boundaries
 
@@ -437,104 +429,80 @@ Absence in a partial view is not evidence that the corresponding data was delete
 
 ## Forks and transactions
 
-**Commit** atomically publishes a transaction's value, after any required
-reconciliation and authoring, into the state on which the transaction was started.
-For a component, that destination is its bound storage. A live child's storage is
-a view into its enclosing component, so its transaction commits there directly.
-A transaction on a fork commits into the fork's working state.
+A **fork** is a reusable private working copy. A **transaction** creates a
+fresh draft for one operation. Both use the component's reconciliation policy
+when publishing to their immediate destination.
 
-**Sync** reconciles a fork's working state with its publication destination.
-A commit into a fork does not also sync it. A nested transaction commits into
-the enclosing transaction's working state when bound there; that state reaches
-the enclosing transaction's destination only when the enclosing transaction
-commits. Name the destination when distinguishing these steps: "committed into
-the fork" or "published into the container".
+| Operation | Destination |
+|---|---|
+| Commit on a live component | Its location in the enclosing state |
+| Commit on a fork | The fork's working state |
+| Nested commit on the outer draft | That draft, still private until the outer commit |
+| Sync a component fork | The location from which it forked |
 
-A component fork is a reusable private working copy. Publication compares it
-with its destination and their last reconciled value. If only one side changed,
-that side is adopted. If both changed, the component's merge rule reconciles
-them. Where that rule cannot rank the two values, the component chooses: it reports
-a conflict, or it keeps one side, as the generic lattice adapter keeps the working
-copy's value on an exact tie. Keeping a side makes the result depend on which side
-is the working copy: a tied edit then displaces a concurrent tied value without a
-conflict.
-Reconciliation and signing must succeed before the destination changes.
+A commit into a fork leaves publication to a separate `sync()`. This lets a
+component prepare a batch of edits before publishing or signing. A failed sync
+keeps the fork's edits. Publication at one boundary gives no guarantee of
+replication or durability.
 
-Forks support work that has its own lifetime: editing a draft, importing data,
-or preparing a signed batch. The domain operations should remain the same on a
-live view and a private view. Their storage and publication boundaries differ,
-not the meaning of actions such as adding a favourite or editing a file.
+### How a transaction commits
 
-A transaction executes operations on a private draft, then commits one local
-atomic change by the component's `reconcile`, given the value it started from,
-its own value and the current value. A concurrent change the component can
-reconcile commits with the run; a conflict, which by default is any change on both
-sides, makes the operations run once more, under a claim, against current state.
-These are different ways of handling a concurrent change: merging resolves the
-resulting versions according to component policy, while retrying repeats the
-operations.
+1. Read the component's value as `base`. A missing location without a default
+   raises `MissingValueException` before the callback runs. Stored nil is a value.
+2. Run the callback on the draft. A parent that manages forked children calls
+   `syncChildren()` on the draft to gather their edits. The resulting value is `own`.
+3. Reconcile with the current destination, `other`. Apply any required signing
+   or stamping and install the result atomically.
 
-Execution produces a transaction value and a return value. Commit applies any
-required reconciliation and authoring, then atomically installs the resulting
-state. These additional transformations do not change the execution's return
-value. The transaction value need not be separately visible in storage before
-these transformations. Successful completion means that the commit into the
-component's bound storage succeeded; it does not promise replication or durability.
-A component's merge determines which changes survive.
+When only one side changed, take that side. When both changed, the default
+`ALatticeComponent` policy reports a conflict. A component may instead
+combine the changes or choose a side according to its rules. For example,
+`LatticeComponent` passes `own` first to its lattice, so a rule that prefers
+its first argument on a tie favours the working copy.
 
-A transaction reads the component's stored value first, so on a component that
-nothing has written yet it throws `MissingValueException` before the callback
-runs. An ordinary edit creates the record; transactions follow.
+If another writer wins the compare-and-set (CAS), publication retries the
+same draft against the latest `other`. If reconciliation instead throws
+`MergeConflictException` during optimistic commit, the transaction takes a
+local claim and reruns the callback if its input changed. A conflict under
+the claim fails the transaction. A fork has no callback to rerun.
 
-A component normally leaves its children alone, at sync and in transactions. A
-child over a live path writes straight into its parent, and a child with a fork
-of its own is synced by whoever owns that fork. A component may instead manage
-children in forks of their own, by overriding `syncChildren()`. Sync calls it
-before reconciling, and a transaction calls it on its view before the draft
-commits, so a transaction on a child is isolated to that child and a transaction
-on the parent spans its children. A region container does this for its regions.
+`transact` returns the result computed by the callback whose draft committed.
+Reconciliation can change the stored value without recomputing that result.
+`execute` returns nothing.
 
-A transaction can return a result computed on its private view (`transact`), such
-as the identifier it allocated; `execute` returns nothing. The result comes from
-the execution whose transaction value was used for the successful commit.
-Reconciliation does not recompute that result: it records what the execution
-produced, without promising that its changes survive a merge at commit or later updates.
-For example, an allocation result identifies what the execution allocated even
-if a merge subsequently selects a conflicting version.
+### Host forks
 
-A host fork has a different purpose: it is a detached host with its own
-applications and optional store. It has no host-level merge rule. Synchronising
-it exchanges roots through each host's normal application delivery, like two
-nodes without a network. Saving a private host does not perform that exchange.
-Its store must be separate from the origin's; reopening saved state does not
-restore an implicit relationship with the origin.
+A host fork is a detached host with its own applications and optional store.
+Sync exchanges roots through each host's normal application delivery. The
+applications on each side decide what to merge and publish. Saving the fork
+does not exchange roots or restore that relationship on reopening.
 
-Separate host storage is useful for large or durable drafts that must outlive a
-session. Exchanging roots must carry their reachable cells into the receiving
-store, so accepting state does not leave it dependent on a disposable draft
-store. Application publication on each side remains a separate decision.
+Use a separate store for a large or durable draft. Exchanging roots must
+transfer reachable cells to the receiving store so it can keep the accepted
+state after the draft store is discarded.
 
 ### Transactions across regions and working copies
 
-Most applications need none of this. It applies to a component whose `reconcile`
-combines concurrent changes, and to decisions that span regions or several working
-copies.
+A region container combines changes to different regions. If both sides
+edit the same region, its child reconciles the two values. The container
+handles removals. This works when each region can change independently.
 
-A component's `reconcile` decides which concurrent changes commit together with a
-transaction's run. The default refuses a change made on both sides, so the run
-repeats. A component whose parts are independent by its own rules may instead
-combine them, committing its run together with changes made meanwhile without
-repeating it. Region containers do this by design: each region merges in its own
-area, so a transaction on a root application commits atomically across its regions,
-a change to another region made meanwhile lands beside it, and a region changed on
-both sides goes to that region's own `reconcile`.
+**Edits to different regions can interact.** Suppose at least one of two
+switches must stay on. Two transactions each see both on and turn off a
+different switch. Combining their edits by region leaves
+both off, even though each commit is atomic. The enclosing component can
+check the combined state in `reconcile` and throw `MergeConflictException`
+if it would turn off both switches.
+
+### Adding changes and checking limits
 
 For an [additive counter](../src/test/java/convex/lattice/app/AdditiveCounterTest.java)
 with an initial integer and unconditional additions, `reconcile` can return
 `other + (own - base)`. The difference is the draft's net addition. Two
-transactions starting at 10 and adding 1 can both return 11 from their
-drafts while the counter commits to 12. A failed CAS reapplies the same
-addition to the latest destination. The callback need only run once.
+transactions starting at 10 and adding 1 can each return 11 from their
+drafts. Each commit applies its own addition atomically to the latest
+count, giving 12. A serial execution would return 11 to one caller and
+12 to the other.
 
 This assumes each independent edit commits once and the sums fit the
 integer range. A reset, a conditional update or a duplicate delivery
@@ -542,44 +510,23 @@ cannot in general be distinguished from an addition using three snapshots.
 Keep that policy local to forks and transactions. Replicated counters
 need a way to recognise updates already included in a snapshot.
 
-A check in the callback then holds only against the changes that `reconcile`
-refuses, so a combining merge must itself keep any invariant its component promises.
-A stock count that merges by adding each side's change lets two orders that each saw
-the last item both commit; one that throws `MergeConflictException` rather than
-produce a negative count makes the later order repeat and fail its check, as
-[ShopExample](../src/test/java/convex/lattice/app/ShopExample.java)'s stock does. In the same
-way, under a region container, a check against one region that guards a write to
-another does not repeat when the region it read changes.
+In [ShopExample](../src/test/java/convex/lattice/app/ShopExample.java), two
+orders can each see the last item in stock. The shop rejects a combined
+change that would make stock negative. An optimistic transaction then
+checks the new stock and finds the item sold out. A fork that oversold
+fails to sync.
 
-A decision that depends on several regions takes `exclusive()` on a container
-holding every region it reads or writes, the root application if need be. Its
-callback runs once, holding the claim that every write to those regions passes
-through: writes from other threads wait until it commits, while reads carry on. Claim
-the container rather than each region, since sibling regions have no claim order and
-two threads claiming them one by one can deadlock. Such a callback holds up every
-region beneath the container, so keep it short.
+### When a decision needs local ordering
 
-`exclusive()` holds the claim of the nearest transactional boundary beneath its
-component's storage: a `BoundaryCursor` that storage is built over, such as a region
-of a region container, or else the root, which is a staged component's working copy
-or the live host. On a staged component it therefore orders only work on that copy,
-and its sync still reconciles with the destination by its `reconcile`. Under a claim,
-a change that reaches the value without passing through the claimed boundary, such as
-a whole-container commit over a region, goes through the same `reconcile`, and a
-conflict there refuses the commit.
+Use `exclusive()` on a common parent when the decision must run in sequence
+with other local writes. Choose a boundary that **every relevant writer passes
+through**. For example, claim the container for a decision across two regions.
+Keep the callback short because other writers through that boundary wait.
 
-A change to a staged copy can commit together with other changes at its destination.
-Take the copy's claim first, through its `exclusive()` form, then the claim of each
-region the destination lies in, innermost first, then run an exclusive transaction
-on the component holding the destination. In that callback, change the
-draft, transact on the copy itself rather than through the draft of its exclusive
-form, and sync it. The sync lands at once and the commit reconciles it with the
-draft. It is not undone if the callback then fails, so make it the last step. If
-that component is bound to a private copy of the host root, the host sees nothing
-until that component publishes, and its publication carries both changes. Claims
-taken in another order, or a region claim left out, can deadlock with another
-thread syncing the copy or transacting on that region; see
-[claims](LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication).
+A region claim cannot stop a write made directly to its parent. A fork's
+claim protects its working copy, and sync still has to reconcile with its
+destination. For operations involving several claims, follow the
+[claim order](LATTICE_CURSOR_DESIGN.md#claims-and-lock-order).
 
 ## Ownership and authoring
 

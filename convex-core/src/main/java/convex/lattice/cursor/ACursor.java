@@ -10,10 +10,10 @@ import convex.core.lang.RT;
 import convex.core.store.Persister;
 
 /**
- * Atomic read/write access to one immutable CVM value.
- * Paths write existing entries atomically through their base cursor.
- * Components create missing entries and containers. Cursors carry no lattice policy,
- * signing context, clock or store; components own those concerns.
+ * Atomic access to one immutable CVM value. Paths address existing entries.
+ * Components supply the policies for creating missing storage, signing,
+ * stamping and reconciling changes. See {@link Transactions} for atomic
+ * operations on a private draft.
  *
  * @param <V> Value type
  */
@@ -52,15 +52,14 @@ public abstract class ACursor<V extends ACell> {
 	// ===== Exclusive transactions =====
 
 	/**
-	 * Takes the {@link Claim} of the nearest transactional boundary beneath this
-	 * cursor, waiting for any earlier claim on it: a {@link BoundaryCursor} this
-	 * cursor is built over, or else the root holding its state, which is the
-	 * outermost boundary. The claim covers everything under that boundary. Derived
-	 * cursors pass it down through their existing source links, so a boundary needs
-	 * to know nothing about paths or views. This is the only boundary-owned capability
-	 * a cursor exposes, and it supports {@link Transactions} and atomic fork
-	 * publication. A thread already holding that claim takes it again without
-	 * waiting, and the claim stays held until the outermost one is closed.
+	 * Reserves the nearest {@link BoundaryCursor} or, if none intervenes,
+	 * the root holding this value. Paths and transforms forward the request
+	 * to their source. Other threads must wait before claiming the same
+	 * boundary or changing the value through it. Writes that bypass the
+	 * boundary can still change the underlying state.
+	 *
+	 * <p>The owning thread may claim the boundary again. The reservation
+	 * lasts until that thread closes its outermost claim.</p>
 	 *
 	 * @return The claim, to be closed by the calling thread
 	 */

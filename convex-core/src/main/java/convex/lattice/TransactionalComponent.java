@@ -12,58 +12,33 @@ import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Transactions;
 
 /**
- * Typed, atomic operations on a component's lattice subtree.
+ * Atomic transactions on a component's bound storage.
  *
- * <p>Callbacks receive an isolated component view. They may run more than once,
- * must use that view for all lattice changes, and must not perform external side
- * effects. Descendants share the private working state. Exceptions discard the
- * attempt. Successful completion means committed into this component's bound
- * storage. Live storage publishes into its enclosing state directly; a fork keeps
- * the commit in its working state until sync reconciles it with its publication
- * destination. Neither implies replication or durability.
- * Complete all draft work before returning from the callback. Retained views and
- * their forks remain independent storage; later edits do not change live state.</p>
+ * <p>Choose a component containing everything the operation reads and writes.
+ * Use the children of the supplied draft and finish all work before returning.
+ * Optimistic callbacks can run twice and must have no external effects.
+ * {@link #exclusive()} takes a local claim and never retries the callback.
+ * Either form can fail at commit.</p>
  *
- * <p>Execution produces a transaction value and a return value. Commit applies any
- * required reconciliation and authoring, then atomically installs the resulting
- * state. {@link #transact} returns the callback's result from the execution whose
- * transaction value was used for the successful commit. These additional
- * transformations do not change the execution's return value. The result
- * records what the execution produced; it does not promise that its changes
- * survive reconciliation or later updates. The component's merge policy determines
- * which changes survive and must preserve any invariants it promises across merges.
- * {@link #execute} returns nothing. {@link #exclusive()} holds the storage
- * claim throughout the transaction and never retries the callback.</p>
+ * <p><strong>Commit.</strong> A successful transaction installs one result
+ * after reconciliation and authoring. A live component commits into its
+ * enclosing state. A fork commits into its working copy until a separate
+ * sync publishes it. Commit implies neither replication nor durability.
+ * Later edits to a retained draft stay private.</p>
  *
- * <p>Only an {@link ALatticeComponent} can be transactional. It opts in by declaring
- * this interface and refining {@link ALatticeComponent#rebind} to return its own
- * type; its bound storage comes from the base class, and any root will do. Application subclasses can opt in without changing their base class or introducing a component
- * registry. The engine is
- * {@link Transactions}; this interface adds the typed component view. Rebinding
- * rebuilds the component's editing views over the draft, so a stamp the component
- * builds over its storage applies within the draft. Authoring within bound storage,
- * such as a signing view or a stamp bound there, applies at each commit attempt. Commit uses
- * bound storage so editing views are not applied twice.</p>
+ * <p><strong>Policy.</strong> Commit uses
+ * {@link ALatticeComponent#reconcile(ACell,ACell,ACell)}. The engine does
+ * not track individual reads. If the policy combines concurrent edits, the
+ * component must preserve its invariants across the combined result, even
+ * when the edits affect different children. A conflict during optimistic
+ * commit triggers the retry rules in {@link Transactions}.</p>
  *
- * <p>Transactions do not invoke incoming merge. A run commits by this component's
- * {@link ALatticeComponent#reconcile(ACell,ACell,ACell)}, with the value it started
- * from as {@code base}, its value as {@code own} and the value as held as
- * {@code other}, as described in {@link Transactions}. A run commits with a
- * concurrent change wherever that merge reconciles them, so its result is valid by the
- * component's own rules. Where the merge throws a
- * {@link MergeConflictException}, as by default for a change on both sides, the
- * transaction reruns once under the claim. A write that changes the component's value
- * under its claim without passing through the claimed boundary, such as a
- * whole-container commit over a region, goes through the same merge, and a conflict
- * there fails the transaction. No lattice definition is required. Choose a component containing every value the operation reads or
- * writes, and obtain children from the callback's view. A transaction on an
- * existing fork commits only to that fork; publishing it remains a separate sync.</p>
- *
- * <p>A transaction on a child is isolated to that child's storage. A transaction on
- * a parent spans its children: those made on the callback's view write into the
- * draft, and a parent that manages children in forks of their own has them synced
- * into the draft, through {@link ALatticeComponent#syncChildren()}, after the
- * callback returns and before the transaction value commits.</p>
+ * <p><strong>Binding.</strong> Implement this interface on an
+ * {@link ALatticeComponent} and refine {@link #rebind} to return its domain
+ * type. Rebuild editing views on the draft. Authoring within bound storage
+ * runs at commit. Before commit, {@link ALatticeComponent#syncChildren()}
+ * gathers any managed child forks created on the draft. Unpublished work
+ * in the original component's children remains separate.</p>
  *
  * @param <V> Lattice value type
  * @param <C> Domain component type supplied to callbacks
@@ -79,18 +54,16 @@ public interface TransactionalComponent<V extends ACell,C> {
 	C rebind(AForkableCursor<V> cursor);
 
 	/**
-	 * Applies domain operations atomically and returns the result of the run that
-	 * committed. Runs optimistically and commits by this component's merge; if that merge
-	 * finds a conflict with a change made meanwhile, the transaction takes the claim
-	 * beneath its storage and finishes under it, so the callback runs at most twice.
-	 * Changes elsewhere under the root never rerun it. Equality,
-	 * rather than Java object identity, determines whether an input has changed or an
-	 * operation leaves that input unchanged.
+	 * Runs an optimistic transaction and returns the result computed by the
+	 * callback whose draft committed. Reconciliation can change the installed
+	 * value without recomputing this result. A change outside this component
+	 * cannot by itself cause the callback to run again.
 	 *
 	 * @param <R> Result type
 	 * @param action Domain operations on a private view, returning their result
-	 * @return Result of the run that committed, computed before any merge at commit
-	 * @throws convex.lattice.cursor.MissingValueException If this component's storage does not exist, before the callback runs
+	 * @return Callback result computed before reconciliation
+	 * @throws convex.lattice.cursor.MissingValueException If the initial read finds no value
+	 *         or a changed draft loses its lazy entry before commit
 	 */
 	default <R> R transact(Function<? super C,? extends R> action) {
 		Objects.requireNonNull(action);

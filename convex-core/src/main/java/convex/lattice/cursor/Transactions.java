@@ -9,64 +9,47 @@ import convex.core.util.Utils;
 import convex.lattice.MergeConflictException;
 
 /**
- * Atomic subtree transactions over a cursor: run a callback against a private draft
- * of the cursor's value, then commit into that cursor's storage. A commit into a
- * fork updates its working state; syncing the fork to its destination is separate.
+ * Atomic transactions on a cursor. Each run starts with a required read
+ * and supplies a private, thread-safe {@link Root} to the callback. Finish
+ * all draft work before returning. Later edits to the draft stay private.
  *
- * <p>The callback receives a cursor instead of a bare value, so it can navigate, wrap
- * boundaries and write through descendants exactly as it would against the live
- * tree. A transaction starts with a required read of the cursor, so its location
- * must exist. If the entry disappears before commit, an edit fails without
- * invoking the value merge. A lazy view with a default still has a value.
- * The draft uses independent, thread-safe root storage. Complete all work contributing to the transaction before
- * returning from the callback; later edits only change the retained draft.
- * Typed domain transactions build on this in
- * {@code TransactionalComponent}.</p>
+ * <p><strong>Commit.</strong> The transaction atomically installs the
+ * reconciled and authored result into the original cursor. A commit on a
+ * fork changes only its working state. {@code transact} returns the callback
+ * result of the run that committed. Reconciliation does not recompute that
+ * result. {@code execute} returns nothing.</p>
  *
- * <p>Execution produces a transaction value and a return value. Commit applies any
- * required reconciliation and authoring, then atomically installs the resulting
- * state. {@code transact} returns the callback's result from the execution whose
- * transaction value was used for the successful commit; {@code execute} returns
- * nothing. These additional transformations do not change the execution's return
- * value. The transaction value need not be separately visible in storage before
- * these transformations. The result records what the execution produced, without
- * promising that its changes survive reconciliation or later updates.</p>
+ * <p><strong>Policy.</strong> A {@link ThreeWayMerge} receives the initial
+ * value, completed draft and current destination. The default strict policy
+ * accepts a change on one side and refuses changes on both sides. The engine
+ * records no read set. A policy that accepts concurrent edits must preserve
+ * any invariants the callback relies on.</p>
  *
- * <p>Optimistic execution is the fast path for transactions that do not collide. A
- * change elsewhere under the root never reruns a callback: its finished result is
- * applied to the new root. A commit is a three-way merge of the value the run started
- * from, the run's value and the value as held, which may be persisted since, as
- * {@code base}, {@code own} and {@code other}. Given a {@link ThreeWayMerge}, the run
- * commits with a concurrent change wherever that merge reconciles them. Without one the
- * merge is strict: the run commits if the held value is unchanged, and a run that
- * changed nothing commits whatever changed meanwhile, as of the value it read. When the merge throws {@link MergeConflictException}, the
- * transaction takes the {@link Claim} beneath its cursor (see {@link ACursor#claim})
- * and finishes under it. Claims on the same boundary run one at a time, and a callback
- * runs at most twice.</p>
+ * <p><strong>Retries.</strong> Losing a CAS retries publication with a fresh
+ * destination and the same draft. An optimistic commit that encounters
+ * {@link MergeConflictException} takes the nearest {@link Claim} and reads
+ * again. It reuses the run for an equal input or runs the callback once more
+ * for a changed input. Optimistic callbacks must have no external effects.</p>
  *
- * <p>{@link #transactExclusively} takes the claim before the initial read and
- * never retries the callback. A failed read prevents the callback from running.
- * If a read-only cursor holds a value, the callback runs and the cursor then
- * refuses the commit, even for an unchanged draft. A failed commit cannot undo
- * effects outside the draft.</p>
+ * <p><strong>Exclusive execution.</strong> {@link #transactExclusively}
+ * claims before reading and never retries the callback. A parent write can
+ * bypass a {@link BoundaryCursor}, and the claiming thread can write outside
+ * the draft. A conflict under the claim fails the transaction. Failure cannot
+ * undo effects outside the draft.</p>
  *
- * <p>Under a {@link BoundaryCursor}, a write that does not pass through the boundary
- * can still change the value while it is claimed, and so can the claiming thread, as
- * an exclusive callback may. The transaction then commits by the same merge, and
- * fails if that merge refuses the change. Without a merge, it fails rather than
- * overwrite the change.</p>
+ * <p><strong>Presence.</strong> A failed initial read prevents the callback.
+ * A read-only cursor holding a value lets the callback run and rejects the
+ * commit, even for an unchanged draft. If a lazy entry without a default
+ * disappears, a changed draft fails before invoking the value policy.</p>
  */
 public final class Transactions {
 
 	private Transactions() {}
 
 	/**
-	 * Runs an isolated subtree transaction and returns the committed run's result. An
-	 * equal input reuses the computed run; a no-op commits as a write that changes
-	 * nothing. The callback may repeat; external side effects and
-	 * writes outside the supplied draft are not permitted. Exceptions discard the
-	 * private state. A change under the claim that did not pass through it makes the
-	 * transaction fail.
+	 * Runs an optimistic transaction with strict reconciliation. Use only the
+	 * supplied draft for writes. A conflict can cause the callback to run a
+	 * second time. An unchanged draft still requires a writable cursor.
 	 *
 	 * @param <V> Value type
 	 * @param <R> Result type
@@ -80,15 +63,15 @@ public final class Transactions {
 	}
 
 	/**
-	 * Runs an isolated subtree transaction as {@link #transact(AForkableCursor,Function)},
-	 * committing its run by a merge with any concurrent change, including a change under
-	 * the claim that did not pass through it, and returns the committed run's result.
+	 * Runs an optimistic transaction as in {@link #transact(AForkableCursor,Function)}
+	 * with a supplied reconciliation policy. A concurrent change accepted by
+	 * the policy commits with the draft without repeating the callback.
 	 *
 	 * @param <V> Value type
 	 * @param <R> Result type
 	 * @param cursor Cursor whose value the transaction updates
 	 * @param action Operations on a private draft, completed before the callback returns
-	 * @param merge Reconciliation of the value the run started from, its value and the changed value, as base, own and other, throwing {@link MergeConflictException} where they conflict; or null for the strict merge
+	 * @param merge Local reconciliation policy, or null for strict reconciliation
 	 * @return Result of the run that committed, computed before any merge at commit
 	 * @throws MissingValueException If the initial read finds no value or a changed draft loses its lazy entry
 	 */
@@ -125,7 +108,7 @@ public final class Transactions {
 	 * @param <V> Value type
 	 * @param cursor Cursor whose value the transaction updates
 	 * @param action Operations on a private draft, completed before the callback returns
-	 * @param merge Reconciliation of the value the run started from, its value and the changed value, as base, own and other, throwing {@link MergeConflictException} where they conflict; or null for the strict merge
+	 * @param merge Local reconciliation policy, or null for strict reconciliation
 	 */
 	public static <V extends ACell> void execute(AForkableCursor<V> cursor, Consumer<? super AForkableCursor<V>> action, ThreeWayMerge<V> merge) {
 		Objects.requireNonNull(action);
@@ -154,14 +137,14 @@ public final class Transactions {
 	}
 
 	/**
-	 * Runs the callback at most once, as {@link #transactExclusively(AForkableCursor,Function)},
-	 * merging a change under the claim made outside the draft with the callback's run.
+	 * Runs the callback at most once as in {@link #transactExclusively(AForkableCursor,Function)}.
+	 * The supplied policy reconciles changes made outside the draft under the claim.
 	 *
 	 * @param <V> Value type
 	 * @param <R> Result type
 	 * @param cursor Cursor whose value the transaction updates
 	 * @param action Operations on a private draft, completed before the callback returns
-	 * @param merge Reconciliation of the value the run started from, its value and the changed value, as base, own and other; or null to fail instead
+	 * @param merge Local reconciliation policy, or null for strict reconciliation
 	 * @return Result of the callback, which ran once, computed before any merge at commit
 	 * @throws MissingValueException If the initial read finds no value or a changed draft loses its lazy entry
 	 */
@@ -188,7 +171,7 @@ public final class Transactions {
 	 * @param <V> Value type
 	 * @param cursor Cursor whose value the transaction updates
 	 * @param action Operations on a private draft, completed before the callback returns
-	 * @param merge Reconciliation of the value the run started from, its value and the changed value, as base, own and other; or null to fail instead
+	 * @param merge Local reconciliation policy, or null for strict reconciliation
 	 */
 	public static <V extends ACell> void executeExclusively(AForkableCursor<V> cursor, Consumer<? super AForkableCursor<V>> action, ThreeWayMerge<V> merge) {
 		Objects.requireNonNull(action);

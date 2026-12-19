@@ -10,47 +10,33 @@ import convex.lattice.cursor.ThreeWayMerge;
 import convex.lattice.cursor.Transactions;
 
 /**
- * Exclusive transactions on a component's live state, made by
- * {@link TransactionalComponent#exclusive()}. Under the storage claim, the
- * transaction reads the initial value, binds a private draft, runs the callback
- * and attempts to commit. A failed read or binding prevents the callback from
- * running. The transaction never retries the callback, even if commit fails.
- * The transaction cannot roll back effects outside the draft.
+ * Exclusive transactions on the storage of a {@link TransactionalComponent}.
+ * Obtain this view with {@link TransactionalComponent#exclusive()}.
  *
- * <p>Like a fork, this is built from the component's bound storage. A fork derives
- * private working storage and rebinds the domain component to it; this derives a
- * read-only view, and rebinds the domain component to a fresh draft for each
- * transaction. Reads see the source's current bound value, before any editing
- * policies. Writes and sync through this component throw
- * {@link convex.lattice.cursor.ReadOnlyCursorException}, and merges, forks,
- * persistence and non-empty paths are refused as the base component refuses them:
- * a transaction is its only way to change state.
- * Commits go to the source's bound storage, which this component holds privately
- * because the read-only view deliberately carries no write access.</p>
+ * <p>The transaction takes a local claim, reads the initial value, binds a
+ * private draft and runs the callback before attempting commit. A failed
+ * read or binding prevents execution. The callback runs at most once.
+ * A failed commit cannot undo effects outside the draft.</p>
  *
- * <p>The claim is that of the nearest transactional boundary beneath the source's
- * bound storage ({@link convex.lattice.cursor.ACursor#claim}): a
- * {@link convex.lattice.cursor.BoundaryCursor}, or else the root, which is the
- * outermost boundary. It covers everything under that boundary: writes through it from
- * other threads wait, including incoming merges, and exclusive transactions under the
- * same boundary run one after another whatever they touch, while those under separate
- * boundaries run at the same time. A write reaching the value without passing
- * through the boundary, or made by the claiming thread outside the draft, is
- * reconciled with the callback's run by the source component's
- * {@link ALatticeComponent#reconcile(ACell,ACell,ACell)}, as {@link TransactionalComponent}
- * describes, or makes the transaction fail if it cannot reconcile changes on both sides. For a
- * staged component the root is that component's working copy, so a sync of the fork
- * from another thread waits for a running transaction.
- * A transaction on a staged component commits only to its fork; publishing remains a
- * separate sync, and a sync from the callback publishes the fork's working value,
- * without this transaction's draft.</p>
+ * <p><strong>Access.</strong> The view reads the source's bound value before
+ * editing policies. Direct writes and sync throw
+ * {@link convex.lattice.cursor.ReadOnlyCursorException}. The view also refuses
+ * incoming merges, forks, persistence and non-empty paths. To change state
+ * through this view, use a transaction. On a staged component it commits to
+ * the working copy. Publishing it requires a separate sync.</p>
  *
- * <p>Callbacks must not wait for another thread's operation on the same state. A write
- * a callback makes outside its draft, through a captured component or by a fork's sync,
- * lands at once and stays if the callback or the commit fails. Such a write waits for any
- * claim it passes that another thread holds, so the callback's thread must hold each
- * such claim, taken before this one: a fork's claim before its destination's, a
- * region's before its container's. A thread may take a claim it already holds.</p>
+ * <p><strong>Scope.</strong> The claim covers the nearest
+ * {@link convex.lattice.cursor.BoundaryCursor} or root. Other threads must
+ * wait to change the value through that boundary. Separate region claims
+ * can run concurrently. A parent write may bypass a region claim. The source
+ * component must reconcile such a change at commit or fail the transaction.</p>
+ *
+ * <p><strong>Claim order.</strong> Never wait for work that needs your claim.
+ * Before a callback writes through another boundary, its thread must hold
+ * the necessary claims. Claim a fork before its destination and a region
+ * before its container. A thread may reacquire its own claim. Syncing a
+ * captured fork publishes its current working value immediately. The draft
+ * remains private and a later failure cannot undo that sync.</p>
  *
  * @param <V> Lattice value type
  * @param <C> Domain component type supplied to callbacks
