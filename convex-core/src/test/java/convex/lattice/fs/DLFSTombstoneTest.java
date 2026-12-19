@@ -50,7 +50,7 @@ public class DLFSTombstoneTest {
 		Files.delete(f);
 		AVector<ACell> r1 = fs.getNode(root);
 		assertEquals(6L, r1.count());
-		Index<AString, CVMLong> tombs = DLFSNode.getTombstones(r1);
+		var tombs = DLFSNode.getTombstones(r1);
 		assertEquals(1L, tombs.count());
 		assertEquals(CVMLong.create(200), tombs.get(Strings.create("f.txt")));
 		assertTrue(DLFSNode.isEmpty(r1));        // no live children
