@@ -14,6 +14,9 @@ Performance benchmarking suite for [Convex](https://convex.world) using the JMH 
 | `OpBenchmark` | Execution of low-level CVM ops |
 | `BigBlockBenchmark` | Applying a large block of signed transactions to state |
 | `MapBenchmark` | Immutable map update operations |
+| `HashMapMergeBenchmark` | Structural hash-map merge and per-entry insertion |
+| `LatticeTransactionBenchmark` | Root CAS, path updates and representation preference |
+| `LatticeCommitBenchmark` | Component transactions, fork sync and multi-path commits |
 | `IndexSeekBenchmark` | Lower-bound search for exact keys, absent keys and prefixes |
 | `IndexSliceBenchmark` | Structural slices and seek-based cuts against per-entry deletion |
 | `IndexConcatBenchmark` | Ordered concatenation and split/rejoin against ordinary map merge |
@@ -32,6 +35,7 @@ Performance benchmarking suite for [Convex](https://convex.world) using the JMH 
 | `LatencyBenchmark` | Round-trip transaction latency on a small local peer network |
 | `LocalPeerBenchmark` | Transactions and queries through a local in-process peer |
 | `ClientCallbackBenchmark` | Query round trips for local and remote clients: waiting callers, and callbacks that send a second query |
+| `ParallelBenchmark` | Serial and parallel traversal of CVM sequences |
 | `ThreadCoordinationBenchmark` | Inter-thread queue handoff overhead |
 
 ## Running Benchmarks
@@ -193,6 +197,24 @@ java -cp convex-benchmarks/target/convex-benchmarks-jar-with-dependencies.jar \
 These cases hold the value in memory and exercise `checkCache` and `decode`,
 including their hit counters. They measure L1 hit overhead, not disk access or
 contention between threads.
+
+### Lattice cursors and transactions
+
+```bash
+java -cp convex-benchmarks/target/convex-benchmarks-jar-with-dependencies.jar \
+  org.openjdk.jmh.Main 'Lattice(Transaction|Commit)Benchmark' -prof gc
+```
+
+`LatticeTransactionBenchmark` measures individual cursor operations and prepared
+edits. `LatticeCommitBenchmark` measures uncontended commits in memory. Compare
+`component` with `exclusive` for a scalar edit, or `singleEdit` with `forkSync`
+for a map edit. `blankCommit` measures a transaction without changes.
+
+For two edits on a 35-entry map, compare `twoWrites` (whole map), `reuseView`
+(preselected paths), `buildView` (select on every call) and `independent`
+(two independent callbacks). `readView` isolates one projection. Read
+`gc.alloc.rate.norm` for bytes per operation alongside time per operation.
+These cases exclude signing, persistence and competing writers.
 
 ### Ordinary hash-map merge
 
