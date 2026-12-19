@@ -327,9 +327,11 @@ public class UnwritableCursorTest {
 	@Test void aForkWhoseContainerHasGoneIsRefusedAtSyncWithNothingToPublish() {
 		Root<ACell> root=Root.create(Maps.of(A,Maps.of(B,CVMLong.ONE)));
 		var fork=root.<ACell>path(A,B).fork();
+		var insideEntry=mapEntry(root).<ACell>path(B).fork();
 		root.set(Maps.empty());
 
 		assertThrows(PathWriteException.class,() -> fork.reconcile((base,own,other) -> own));
+		assertThrows(PathWriteException.class,() -> insideEntry.reconcile((base,own,other) -> own));
 
 		assertEquals(Maps.empty(),root.get());
 	}

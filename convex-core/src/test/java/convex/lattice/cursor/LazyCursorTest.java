@@ -46,6 +46,27 @@ class LazyCursorTest {
 		assertEquals(Maps.of(A,CVMLong.create(8)),root.get());
 	}
 
+	@Test void deletionSkipsProjectionAndConstructionButAnExplicitDefaultStillApplies() {
+		var root=Root.<ACell>create(Maps.of(A,CVMLong.ONE));
+		var entry=LazyCursor.<CVMLong>create(root,A);
+		var view=ProjectionCursor.create(entry,held -> {
+			assertNotNull(held,"An absent source cannot be projected");
+			return held;
+		},(held,next) -> fail("A deleted source cannot be rewritten"));
+		var fork=view.fork();
+		fork.set(CVMLong.TWO);
+		root.set(Maps.empty());
+		assertThrows(MissingValueException.class,() -> fork.reconcile((b,o,d) -> fail("No destination")));
+		assertEquals(Maps.empty(),root.get());
+
+		var withDefault=DefaultCursor.create(entry,DEFAULT);
+		Transactions.execute(withDefault,draft -> {
+			assertSame(DEFAULT,draft.get());
+			draft.set(CVMLong.TWO);
+		});
+		assertSame(CVMLong.TWO,entry.get());
+	}
+
 	@Test void aStoredNilIsPresentNotTheDefault() {
 		var root=Root.<ACell>create(Maps.of(A,null));
 		LazyCursor<CVMLong> lazy=LazyCursor.create(root,A,DEFAULT);

@@ -17,6 +17,12 @@ final class CursorValues {
 		return (V)value;
 	}
 
+	/** An absent location has no cell to put in working storage. */
+	@SuppressWarnings("unchecked")
+	static <V extends ACell> V orNull(Object value) {
+		return value==ACursor.MISSING?null:(V)value;
+	}
+
 	static Object at(Object value,ACell[] path) {
 		for (int i=0; i<path.length; i++) {
 			if (!(value instanceof ADataStructure<?> data)) return ACursor.MISSING;

@@ -32,15 +32,15 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 
 	private final ACursor<V> destination;
 	private final Root<V> working;
-	/** Last reconciled destination value. Moved by sync under the claim; persist swaps in only an equal value. */
-	private final AtomicReference<V> baseline;
+	/** Last reconciled destination value or MISSING. Only sync changes presence. */
+	private final AtomicReference<Object> baseline;
 
 	private ForkedCursor(ACursor<V> destination) {
 		this.destination=Objects.requireNonNull(destination,"Destination must not be null");
 		// A fork can prepare a new entry; no destination state is created here.
-		V initial=destination.getOrDefault(null);
+		Object initial=destination.readValue();
 		this.baseline=new AtomicReference<>(initial);
-		this.working=new Root<>(initial);
+		this.working=new Root<>(CursorValues.orNull(initial));
 	}
 
 	/**
@@ -58,19 +58,23 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 	 * handles CAS retries and any signing or stamping. Concurrent working writes
 	 * wait until publication and adoption of the result are complete. Each retry
 	 * uses the same baseline and working value with the latest destination.
+	 * A fork started at an absent entry can create it. If an existing entry
+	 * was removed, a changed fork cannot recreate it by syncing.
 	 * @param merge Total reconciliation of base, working and destination values (see
 	 *        {@link ThreeWayMerge}); must be retry-safe and must not mutate either cursor
-	 * @return Published value
+	 * @return Published value, or null for nil or an entry left absent
+	 * @throws MissingValueException If a changed fork lost its lazy entry before publication
 	 */
 	@Override
 	public V reconcile(ThreeWayMerge<V> merge) {
 		Objects.requireNonNull(merge,"Merge function must not be null");
 		try (Claim claim=working.claim()) {
-			V published=destination.updateAndGet(new Publication<>(baseline.get(),working.get(),merge));
+			Object installed=destination.updateLocation(new Publication<>(baseline.get(),working.get(),merge));
+			V published=CursorValues.orNull(installed);
 			// The destination's cells, even where they only equal the working value: they
 			// may be persisted, and one copy is then held, not two.
 			working.set(published);
-			baseline.set(published);
+			baseline.set(installed);
 			return published;
 		}
 	}
@@ -86,7 +90,7 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 	@Override
 	public V persist(Persister persister) throws IOException {
 		V persisted=working.persist(persister);
-		V previous=baseline.get();
+		V previous=CursorValues.orNull(baseline.get());
 		if (previous!=null) baseline.compareAndSet(previous,persister.persist(previous));
 		return persisted;
 	}

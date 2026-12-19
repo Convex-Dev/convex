@@ -234,6 +234,19 @@ public abstract class ACursor<V extends ACell> {
 	 */
 	public abstract V updateAndGet(UnaryOperator<V> updateFunction);
 
+	/** An internal atomic update that can distinguish an absent location from stored nil. */
+	@FunctionalInterface
+	interface LocationUpdate<T extends ACell> extends UnaryOperator<T> {
+		/** The input is a cell, nil or MISSING. Returning nil for MISSING leaves it absent. */
+		T at(Object location);
+		@Override default T apply(T value) { return at(value); }
+	}
+
+	/** Like readValue, returns the installed value or MISSING. Holders always have a value. */
+	Object updateLocation(LocationUpdate<V> edit) {
+		return updateAndGet(edit);
+	}
+
 	/**
 	 * Atomically updates the value using the given function.
 	 *

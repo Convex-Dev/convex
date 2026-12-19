@@ -544,6 +544,36 @@ class RegionTransactionsTest {
 		assertEquals(Sets.of(9),at(root,LIVE),"never overwritten");
 	}
 
+	@Test void twoRemovalsOfARegionLeaveItAbsentWithoutConstructingTheChild() {
+		var root=liveRoot();
+		var app=new Regions(root);
+		var made=new AtomicInteger();
+		app.create(LIVE,(AForkableCursor<ASet<CVMLong>> c) -> {
+			made.incrementAndGet();
+			return new Members(c);
+		});
+		var fork=app.fork();
+		fork.cursor().updateAndGet(m -> m.dissoc(LIVE));
+		root.updateAndGet(m -> m.dissoc(LIVE));
+		fork.sync();
+		assertFalse(root.get().containsKey(LIVE));
+		assertEquals(1,made.get(),"Only the original registration should construct the child");
+	}
+
+	@Test void aRemovalAndAnEditOfTheSameRegionConflictAtTheContainer() {
+		for (boolean removeLocally:new boolean[]{false,true}) {
+			var root=liveRoot();
+			var fork=(App)new App(root).fork();
+			var removed=root.get().dissoc(LIVE);
+			var edited=root.get().assoc(LIVE,Sets.of(2));
+			fork.cursor().set(removeLocally?removed:edited);
+			root.set(removeLocally?edited:removed);
+			var before=root.get();
+			assertThrows(MergeConflictException.class,fork::sync);
+			assertSame(before,root.get());
+		}
+	}
+
 	@Test void aForkedContainerCarriesARemovalOnEitherSide() {
 		var root=new Root<>(Index.<Keyword,ACell>of(LIVE,Sets.of(1),OTHER,CVMLong.ONE));
 		var app=new App(root);

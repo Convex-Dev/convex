@@ -10,6 +10,10 @@ import convex.core.data.ACell;
  * when both produced the same object. Publication can skip the function when
  * either input is the base by identity. Equal copies can reach the function.</p>
  *
+ * <p>The enclosing container handles removal. A destination of null means
+ * stored nil. Two independently created entries have no common base, so
+ * publication passes null for the base in that case.</p>
+ *
  * <p>If installation fails, the function may run again with the same base and
  * own values and a new destination. The previous result is discarded.
  * Publication prefers the current destination's cells at unchanged locations.</p>

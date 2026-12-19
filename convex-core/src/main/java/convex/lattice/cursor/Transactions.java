@@ -16,8 +16,9 @@ import convex.lattice.MergeConflictException;
  * <p>The callback receives a cursor instead of a bare value, so it can navigate, wrap
  * boundaries and write through descendants exactly as it would against the live
  * tree. A transaction starts with a required read of the cursor, so its location
- * must exist. The draft uses independent,
- * thread-safe root storage. Complete all work contributing to the transaction before
+ * must exist. If the entry disappears before commit, an edit fails without
+ * invoking the value merge. A lazy view with a default still has a value.
+ * The draft uses independent, thread-safe root storage. Complete all work contributing to the transaction before
  * returning from the callback; later edits only change the retained draft.
  * Typed domain transactions build on this in
  * {@code TransactionalComponent}.</p>
@@ -67,7 +68,7 @@ public final class Transactions {
 	 * @param cursor Cursor whose value the transaction updates
 	 * @param action Operations on a private draft, completed before the callback returns
 	 * @return Result of the run that committed
-	 * @throws MissingValueException If the cursor's location does not exist, before the callback runs
+	 * @throws MissingValueException If the initial read finds no value or a changed draft loses its lazy entry
 	 */
 	public static <V extends ACell,R> R transact(AForkableCursor<V> cursor, Function<? super AForkableCursor<V>,? extends R> action) {
 		return transact(cursor,action,null);
@@ -84,7 +85,7 @@ public final class Transactions {
 	 * @param action Operations on a private draft, completed before the callback returns
 	 * @param merge Reconciliation of the value the run started from, its value and the changed value, as base, own and other, throwing {@link MergeConflictException} where they conflict; or null for the strict merge
 	 * @return Result of the run that committed, computed before any merge at commit
-	 * @throws MissingValueException If the cursor's location does not exist, before the callback runs
+	 * @throws MissingValueException If the initial read finds no value or a changed draft loses its lazy entry
 	 */
 	public static <V extends ACell,R> R transact(AForkableCursor<V> cursor, Function<? super AForkableCursor<V>,? extends R> action, ThreeWayMerge<V> merge) {
 		Objects.requireNonNull(cursor);
@@ -95,7 +96,7 @@ public final class Transactions {
 		Publication<V> edit=new Publication<>(base,draft.get(),merge!=null?merge:(b,o,d) -> strict(b,o,d,false));
 		try {
 			// Even a no-op must be refused on a cursor that cannot be written.
-			cursor.updateAndGet(edit);
+			cursor.updateLocation(edit);
 			return output;
 		} catch (MergeConflictException e) {
 			return commitClaimed(cursor,action,merge,edit,output);
@@ -140,7 +141,7 @@ public final class Transactions {
 	 * @param cursor Cursor whose value the transaction updates
 	 * @param action Operations on a private draft, completed before the callback returns
 	 * @return Result of the callback, which ran once
-	 * @throws MissingValueException If the cursor's location does not exist, before the callback runs
+	 * @throws MissingValueException If the initial read finds no value or a changed draft loses its lazy entry
 	 */
 	public static <V extends ACell,R> R transactExclusively(AForkableCursor<V> cursor, Function<? super AForkableCursor<V>,? extends R> action) {
 		return transactExclusively(cursor,action,null);
@@ -156,7 +157,7 @@ public final class Transactions {
 	 * @param action Operations on a private draft, completed before the callback returns
 	 * @param merge Reconciliation of the value the run started from, its value and the changed value, as base, own and other; or null to fail instead
 	 * @return Result of the callback, which ran once, computed before any merge at commit
-	 * @throws MissingValueException If the cursor's location does not exist, before the callback runs
+	 * @throws MissingValueException If the initial read finds no value or a changed draft loses its lazy entry
 	 */
 	public static <V extends ACell,R> R transactExclusively(AForkableCursor<V> cursor, Function<? super AForkableCursor<V>,? extends R> action, ThreeWayMerge<V> merge) {
 		Objects.requireNonNull(cursor);
@@ -214,7 +215,7 @@ public final class Transactions {
 				own=draft.get();
 			}
 			if (merge==null) merge=(b,o,d) -> strict(b,o,d,true);
-			cursor.updateAndGet(new Publication<>(base,own,merge));
+			cursor.updateLocation(new Publication<>(base,own,merge));
 			return output;
 		}
 	}

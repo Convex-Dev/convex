@@ -68,6 +68,12 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 		return (V)readPath(stored,true);
 	}
 
+	/** A plain path still requires its first container when a lazy source disappears. */
+	@Override ACell updateIn(Object stored,LocationUpdate<V> edit) {
+		if (stored==MISSING && path.length>0) throw missingSource(path);
+		return super.updateIn(stored,edit);
+	}
+
 	/** Validate on the way down. Only a changed write needs to rebuild the path. */
 	private Object readPath(ACell current,boolean writing) {
 		for (int i=0; i<path.length; i++) {
@@ -132,10 +138,13 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 		return updated;
 	}
 
+	private static PathWriteException missingSource(ACell[] keys) {
+		return new PathWriteException("Cannot write through an absent value: no empty value is known for this position",keys,0);
+	}
+
 	private static ADataStructure<?> writableContainer(ACell data,ACell[] keys,int i) {
 		if (data==null) {
-			if (i==0) throw new PathWriteException(
-				"Cannot write through an absent value: no empty value is known for this position",keys,i);
+			if (i==0) throw missingSource(keys);
 			throw new PathWriteException(
 				"Cannot write through an absent container: its type is unknown here; supply component construction logic",keys,i);
 		}

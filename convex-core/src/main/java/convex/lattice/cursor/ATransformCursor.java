@@ -66,10 +66,31 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 
 	@Override public V get() { return CursorValues.require(readValue()); }
 
+	@Override protected Object readValue() { return fromSource(base.readValue()); }
+
 	@SuppressWarnings("unchecked")
-	@Override protected Object readValue() {
-		Object stored=base.readValue();
+	Object fromSource(Object stored) {
 		return stored==MISSING?MISSING:viewValue((S)stored);
+	}
+
+	/** Propagate absence through views without projecting a fictitious nil. */
+	@Override final Object updateLocation(LocationUpdate<V> edit) {
+		return fromSource(base.updateLocation(stored -> updateIn(stored,edit)));
+	}
+
+	S updateIn(Object stored,LocationUpdate<V> edit) {
+		if (stored==MISSING) {
+			requireWritable(null);
+			V next=edit.at(MISSING);
+			return next==null?null:write(null,next);
+		}
+		S current=CursorValues.require(stored);
+		V previous=checkedRead(current);
+		return writeIfChanged(current,previous,edit.apply(previous));
+	}
+
+	final S writeIfChanged(S current,V previous,V next) {
+		return matches(previous,next)?current:write(current,next);
 	}
 
 	/**
@@ -127,8 +148,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 
 		@Override public final S apply(S current) {
 			previous=checkedRead(current);
-			V value=next(previous);
-			return matches(previous,value)?current:write(current,value);
+			return writeIfChanged(current,previous,next(previous));
 		}
 
 		final V applyToSource() {

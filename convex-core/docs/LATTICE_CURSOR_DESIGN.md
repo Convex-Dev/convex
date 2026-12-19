@@ -369,6 +369,12 @@ destination and reconciliation baseline. Each `reconcile(merge)` supplies the po
 for that publication as a `ThreeWayMerge`, which receives the value both sides last
 agreed on, the working value and the destination's value.
 
+A fork of a missing entry starts with nil in working storage. Its first
+changed sync can create the entry if the destination permits creation.
+If another writer creates the entry first, the policy receives both values
+and a null base. A fork of an existing entry, including one storing nil,
+cannot publish an edit after that entry is removed. The fork keeps its edits.
+
 A component supplies a complete three-way reconciliation function. When one
 side equals the base, the function takes the other side. When both changed,
 even to equal values, the policy decides the result. Publication can skip
@@ -382,6 +388,10 @@ receives three complete entries in the order `base`, `own`, `destination`.
 It runs only for slots changed on both sides, including identical edits
 and two removals. A null entry is absent. An entry with a null value
 stores nil. Return a complete entry in the same slot, or null to remove it.
+
+For a registered region, the container handles removal. Two removals leave
+the region absent. A removal on one side and an edit on the other conflict.
+Only two present entries that both changed need the child component's policy.
 
 An Index matches slots by [effective key bytes](https://docs.convex.world/docs/cad/encoding).
 The stored key is part of the entry. Replacing a keyword with a string
@@ -490,10 +500,12 @@ entry view that an ordinary write would create. An ordinary write creates the
 place first. A lazy cursor with a default reads as it wherever its location is
 missing, so a transaction through one starts from the default and its commit is a
 write like any other.
-The commit is refused like any other write: if the place is deleted while the
-transaction runs, a path, or an entry view that cannot create its place, refuses
-even a run that changed nothing, while an entry view that can create commits that
-run as a write that changes nothing.
+
+If the entry disappears during the transaction, a changed draft cannot restore
+it. An entry view without a default throws `MissingValueException` before
+calling the value policy. A stored nil is still a value. An unchanged draft
+leaves the deletion in place if the entry view permits creation. A plain path
+or a view that cannot create its place refuses even an unchanged draft.
 
 Optimistic execution is the fast path for transactions that do not collide. Commit
 is a three-way merge on the transaction's own value: the value the run started

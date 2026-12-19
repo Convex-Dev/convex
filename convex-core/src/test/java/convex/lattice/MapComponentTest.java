@@ -3,6 +3,7 @@ package convex.lattice;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -19,8 +20,10 @@ import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.BoundaryCursor;
 import convex.lattice.cursor.MissingValueException;
 import convex.lattice.cursor.Root;
+import convex.lattice.cursor.ThreeWayMerge;
 import convex.lattice.cursor.Transactions;
 
 class MapComponentTest {
@@ -134,6 +137,111 @@ class MapComponentTest {
 			assertEquals(1,runs[0]);
 			assertEquals(Maps.empty(),root.get(),"the deleted record is not written back");
 		}
+	}
+
+	@ParameterizedTest @ValueSource(booleans={false,true})
+	void aDeletedEntryHasNoValueToReconcile(boolean indexed) {
+		for (ACell original:new ACell[] {null,CVMLong.ONE}) {
+			for (boolean exclusive:new boolean[] {false,true}) {
+				// A write to the enclosing container bypasses the entry's claim.
+				var root=new Root<ACell>(indexed?Index.of(A,original):Maps.of(A,original)) {
+					@Override public ACell updateAndGet(UnaryOperator<ACell> update) {
+						set(indexed?Index.none():Maps.empty());
+						return super.updateAndGet(update);
+					}
+				};
+				var map=component(root,indexed);
+				var entry=BoundaryCursor.over(map.<ACell>entry(A));
+				Consumer<AForkableCursor<ACell>> edit=draft -> {
+					assertSame(original,draft.get());
+					draft.set(CVMLong.TWO);
+				};
+				ThreeWayMerge<ACell> merge=(base,own,other) -> fail("A deletion has no child value");
+				if (exclusive) {
+					assertThrows(MissingValueException.class,() -> Transactions.executeExclusively(entry,edit,merge));
+				} else {
+					assertThrows(MissingValueException.class,() -> Transactions.execute(entry,edit,merge));
+				}
+				assertFalse(map.containsKey(A));
+			}
+		}
+	}
+
+	@ParameterizedTest @ValueSource(booleans={false,true})
+	void publishingAnEditChecksPresenceAgainAfterALostSwap(boolean indexed) {
+		var root=new Root<ACell>() {
+			boolean first=true;
+			@Override protected boolean install(ACell held,ACell next) {
+				if (first) {
+					first=false;
+					assertTrue(super.install(held,indexed?Index.none():Maps.empty()));
+				}
+				return super.install(held,next);
+			}
+		};
+		root.set(indexed?Index.of(A,null):Maps.of(A,null));
+		var entry=component(root,indexed).<ACell>entry(A);
+		assertThrows(MissingValueException.class,() -> Transactions.execute(entry,draft -> draft.set(CVMLong.ONE)));
+		assertFalse(entry.exists());
+	}
+
+	@ParameterizedTest @ValueSource(booleans={false,true})
+	void aForkDistinguishesCreationFromAnEditToStoredNil(boolean indexed) {
+		var root=new Root<ACell>();
+		var map=component(root,indexed);
+		var entry=map.<ACell>entry(A);
+		var fork=entry.fork();
+		ThreeWayMerge<ACell> unused=(base,own,other) -> fail("No two-sided change");
+		assertNull(fork.reconcile(unused));
+		assertFalse(entry.exists());
+		fork.set(CVMLong.ONE);
+		assertSame(CVMLong.ONE,fork.reconcile(unused));
+		assertSame(CVMLong.ONE,map.get(A));
+
+		map.put(A,null);
+		assertNull(fork.reconcile(unused));
+		assertTrue(entry.exists());
+		fork.set(CVMLong.TWO);
+		map.remove(A);
+		assertThrows(MissingValueException.class,() -> fork.reconcile(unused));
+		assertFalse(entry.exists());
+		assertSame(CVMLong.TWO,fork.get());
+		map.put(A,null);
+		assertSame(CVMLong.TWO,fork.reconcile(unused));
+	}
+
+	@ParameterizedTest @ValueSource(booleans={false,true})
+	void competingCreationsReconcileTheTwoPresentValues(boolean indexed) {
+		for (ACell installed:new ACell[]{null,CVMLong.TWO}) {
+			var map=component(new Root<>(),indexed);
+			var fork=map.<ACell>entry(A).fork();
+			fork.set(CVMLong.ONE);
+			map.put(A,installed);
+			assertSame(installed,fork.reconcile((base,own,other) -> {
+				assertNull(base,"No common entry");
+				assertSame(CVMLong.ONE,own);
+				assertSame(installed,other);
+				return other;
+			}));
+			assertTrue(map.containsKey(A));
+			assertSame(installed,map.get(A));
+		}
+	}
+
+	@ParameterizedTest @ValueSource(booleans={false,true})
+	void aStoredNilIsARealDestinationForReconciliation(boolean indexed) {
+		var root=new Root<ACell>();
+		var map=component(root,indexed);
+		map.put(A,CVMLong.ONE);
+		var fork=map.<ACell>entry(A).fork();
+		fork.set(CVMLong.TWO);
+		map.put(A,null);
+		fork.reconcile((base,own,other) -> {
+			assertNull(other);
+			assertSame(CVMLong.ONE,base);
+			return CVMLong.create(3);
+		});
+		assertEquals(CVMLong.create(3),map.get(A));
 	}
 
 	/** Creation may supply initial entries, even the same entry being written. */

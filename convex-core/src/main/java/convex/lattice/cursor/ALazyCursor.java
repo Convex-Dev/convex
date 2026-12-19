@@ -66,9 +66,24 @@ public abstract class ALazyCursor<V extends ACell> extends ATransformCursor<V,AC
 	}
 
 	/** An absent source is a location that does not exist, so it reads as the default. */
-	@Override protected final Object readValue() {
-		Object stored=base.readValue();
-		return viewValue((stored==MISSING)?null:(ACell)stored);
+	@Override final Object fromSource(Object stored) {
+		return viewValue(CursorValues.orNull(stored));
+	}
+
+	/** Decide whether a missing entry can be created in this very container snapshot. */
+	@SuppressWarnings("deprecation")
+	@Override final ACell updateIn(Object stored,LocationUpdate<V> edit) {
+		ACell current=CursorValues.orNull(stored);
+		requireWritable(current);
+		Object found=locateForWrite(current);
+		if (found==MISSING) {
+			V next=edit.at(defaultValue==null?MISSING:defaultValue);
+			// Even a no-op must be refused if the location cannot be constructed.
+			ACell replacement=construct(current,next);
+			return matches(defaultValue,next)?current:replacement;
+		}
+		V previous=CursorValues.require(found);
+		return writeIfChanged(current,previous,edit.apply(previous));
 	}
 
 	/** A readable field need not support a write through its container. */

@@ -12,7 +12,6 @@ import convex.core.data.ABlobLike;
 import convex.core.data.ACell;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
-import convex.core.data.MapEntry;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
 import convex.lattice.cursor.AForkableCursor;
@@ -58,8 +57,9 @@ import convex.lattice.cursor.BoundaryCursor;
  * <p>A fork of this container, or a container built over a fork, reconciles at sync
  * region by region ({@link #reconcile(Index,Index,Index)}): a region changed
  * on only one side takes that side, so regions that update independently never
- * conflict. A region both sides changed is reconciled by its own component, which
- * may refuse. A key this container does not serve that both sides changed keeps
+ * conflict. Two removals leave a region absent. Removing and editing the same
+ * region conflict. Two present values are reconciled by the region's component,
+ * which may refuse. A key this container does not serve that both sides changed keeps
  * the destination's value.</p>
  *
  * <p>Register children during construction, before any delivery or sync;
@@ -372,25 +372,22 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 	/**
 	 * Reconciles this container's working copy with a destination that also changed,
 	 * key by key. A key changed on only one side takes that side's value. A key this
-	 * container does not serve keeps the destination's value. A region it serves that
-	 * both sides changed, even to equal values, is reconciled by the region's component
-	 * ({@link ALatticeComponent#reconcileStored}); a region whose explicit child this
-	 * container cannot make is a conflict.
+	 * container does not serve keeps the destination's value. For a served region,
+	 * the container handles removals. Only two present entries need the child's
+	 * {@link ALatticeComponent#reconcileStored}, even when their values are equal.
 	 */
 	@Override
 	protected Index<Keyword,ACell> reconcile(Index<Keyword,ACell> base,Index<Keyword,ACell> own,Index<Keyword,ACell> other) {
 		if (Utils.equals(other,base)) return own;
 		return reconcileEntries(base,own,other,(was,mine,theirs) -> {
-			var slot=theirs!=null?theirs:mine!=null?mine:was;
+			if (mine==null && theirs==null) return null;
+			var slot=theirs!=null?theirs:mine;
 			// A string or blob may occupy a keyword's slot. Preserve the actual stored key.
 			Region region=served((ABlobLike<?>)(ACell)slot.getKey());
 			if (region==null) return theirs;
-			return slot.withValue(region.reconcile(value(was),value(mine),value(theirs)));
+			if (mine==null || theirs==null) throw new MergeConflictException("Region "+region.key+" was removed and edited");
+			return theirs.withValue(region.reconcile(was==null?null:was.getValue(),mine.getValue(),theirs.getValue()));
 		});
-	}
-
-	private static ACell value(MapEntry<?,ACell> entry) {
-		return (entry==null)?null:entry.getValue();
 	}
 
 	/** Returns the region matching a stored key, by the index's blob comparison, or null. */
