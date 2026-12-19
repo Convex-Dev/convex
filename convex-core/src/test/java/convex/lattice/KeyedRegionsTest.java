@@ -617,13 +617,14 @@ class KeyedRegionsTest {
 	}
 
 	@Test void configurationRejectsDuplicatesAndFreezesAtFirstUse() {
-		for (int operation=0;operation<3;operation++) {
+		for (int operation=0;operation<4;operation++) {
 			var app=new TestRegions(LatticeHost.create());
 			var child=app.counter(A);
 			assertThrows(IllegalArgumentException.class,() -> app.region(A,child));
 			switch (operation) {
 				case 0 -> app.merge(null);
 				case 1 -> app.mergeAt(CVMLong.ONE,UNKNOWN);
+				case 2 -> app.mergeAt(CVMLong.ONE,CVMLong.ZERO);
 				default -> app.sync();
 			}
 			assertThrows(IllegalStateException.class,() -> app.region(B,child));

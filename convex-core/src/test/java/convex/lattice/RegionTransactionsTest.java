@@ -610,6 +610,19 @@ class RegionTransactionsTest {
 		assertEquals(Index.of(OTHER,CVMLong.ONE,nestedKey,Index.of(FORKED,Sets.of(7))),root.get());
 	}
 
+	@Test void deliveryAndReconciliationUseTheSameRegionForEquivalentIndexKeys() {
+		var root=emptyRoot();
+		var app=new App(root);
+		var name=Strings.create("live");
+		app.merge(Index.of(name,Sets.of(1)));
+		var fork=app.fork();
+		fork.mergeAt(Sets.of(2),LIVE.toBlob());
+		root.set(withKey(root.get(),name,Sets.of(1,3)));
+		fork.sync();
+		assertEquals(Sets.of(1,2,3),at(root,LIVE));
+		assertEquals(name,root.get().getEntry(LIVE).getKey(),"keep the destination's actual key");
+	}
+
 	@Test void aForkedContainerKeepsEntriesWhoseKeysAreNotKeywords() {
 		var note=Strings.create("note");
 		var root=emptyRoot();

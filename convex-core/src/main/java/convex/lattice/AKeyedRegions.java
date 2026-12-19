@@ -1,13 +1,13 @@
 package convex.lattice;
 
 import java.io.IOException;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
+import convex.core.data.ABlob;
 import convex.core.data.ABlobLike;
 import convex.core.data.ACell;
 import convex.core.data.Index;
@@ -59,7 +59,7 @@ import convex.lattice.cursor.BoundaryCursor;
 public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACell>> {
 
 	private final Map<Keyword,Region> registrations=new LinkedHashMap<>();
-	private volatile Map<Keyword,Region> regions;
+	private volatile Map<ABlob,Region> regions;
 
 	/** Constructs a container view without changing or publishing its destination. */
 	protected AKeyedRegions(AForkableCursor<Index<Keyword,ACell>> cursor) {
@@ -238,11 +238,14 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 		if (registrations.containsKey(key)) throw new IllegalArgumentException("Duplicate region: "+key);
 	}
 
-	private Map<Keyword,Region> regions() {
-		Map<Keyword,Region> result=regions;
+	/** Freeze in registration order, keyed by the bytes used for index lookup. */
+	private Map<ABlob,Region> regions() {
+		Map<ABlob,Region> result=regions;
 		if (result==null) {
 			// Registration has finished, so threads that freeze together build equal maps
-			result=Collections.unmodifiableMap(new LinkedHashMap<>(registrations));
+			var byName=new LinkedHashMap<ABlob,Region>();
+			for (Region region:registrations.values()) byName.put(region.key.toBlob(),region);
+			result=Collections.unmodifiableMap(byName);
 			regions=result;
 		}
 		return result;
@@ -266,27 +269,29 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 		return cursor().getOrDefault(null);
 	}
 
-	/** Resolves keys with the same blob comparison as the underlying index. */
+	/** A keyword fits within the index's key limit, so its full bytes identify the region. */
+	private Region regionFor(ACell key) {
+		var selected=regions();
+		if (!(key instanceof ABlobLike<?> blob) || blob.count()>Keyword.MAX_CHARS) return null;
+		return selected.get(blob.toBlob());
+	}
+
 	@SuppressWarnings("unchecked")
 	@Override
 	protected <V extends ACell> ALatticeComponent<V> child(ACell key) {
-		var selected=regions();
-		if (!(key instanceof ABlobLike<?> blob)) return null;
-		for (var entry:selected.entrySet()) {
-			if (entry.getKey().toBlob().equals(blob.toBlob())) {
-				Region region=entry.getValue();
-				return region.delivered?(ALatticeComponent<V>)region.child():null;
-			}
-		}
-		return null;
+		Region region=regionFor(key);
+		return region!=null && region.delivered?(ALatticeComponent<V>)region.child():null;
 	}
 
-	/** Routes through registered components only; an unknown path is a no-op. */
+	// Keep the Index return type for callers compiled against the published API.
 	@Override
 	public Index<Keyword,ACell> mergeAt(ACell value,ACell... path) {
-		if (path.length==0) return super.mergeAt(value,path);
-		ALatticeComponent<?> component=child(path[0]);
-		if (component!=null) component.mergeAt(value,Arrays.copyOfRange(path,1,path.length));
+		return super.mergeAt(value,path);
+	}
+
+	/** Leave unregistered paths and regions viewed here to other applications. */
+	@Override
+	protected Index<Keyword,ACell> mergeAtPath(ACell value,ACell... path) {
 		return cursor().getOrDefault(null);
 	}
 
@@ -350,18 +355,10 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 			if (mine==null && theirs==null) return null;
 			var slot=theirs!=null?theirs:mine;
 			// A string or blob may occupy a keyword's slot. Preserve the actual stored key.
-			Region region=served((ABlobLike<?>)(ACell)slot.getKey());
+			Region region=regionFor(slot.getKey());
 			if (region==null) return theirs;
 			if (mine==null || theirs==null) throw new MergeConflictException("Region "+region.key+" was removed and edited");
 			return theirs.withValue(region.reconcile(was==null?null:was.getValue(),mine.getValue(),theirs.getValue()));
 		});
-	}
-
-	/** Returns the region matching a stored key, by the index's blob comparison, or null. */
-	private Region served(ABlobLike<?> key) {
-		for (Map.Entry<Keyword,Region> entry:regions().entrySet()) {
-			if (entry.getKey().toBlob().equals(key.toBlob())) return entry.getValue();
-		}
-		return null;
 	}
 }
