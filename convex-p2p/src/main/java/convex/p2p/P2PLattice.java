@@ -11,6 +11,7 @@ import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Keyword;
+import convex.core.data.MapEntry;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Vectors;
@@ -20,6 +21,7 @@ import convex.lattice.generic.KeyedLattice;
 import convex.lattice.generic.LWWLattice;
 import convex.lattice.generic.OwnerMapLattice;
 import convex.lattice.generic.ReservedLattice;
+import convex.lattice.generic.SignedLattice;
 import convex.social.Social;
 
 /**
@@ -213,6 +215,18 @@ public class P2PLattice {
 	 */
 	public static final KeyedLattice NODE_ROOT =
 		ROOT.addLattice(Social.KEY_SOCIAL, Social.SOCIAL_LATTICE);
+
+	/**
+	 * Resolve concurrent edits to one identity or node record using its owner rule.
+	 * Keep the destination key and reuse its entry when its envelope wins.
+	 */
+	static MapEntry<ACell,SignedData<ACell>> reconcileRecord(SignedLattice<ACell> rule,
+			MapEntry<ACell,SignedData<ACell>> mine,MapEntry<ACell,SignedData<ACell>> theirs) {
+		if (rule==null) return null;
+		var signed=rule.merge(mine==null?null:mine.getValue(),theirs==null?null:theirs.getValue());
+		if (signed==null) return null;
+		return (theirs==null?mine:theirs).withValue(signed);
+	}
 
 	// ========== NodeInfo helpers ==========
 

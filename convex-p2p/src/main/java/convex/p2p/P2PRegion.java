@@ -17,7 +17,6 @@ import convex.lattice.AMapComponent;
 import convex.lattice.LatticeComponent;
 import convex.lattice.OwnedMap;
 import convex.lattice.cursor.AForkableCursor;
-import convex.lattice.generic.SignedLattice;
 
 /**
  * The component at {@code :p2p}: the node registry at {@code [:p2p :nodes]}, each node's
@@ -82,7 +81,8 @@ public class P2PRegion extends AMapComponent<Keyword,ACell,Index<Keyword,ACell>>
 	protected Index<Keyword,ACell> reconcile(Index<Keyword,ACell> base,Index<Keyword,ACell> own,Index<Keyword,ACell> other) {
 		if (Utils.equals(other,base)) return own;
 		return reconcileEntries(base,own,other,(was,mine,theirs) -> {
-			var slot=theirs!=null?theirs:mine!=null?mine:was;
+			if (mine==null && theirs==null) return null;
+			var slot=theirs!=null?theirs:mine;
 			ACell key=slot.getKey();
 			if (isNodes(key)) return slot.withValue(reconcileNodes(nodes(was),nodes(mine),nodes(theirs)));
 			// Other entries of the region join as its lattice declares
@@ -93,11 +93,8 @@ public class P2PRegion extends AMapComponent<Keyword,ACell,Index<Keyword,ACell>>
 
 	private static AHashMap<ACell,SignedData<ACell>> reconcileNodes(AHashMap<ACell,SignedData<ACell>> base,
 			AHashMap<ACell,SignedData<ACell>> own,AHashMap<ACell,SignedData<ACell>> other) {
-		return reconcileEntries(base,own,other,(node,was,mine,theirs) -> {
-			SignedLattice<ACell> rule=P2PLattice.NODES_LATTICE.signingFor(node);
-			SignedData<ACell> merged=(rule==null)?null:rule.merge(value(mine),value(theirs));
-			return (merged==null)?null:MapEntry.create(node,merged);
-		});
+		return reconcileEntries(base,own,other,(node,was,mine,theirs) ->
+			P2PLattice.reconcileRecord(P2PLattice.NODES_LATTICE.signingFor(node),mine,theirs));
 	}
 
 	/** Whether a stored key is {@code :nodes}, by the index's blob comparison. */

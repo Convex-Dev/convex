@@ -49,8 +49,7 @@ class P2PComponentStorageTest {
 		return P2PUser.create(identities.identity(KEY,signer),region.node(KEY,signer));
 	}
 
-	/** A view's published edit keeps the record the merging application dropped meanwhile. */
-	@Test void viewedRegionKeepsTheRecordTheMergingApplicationDropped() {
+	@Test void viewedRegionPublishesItsNodeWithoutRestoringDroppedNodes() {
 		AccountKey bob=BOB.getAccountKey();
 		AHashMap<Keyword,ACell> info=P2PLattice.createNodeInfo(Vectors.empty(),Strings.create("node"),Strings.create("test"),null,1);
 		Index<Keyword,ACell> nodes=Index.of(P2PLattice.KEY_NODES,Maps.of(bob,BOB.signData(info)));
@@ -66,6 +65,28 @@ class P2PComponentStorageTest {
 		AHashMap<?,?> published=(AHashMap<?,?>)((Index<?,?>)root.get().get(P2PLattice.KEY_P2P)).get(P2PLattice.KEY_NODES);
 		assertNotNull(published.get(KEY),"the view's record is published");
 		assertNull(published.get(bob),"the record the merging application dropped stays dropped");
+	}
+
+	@Test void concurrentNodeUpdatesKeepTheNewerSignedRecordAlreadyHeld() {
+		var root=new Root<>(Index.<Keyword,ACell>none());
+		var fork=new P2PRegion(root).fork();
+		var info=P2PLattice.createNodeInfo(Vectors.empty(),Strings.create("node"),Strings.create("test"),null,1);
+		fork.node(KEY,(owner,value) -> ALICE.signData(value)).setNodeInfo(info);
+		var newer=P2PLattice.createNodeInfo(Vectors.empty(),Strings.create("node"),Strings.create("test"),null,2);
+		Index<Keyword,ACell> destination=Index.of(P2PLattice.KEY_NODES,Maps.of(KEY,ALICE.signData(newer)));
+		root.set(destination);
+		assertSame(destination,fork.sync());
+	}
+
+	@Test void removingTheRegistryOnBothSidesLeavesItsSlotAbsent() {
+		Index<Keyword,ACell> base=Index.of(P2PLattice.KEY_NODES,Maps.empty());
+		var root=new Root<>(base);
+		var fork=root.fork();
+		fork.set(base.dissoc(P2PLattice.KEY_NODES).assoc(NOTE,CVMLong.ONE));
+		root.set(base.dissoc(P2PLattice.KEY_NODES));
+		var result=new P2PRegion(fork).sync();
+		assertFalse(result.containsKey(P2PLattice.KEY_NODES));
+		assertSame(CVMLong.ONE,result.get(NOTE));
 	}
 
 	@Test void mergingAnUnknownSlotRetainsTheDestinationKey() {

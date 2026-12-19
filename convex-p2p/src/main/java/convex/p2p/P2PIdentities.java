@@ -5,7 +5,6 @@ import java.util.function.BiFunction;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AccountKey;
-import convex.core.data.MapEntry;
 import convex.core.data.SignedData;
 import convex.core.util.Utils;
 import convex.lattice.OwnedMap;
@@ -58,13 +57,7 @@ public final class P2PIdentities extends OwnedMap<ACell,ACell> {
 	protected AHashMap<ACell,SignedData<ACell>> reconcile(AHashMap<ACell,SignedData<ACell>> base,
 			AHashMap<ACell,SignedData<ACell>> own,AHashMap<ACell,SignedData<ACell>> other) {
 		if (Utils.equals(other,base)) return own;
-		return reconcileEntries(base,own,other,(owner,was,mine,theirs) -> {
-			SignedData<ACell> merged=signingFor(owner).merge(value(mine),value(theirs));
-			return (merged==null)?null:MapEntry.create(owner,merged);
-		});
-	}
-
-	private static SignedData<ACell> value(MapEntry<ACell,SignedData<ACell>> entry) {
-		return (entry==null)?null:entry.getValue();
+		return reconcileEntries(base,own,other,(owner,was,mine,theirs) ->
+			P2PLattice.reconcileRecord(signingFor(owner),mine,theirs));
 	}
 }
