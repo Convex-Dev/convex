@@ -1,6 +1,8 @@
 package convex.lattice.cursor;
 
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
+import convex.core.data.AVector;
 
 /**
  * Mutable cursors whose paths are themselves mutable cursors and which can be
@@ -26,6 +28,23 @@ public abstract class AForkableCursor<V extends ACell> extends ACursor<V> {
 	public <T extends ACell> AForkableCursor<T> path(ACell... path) {
 		if (path.length == 0) return (AForkableCursor<T>) this;
 		return PathCursor.create(this, path);
+	}
+
+	/**
+	 * Experimental. Projects disjoint paths into a map keyed by the complete
+	 * path vectors. For example, {@code view.get(route)} reads one selected
+	 * value. Absent paths are omitted and a stored nil is present.
+	 *
+	 * <p>Writes may replace existing selected values only. A transaction
+	 * compares the projected map by value and installs its edits together
+	 * through this cursor. A claim still covers this cursor's boundary.</p>
+	 *
+	 * @param routes Non-empty paths, with no duplicates or prefixes
+	 * @return A live, forkable view over one or more paths
+	 */
+	public final AForkableCursor<AHashMap<AVector<ACell>,ACell>> paths(AVector<?>... routes) {
+		var selection=new PathSelection(routes);
+		return ProjectionCursor.create(this,selection::read,selection::write);
 	}
 
 	/**

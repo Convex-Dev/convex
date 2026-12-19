@@ -477,6 +477,47 @@ Delegate to `TransactionalComponent.super.runTransaction(exclusive, action)`
 to keep the usual draft and commit rules. Any retry happens inside that call.
 A component can always request exclusive execution by passing `true`.
 
+### Transactions on selected paths (experimental)
+
+Use `ancestor.paths(...)` when a decision depends on a few disjoint paths.
+It returns a live cursor over a map keyed by the complete path vectors.
+Include paths that the decision only reads, such as a quota.
+
+```java
+var jobs = Vectors.of(JOBS);
+var user = Vectors.of(USERS, alice);
+var quota = Vectors.of(QUOTA);
+var selected = ancestor.paths(jobs, user, quota);
+
+var id = Transactions.transact(selected, draft -> {
+    checkQuota(draft.get(quota));
+    var job = createJob(draft.path(jobs));
+    addToIndex(draft.path(user), job);
+    return job;
+});
+```
+
+A concurrent edit outside the selection can retry the ancestor CAS without
+repeating the callback. A conflict inside the selection retries the whole
+decision under the ancestor's claim. Both edits commit together.
+
+For **independent** operations, each callback can have its own draft path.
+On retry, the transaction reuses the results for inputs unchanged by value.
+
+```java
+Transactions.executeAll(ancestor,
+    Transactions.at(jobs, draft -> archiveCompleted(draft)),
+    Transactions.at(user, draft -> updatePreferences(draft)));
+```
+
+Choose existing paths. The map omits missing paths and retains stored nil.
+It accepts replacements only. To create or remove an entry, select its
+container. `executeAll` requires every input to exist before it runs a callback.
+
+These operations use the supplied cursor's write policy. Select paths on the
+unsigned side of a signing view. Navigation does not recreate child component
+policies or run a component's transaction override.
+
 ### Host forks
 
 A host fork is a detached host with its own applications and optional store.

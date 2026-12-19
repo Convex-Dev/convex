@@ -5,6 +5,8 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
+import convex.core.data.AVector;
 import convex.core.util.Utils;
 import convex.lattice.MergeConflictException;
 
@@ -45,6 +47,65 @@ import convex.lattice.MergeConflictException;
 public final class Transactions {
 
 	private Transactions() {}
+
+	/** An independent edit over an existing path, prepared by {@link #at}. */
+	public record PathAction<V extends ACell>(AVector<?> path,Consumer<? super AForkableCursor<V>> action) {
+		public PathAction {
+			Objects.requireNonNull(path);
+			Objects.requireNonNull(action);
+		}
+
+		private void run(AForkableCursor<?> draft) {
+			action.accept(draft.<V>path(path));
+		}
+	}
+
+	/**
+	 * Describes one path and its retry-safe callback for {@link #executeAll}.
+	 * @param <V> Value type expected by the callback
+	 * @param path Keys from the ancestor to an existing location
+	 * @param action Operations on that location's private draft
+	 * @return An independent edit that can be used in multiple transactions
+	 */
+	public static <V extends ACell> PathAction<V> at(AVector<?> path,Consumer<? super AForkableCursor<V>> action) {
+		return new PathAction<>(path,action);
+	}
+
+	/**
+	 * Experimental. Runs independent edits on disjoint paths and commits them
+	 * in one transaction. Each callback must depend only on its own draft and
+	 * immutable inputs. On a retry only changed inputs need another callback.
+	 * For a decision spanning paths use {@link #transact} on the
+	 * {@link AForkableCursor#paths} view instead.
+	 *
+	 * @param ancestor The cursor through which all edits commit
+	 * @param actions One or more independent path edits
+	 * @throws MissingValueException If any selected path is absent on an attempt
+	 */
+	public static void executeAll(AForkableCursor<?> ancestor,PathAction<?>... actions) {
+		var edits=actions.clone();
+		AVector<?>[] paths=new AVector<?>[edits.length];
+		for (int i=0;i<edits.length;i++) paths[i]=edits[i].path();
+		execute(ancestor.paths(paths),new Consumer<>() {
+			// Private to this invocation. Only immutable snapshots survive an attempt.
+			private AHashMap<AVector<ACell>,ACell> before,after;
+
+			@Override public void accept(AForkableCursor<AHashMap<AVector<ACell>,ACell>> draft) {
+				var input=draft.get();
+				if (input.count()!=edits.length) throw new MissingValueException();
+				for (var edit:edits) {
+					var path=edit.path();
+					if (before!=null && Utils.equals(input.get(path),before.get(path))) {
+						draft.assoc(path,after.get(path));
+					} else {
+						edit.run(draft);
+					}
+				}
+				before=input;
+				after=draft.get();
+			}
+		});
+	}
 
 	/**
 	 * Runs an optimistic transaction with strict reconciliation. Use only the
