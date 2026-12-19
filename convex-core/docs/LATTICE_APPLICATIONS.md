@@ -470,6 +470,13 @@ the claim fails the transaction. A fork has no callback to rerun.
 Reconciliation can change the stored value without recomputing that result.
 `execute` returns nothing.
 
+To coordinate work around every transaction on a component, override
+`runTransaction(exclusive, action)`. Both `transact` and `execute`, including
+their asynchronous and exclusive forms, go through it once per transaction.
+Delegate to `TransactionalComponent.super.runTransaction(exclusive, action)`
+to keep the usual draft and commit rules. Any retry happens inside that call.
+A component can always request exclusive execution by passing `true`.
+
 ### Host forks
 
 A host fork is a detached host with its own applications and optional store.

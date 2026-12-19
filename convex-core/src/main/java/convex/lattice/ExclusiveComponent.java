@@ -1,13 +1,9 @@
 package convex.lattice;
 
-import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
 import convex.core.data.ACell;
-import convex.lattice.cursor.AForkableCursor;
-import convex.lattice.cursor.ThreeWayMerge;
-import convex.lattice.cursor.Transactions;
 
 /**
  * Exclusive transactions on the storage of a {@link TransactionalComponent}.
@@ -43,20 +39,11 @@ import convex.lattice.cursor.Transactions;
  */
 public final class ExclusiveComponent<V extends ACell,C> extends ALatticeComponent<V> {
 
-	/** Bound storage of the source component, where commits go. */
-	private final AForkableCursor<V> target;
+	private final TransactionalComponent<V,C> source;
 
-	/** Binds the source's domain operations to each draft. */
-	private final Function<? super AForkableCursor<V>,? extends C> binder;
-
-	/** Reconciles a change under the claim made outside the draft, or null to fail instead. */
-	private final ThreeWayMerge<V> merge;
-
-	ExclusiveComponent(AForkableCursor<V> target,Function<? super AForkableCursor<V>,? extends C> binder,ThreeWayMerge<V> merge) {
-		super(target.readOnly());
-		this.target=target;
-		this.binder=Objects.requireNonNull(binder);
-		this.merge=merge;
+	ExclusiveComponent(TransactionalComponent<V,C> source) {
+		super(boundComponent(source).storage.readOnly());
+		this.source=source;
 	}
 
 	/**
@@ -70,13 +57,7 @@ public final class ExclusiveComponent<V extends ACell,C> extends ALatticeCompone
 	 * @return Result of the callback, computed before any merge at commit
 	 */
 	public <R> R transact(Function<? super C,? extends R> action) {
-		Objects.requireNonNull(action);
-		return Transactions.transactExclusively(target,draft -> {
-			C view=binder.apply(draft);
-			R result=action.apply(view);
-			completeDraft(view);
-			return result;
-		},merge);
+		return source.runTransaction(true,action);
 	}
 
 	/**
@@ -85,11 +66,6 @@ public final class ExclusiveComponent<V extends ACell,C> extends ALatticeCompone
 	 * @param action Domain operations on a private view
 	 */
 	public void execute(Consumer<? super C> action) {
-		Objects.requireNonNull(action);
-		Transactions.executeExclusively(target,draft -> {
-			C view=binder.apply(draft);
-			action.accept(view);
-			completeDraft(view);
-		},merge);
+		transact(withoutResult(action));
 	}
 }

@@ -11,6 +11,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BinaryOperator;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
@@ -54,7 +56,7 @@ class TransactionBehaviourTest {
 	private static final Keyword SEQ=Keyword.intern("seq");
 
 	/** Branch ledgers under one root; a bank transaction can span branches. */
-	private static final class Bank extends ALatticeComponent<AHashMap<Keyword,ACell>>
+	private static class Bank extends ALatticeComponent<AHashMap<Keyword,ACell>>
 			implements TransactionalComponent<AHashMap<Keyword,ACell>,Bank> {
 		private final Supplier<CVMLong> clock;
 
@@ -249,6 +251,37 @@ class TransactionBehaviourTest {
 		long fourth=north.transact(draft -> draft.transfer("alice","bob",10));
 		assertEquals(List.of(1L,2L,4L),List.of(first,second,fourth));
 		assertEquals(60,north.balance("alice"));
+	}
+
+	@Test void allTransactionFormsGoThroughTheOwnerOnceEvenOnRetry() {
+		var root=new ScriptedRoot();
+		var modes=new ArrayList<Boolean>();
+		var bank=new Bank(root,clock) {
+			@Override public <R> R runTransaction(boolean exclusive,Function<? super Bank,? extends R> action) {
+				modes.add(exclusive);
+				return super.runTransaction(exclusive,action);
+			}
+		};
+		bank.branch(NORTH).open("alice",100);
+		root.competeWith(deposit(NORTH,"alice",50));
+		var attempts=new AtomicInteger();
+		Consumer<Bank> credit=draft -> {
+			attempts.incrementAndGet();
+			draft.branch(NORTH).deposit("alice",1);
+		};
+		Function<Bank,Long> balance=draft -> draft.branch(NORTH).balance("alice");
+
+		bank.execute(credit);
+		assertEquals(2,attempts.get());
+		assertEquals(151L,bank.transact(balance).longValue());
+
+		var exclusive=bank.exclusive();
+		exclusive.execute(credit);
+		assertEquals(152L,exclusive.transact(balance).longValue());
+
+		bank.executeAsync(credit,Runnable::run).join();
+		assertEquals(153L,bank.transactAsync(balance,Runnable::run).join().longValue());
+		assertEquals(List.of(false,false,true,true,false,false),modes);
 	}
 
 	// ===== Conflicts =====

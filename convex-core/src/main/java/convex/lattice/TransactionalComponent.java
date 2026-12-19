@@ -54,8 +54,8 @@ public interface TransactionalComponent<V extends ACell,C> {
 	C rebind(AForkableCursor<V> cursor);
 
 	/**
-	 * Runs an optimistic transaction and returns the result computed by the
-	 * callback whose draft committed. Reconciliation can change the installed
+	 * Returns the result computed by the callback whose draft committed.
+	 * Execution is optimistic by default. Reconciliation can change the installed
 	 * value without recomputing this result. A change outside this component
 	 * cannot by itself cause the callback to run again.
 	 *
@@ -66,13 +66,33 @@ public interface TransactionalComponent<V extends ACell,C> {
 	 *         or a changed draft loses its lazy entry before commit
 	 */
 	default <R> R transact(Function<? super C,? extends R> action) {
+		return runTransaction(false,action);
+	}
+
+	/**
+	 * All transaction forms call this once on the original component. Override
+	 * it to coordinate work around the whole transaction. A call to
+	 * {@code TransactionalComponent.super.runTransaction(exclusive,action)}
+	 * handles draft binding, completion and commit, including any retries.
+	 *
+	 * @param <R> Result type
+	 * @param exclusive If true, the component must claim before reading and run
+	 *        the callback at most once. If false, it may run optimistically.
+	 * @param action Domain operations on a private view
+	 * @return Result of the callback whose draft committed
+	 */
+	default <R> R runTransaction(boolean exclusive,Function<? super C,? extends R> action) {
 		Objects.requireNonNull(action);
-		return Transactions.transact(ALatticeComponent.boundStorage(this),draft -> {
+		var component=ALatticeComponent.boundComponent(this);
+		Function<AForkableCursor<V>,R> attempt=draft -> {
 			C view=rebind(draft);
 			R result=action.apply(view);
-			ALatticeComponent.completeDraft(view);
+			if (view instanceof ALatticeComponent<?> draftComponent) draftComponent.syncChildren();
 			return result;
-		},ALatticeComponent.reconciler(this));
+		};
+		return exclusive
+			? Transactions.transactExclusively(component.storage,attempt,component.reconciler)
+			: Transactions.transact(component.storage,attempt,component.reconciler);
 	}
 
 	/**
@@ -81,12 +101,7 @@ public interface TransactionalComponent<V extends ACell,C> {
 	 * @param action Domain operations on a private view
 	 */
 	default void execute(Consumer<? super C> action) {
-		Objects.requireNonNull(action);
-		Transactions.execute(ALatticeComponent.boundStorage(this),draft -> {
-			C view=rebind(draft);
-			action.accept(view);
-			ALatticeComponent.completeDraft(view);
-		},ALatticeComponent.reconciler(this));
+		transact(ALatticeComponent.withoutResult(action));
 	}
 
 	/**
@@ -97,7 +112,7 @@ public interface TransactionalComponent<V extends ACell,C> {
 	 * @return Exclusive transactions on this component's state
 	 */
 	default ExclusiveComponent<V,C> exclusive() {
-		return new ExclusiveComponent<>(ALatticeComponent.boundStorage(this),this::rebind,ALatticeComponent.reconciler(this));
+		return new ExclusiveComponent<>(this);
 	}
 
 	/**

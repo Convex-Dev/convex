@@ -3,6 +3,8 @@ package convex.lattice;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 import convex.core.data.ACell;
 import convex.core.data.AMap;
@@ -46,7 +48,7 @@ public abstract class ALatticeComponent<V extends ACell> {
 	protected final AForkableCursor<V> storage;
 
 	/** This component's {@link #reconcile(ACell,ACell,ACell)}, made once rather than at each sync or commit. */
-	private final ThreeWayMerge<V> reconciler=this::reconcile;
+	final ThreeWayMerge<V> reconciler=this::reconcile;
 
 	/** Binds the supplied storage directly, without creating another fork. */
 	protected ALatticeComponent(AForkableCursor<V> cursor) {
@@ -377,30 +379,22 @@ public abstract class ALatticeComponent<V extends ACell> {
 	protected void syncChildren() {
 	}
 
-	/** Brings a transaction view's managed children into its draft before the draft commits. */
-	static void completeDraft(Object view) {
-		if (view instanceof ALatticeComponent<?> component) component.syncChildren();
-	}
-
-	/** Returns the bound storage of a transacting component, which must be a lattice component. */
+	/** The component that supplies both the transaction's storage and its reconciliation policy. */
 	@SuppressWarnings("unchecked")
-	static <V extends ACell> AForkableCursor<V> boundStorage(TransactionalComponent<V,?> source) {
-		if (!(source instanceof ALatticeComponent<?> c)) {
+	static <V extends ACell> ALatticeComponent<V> boundComponent(TransactionalComponent<V,?> source) {
+		if (!(source instanceof ALatticeComponent<?> component)) {
 			throw new UnsupportedOperationException("Only a lattice component can be transactional: "+source.getClass().getName());
 		}
-		return ((ALatticeComponent<V>)c).storage;
+		return (ALatticeComponent<V>)component;
 	}
 
-	/**
-	 * Returns the reconciliation of a transacting component, which reconciles a change
-	 * made under its claim without passing through it, or null if it is not a lattice
-	 * component. A component that cannot reconcile changes on both sides fails that
-	 * commit with a {@link MergeConflictException} naming it.
-	 */
-	@SuppressWarnings("unchecked")
-	static <V extends ACell> ThreeWayMerge<V> reconciler(TransactionalComponent<V,?> source) {
-		if (!(source instanceof ALatticeComponent<?> c)) return null;
-		return ((ALatticeComponent<V>)c).reconciler;
+	/** Adapts execute to transact, rejecting a null action before starting the transaction. */
+	static <C> Function<C,Void> withoutResult(Consumer<? super C> action) {
+		Objects.requireNonNull(action);
+		return draft -> {
+			action.accept(draft);
+			return null;
+		};
 	}
 
 	/**
