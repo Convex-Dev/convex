@@ -350,6 +350,23 @@ class OwnedComponentsTest {
 		assertNull(map.get(UNKNOWN));
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans={true,false})
+	void aSiblingWriteRetriesTheMapUpdateWithoutSigningTwice(boolean indexed) {
+		var map=collection(indexed);
+		var calls=new AtomicInteger();
+		var cursor=map.authoringCursor(A,value -> {
+			// Install another owner's entry just before the first CAS.
+			if (calls.incrementAndGet()==1) map.mergeAt(BOB.signData(CVMLong.TWO),B);
+			return ALICE.signData(value);
+		});
+		cursor.set(CVMLong.ONE);
+		assertEquals(1,calls.get());
+		assertTrue(map.signingFor(A).checkForeign(map.get(A)));
+		assertEquals(CVMLong.ONE,map.get(A).getValue());
+		assertEquals(CVMLong.TWO,map.get(B).getValue());
+	}
+
 	@Test void forkRetainingALiveViewsSignerCanPublishItsSnapshot() {
 		var map=collection(true);
 		var calls=new AtomicInteger();

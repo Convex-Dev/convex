@@ -142,13 +142,13 @@ public abstract class AOwnedMap<K extends ACell,V extends ACell,M extends AMap<K
 
 	/**
 	 * Opens an unsigned editing view with an explicit signer, checked against the
-	 * same owner rule as incoming delivery. Construction is inert. This does not
-	 * give the collection a signer or change its public merge policy.
+	 * same owner rule as incoming delivery. A retry can reuse this view's last
+	 * signature for an unchanged payload while its key remains authorised.
+	 * The collection itself gains no signer and keeps its public merge policy.
 	 */
 	protected AForkableCursor<V> authoringCursor(K owner,Function<V,SignedData<V>> signer) {
-		Objects.requireNonNull(signer);
 		SignedLattice<V> rule=rule(owner);
-		return SignedCursor.create(slot(rule),value -> rule.sign(value,signer));
+		return SignedCursor.create(slot(rule),new LazySignature<>(rule,signer));
 	}
 
 	/**
