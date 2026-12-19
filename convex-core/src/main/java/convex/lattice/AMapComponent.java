@@ -76,14 +76,17 @@ public abstract class AMapComponent<K extends ACell,V extends ACell,M extends AM
 	protected V remove(K key) {
 		ACell before=values().getAndUpdate(stored -> {
 			M map=requireMap(stored);
-			return map!=null && map.containsKey(key)?map.dissoc(key):stored;
+			return map==null?stored:map.dissoc(key);
 		});
 		return valueAt(before,key);
 	}
 
 	/** Empties an existing map without materialising absent storage. */
 	protected void clear() {
-		values().update(map -> map==null || requireMap(map).isEmpty()?map:requireMap(map).empty());
+		values().update(stored -> {
+			M map=requireMap(stored);
+			return map==null || map.isEmpty()?stored:map.empty();
+		});
 	}
 
 	/**
@@ -116,9 +119,8 @@ public abstract class AMapComponent<K extends ACell,V extends ACell,M extends AM
 
 		@Override protected Object locate(ACell stored) {
 			M map=requireMap(stored);
-			if (map==null) return MISSING;
-			V value=map.get(key);
-			return value==null && !map.containsKey(key)?MISSING:value;
+			var entry=map==null?null:map.getEntry(key);
+			return entry==null?MISSING:entry.getValue();
 		}
 
 		@Override protected ACell construct(ACell stored,V value) { return associate(stored,key,value); }
@@ -126,8 +128,7 @@ public abstract class AMapComponent<K extends ACell,V extends ACell,M extends AM
 		/** Holds the persisted cells for the entry, where a write of an equal value keeps the cells held. */
 		@Override protected ACell persistIn(ACell stored,Persister persister) throws IOException {
 			M map=requireMap(stored);
-			if (map==null || !map.containsKey(key)) return stored;
-			V value=map.get(key);
+			V value=map==null?null:map.get(key);
 			if (value==null) return stored;
 			V persisted=persister.persist(value);
 			return (persisted==value)?stored:assocChild(map,key,persisted);

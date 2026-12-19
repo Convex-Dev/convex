@@ -257,10 +257,10 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 		// Any delivery is a first use, which freezes registration, whatever it carries
 		var selected=regions();
 		if (incoming instanceof Index<?,?> index) {
-			for (var entry:selected.entrySet()) {
-				Keyword key=entry.getKey();
-				Region region=entry.getValue();
-				if (region.delivered && index.containsKey(key)) region.child().mergeAt(index.get(key));
+			for (Region region:selected.values()) {
+				if (!region.delivered) continue;
+				var entry=index.getEntry(region.key);
+				if (entry!=null) region.child().mergeAt(entry.getValue());
 			}
 		}
 		return cursor().getOrDefault(null);

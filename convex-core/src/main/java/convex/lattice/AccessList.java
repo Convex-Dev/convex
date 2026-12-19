@@ -138,7 +138,7 @@ public class AccessList<K extends ABlobLike<?>> extends ALatticeComponent<Index<
 		long now=now();
 		ACell before=values().getAndUpdate(stored -> {
 			Index<K,ACell> index=requireIndex(stored);
-			return (index!=null && index.containsKey(key))?index.dissoc(key):stored;
+			return index==null?stored:index.dissoc(key);
 		});
 		return live(before,key,now)!=null;
 	}
