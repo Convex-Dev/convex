@@ -2,60 +2,14 @@ package convex.lattice.cursor;
 
 import convex.core.data.ACell;
 import convex.core.data.ADataStructure;
-import convex.core.data.AHashMap;
-import convex.core.data.AMap;
 import convex.core.data.ASequence;
 import convex.core.data.ASet;
-import convex.core.data.Cells;
-import convex.core.data.Index;
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMBool;
 
-/** Reads and comparisons of immutable cursor snapshots. */
+/** Presence-aware reads of one immutable snapshot, without allocating result objects. */
 final class CursorValues {
 	private CursorValues() {}
-
-	/**
-	 * A differing child proves two maps unequal. Follow one edited path,
-	 * skipping shared refs, to avoid hashing successive versions of a draft.
-	 * If that path doesn't prove a change, compare the original values: the
-	 * nodes also encode metadata and other branches may differ.
-	 */
-	static boolean sameValue(ACell held,ACell next) {
-		if (held==next) return true;
-		if (held instanceof AMap<?,?> a && next instanceof AMap<?,?> b && differentBranch(a,b)) return false;
-		return Cells.equals(held,next);
-	}
-
-	private static boolean differentBranch(AMap<?,?> a,AMap<?,?> b) {
-		path: while (a.getClass()==b.getClass() && (a instanceof Index<?,?> || a instanceof AHashMap<?,?>)) {
-			if (a.count()!=b.count()) return true;
-			if (Cells.cachedHash(a)!=null && Cells.cachedHash(b)!=null) return !a.equals(b);
-			int n=a.getRefCount();
-			if (n!=b.getRefCount()) return true;
-			for (int i=0;i<n;i++) {
-				var x=a.getRef(i);
-				var y=b.getRef(i);
-				if (x==y) continue;
-				if (!x.isDirect() || !y.isDirect()) {
-					// A soft ref can be compared by hash without reading the store.
-					if (!x.equals(y)) return true;
-					continue;
-				}
-				var left=x.getValue();
-				var right=y.getValue();
-				if (left==right) continue;
-				if (left instanceof AMap<?,?> l && right instanceof AMap<?,?> r) {
-					a=l;
-					b=r;
-					continue path;
-				}
-				if (!Cells.equals(left,right)) return true;
-			}
-			break;
-		}
-		return false;
-	}
 
 	@SuppressWarnings("unchecked")
 	static <V extends ACell> V require(Object value) {

@@ -147,9 +147,12 @@ transaction is a write, so one that changes nothing is refused as well. `AView` 
 Two equal CVM values can occupy different Java objects. For example, persistence
 can replace an in-memory tree with an equal tree whose children are held softly.
 
-On a root, a fork's working storage or a path into either, `compareAndSet` tests
-the **reference at that location** with `==`. It installs the supplied object
-on success, even an equal copy. A sibling edit can change the root while
+Roots, forks and paths into their storage follow the reference semantics of
+Java's `AtomicReference`. Both `set` and `getAndSet` install the supplied object,
+even an equal copy. This applies to intermediate writes on a transaction draft.
+
+`compareAndSet` tests the **reference at that location** with `==`. It installs
+the supplied object on success. A sibling edit can change the root while
 leaving the child reference intact. A path CAS can still succeed in that case.
 Persistence can change the child reference without changing its value, causing
 CAS to fail. Read again and rebuild the edit against that snapshot before retrying.
@@ -170,11 +173,7 @@ cursor.updateAndGet(current ->
 ```
 
 A direct replacement can discard sharing with the saved tree. Build edits from
-the current input to retain its untouched branches. The unconditional `set` and
-`getAndSet` methods keep the existing cells for an equal value. For a typical
-single-key edit to a hash map or Index, they detect the change along the edited
-path without hashing each intermediate version. Comparing independent copies or
-a saved branch with a fresh one can still require hashes.
+the current input to retain its untouched branches.
 
 A path inherits the comparison rule of its source, including through a
 transactional boundary. A resolved JSON path works the same way. Writable
@@ -182,6 +181,10 @@ projections can produce fresh objects on every read, so they compare by value.
 Authoring and lazy views also compare by value to avoid signing, stamping or
 constructing storage for an unchanged result. A one-way transformation is
 read-only and refuses CAS along with all other writes.
+
+Components define their own editing policy. For example, `MapComponent.put`
+and its lazy `entry(key).set` keep an equal existing value. A raw storage
+`path(key).set` at the same entry installs the supplied reference.
 
 Transaction commit and fork publication reconcile by value. Once the result is
 chosen, unchanged map and Index branches reuse the destination's cells, even

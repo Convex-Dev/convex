@@ -65,6 +65,7 @@ public class CursorValueAndIdentityTest {
 			new Storage("path",true,value -> pathOver(root -> root,value)),
 			new Storage("path over a fork",true,value -> pathOver(Root::fork,value)),
 			new Storage("path across a boundary",true,value -> pathOver(BoundaryCursor::over,value)),
+			new Storage("path through a default view",false,value -> pathOver(root -> DefaultCursor.create(root,Maps.empty()),value)),
 			new Storage("default view",false,value -> DefaultCursor.create(Root.create(value),blob(99))));
 	}
 
@@ -76,8 +77,8 @@ public class CursorValueAndIdentityTest {
 
 	static Stream<Writer> writers() {
 		return Stream.of(
-			new Writer("set",false,(cursor,value) -> cursor.set(value)),
-			new Writer("getAndSet",false,(cursor,value) -> cursor.getAndSet(value)),
+			new Writer("set",true,(cursor,value) -> cursor.set(value)),
+			new Writer("getAndSet",true,(cursor,value) -> cursor.getAndSet(value)),
 			new Writer("getAndUpdate",true,(cursor,value) -> cursor.getAndUpdate(current -> value)),
 			new Writer("updateAndGet",true,(cursor,value) -> cursor.updateAndGet(current -> value)),
 			new Writer("getAndAccumulate",true,(cursor,value) -> cursor.getAndAccumulate(value,(current,x) -> x)),
@@ -147,22 +148,30 @@ public class CursorValueAndIdentityTest {
 		assertSame(storage.byIdentity && writer.replaceEqual ? copy : held,cursor.get());
 	}
 
-	@ParameterizedTest
-	@ValueSource(booleans={false,true})
-	void intermediateIndexWritesDoNotHashTheEditedBranch(boolean path) {
-		// All 16 branches have 16 entries. Replacing an existing value keeps the shape.
-		Index<Blob,CVMLong> initial=Index.none();
-		for (int i=0;i<256;i++) initial=initial.assoc(Blob.wrap(new byte[]{(byte)i}),CVMLong.create(i));
-		if (path) {
-			var root=Root.create(Maps.of(KEY,initial));
-			Transactions.execute(root,draft -> editIndex(draft.path(KEY)));
-		} else {
-			Transactions.execute(Root.create(initial),CursorValueAndIdentityTest::editIndex);
-		}
+	// All 16 branches have 16 entries. Replacing an existing value keeps the shape.
+	private static Index<Blob,CVMLong> branchingIndex() {
+		Index<Blob,CVMLong> index=Index.none();
+		for (int i=0;i<256;i++) index=index.assoc(Blob.wrap(new byte[]{(byte)i}),CVMLong.create(i));
+		return index;
+	}
+
+	@Test void intermediateIndexWritesDoNotHashTheEditedBranch() {
+		Transactions.execute(Root.create(branchingIndex()),CursorValueAndIdentityTest::editIndex);
+
+		// A path can name the same entry with a fresh copy of the key.
+		var root=Root.create(Index.of(Blob.SINGLE_A,branchingIndex()));
+		Transactions.execute(root,draft -> editIndex(draft.path(Blob.wrap(new byte[]{0x41}))));
 	}
 
 	private static void editIndex(AForkableCursor<Index<Blob,CVMLong>> draft) {
-		var first=draft.get().assoc(Blob.SINGLE_ONE,CVMLong.create(1001));
+		var held=draft.get();
+		var copy=branchingIndex();
+		assertSame(held,draft.getAndSet(copy));
+		assertSame(copy,draft.get());
+		assertNull(Cells.cachedHash(held));
+		assertNull(Cells.cachedHash(copy));
+
+		var first=copy.assoc(Blob.SINGLE_ONE,CVMLong.create(1001));
 		draft.set(first);
 		assertSame(first,draft.get());
 		assertNull(Cells.cachedHash(first));
@@ -191,17 +200,32 @@ public class CursorValueAndIdentityTest {
 		assertNull(Cells.cachedHash(edited));
 	}
 
-	@Test void anEqualFirstBranchDoesNotHideALaterChange() {
-		var held=Index.of(Blob.SINGLE_ZERO,CVMLong.ONE,Blob.SINGLE_A,CVMLong.TWO);
-		var copy=Index.of(Blob.SINGLE_ZERO,CVMLong.ONE,Blob.SINGLE_A,CVMLong.TWO);
-		var changed=copy.assoc(Blob.SINGLE_A,null);
-		assertNotSame(held.getRef(0),copy.getRef(0));
+	@Test void aDraftInstallsAnEqualCopyAndCommitKeepsTheDestination() {
+		var held=blob(1);
+		var copy=blob(1);
 		var root=Root.create(held);
 
-		assertSame(held,root.getAndSet(copy));
+		Transactions.execute(root,draft -> {
+			assertSame(held,draft.getAndSet(copy));
+			assertSame(copy,draft.get());
+			assertSame(held,root.get());
+		});
+
 		assertSame(held,root.get());
-		root.set(changed);
-		assertSame(changed,root.get());
+	}
+
+	@Test void aSetterInvalidatesAnEarlierCASButForkSyncAdoptsTheDestination() {
+		var held=blob(1);
+		var root=Root.create(held);
+		var fork=root.fork();
+		var copy=blob(1);
+		fork.set(copy);
+		assertSame(copy,fork.get());
+		assertFalse(fork.compareAndSet(held,null));
+
+		assertSame(held,fork.reconcile((base,own,other) -> fail("Destination unchanged")));
+		assertSame(held,fork.get());
+		assertSame(held,root.get());
 	}
 
 	@Test void getAndUpdateReturnsTheObjectFromTheWinningAttempt() {

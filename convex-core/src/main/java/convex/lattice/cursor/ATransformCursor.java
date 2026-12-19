@@ -10,6 +10,7 @@ import convex.core.data.ACell;
 import convex.core.data.ADataStructure;
 import convex.core.data.Index;
 import convex.core.store.Persister;
+import convex.core.util.Utils;
 
 /**
  * Atomic mutable view over another cursor. Subclasses read a view value and
@@ -93,7 +94,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 			if (entry!=null) {
 				ACell previous=entry.getValue();
 				if (previous==value) return parent;
-				if (entry.getKey()==key || CursorValues.sameValue(previous,value)) return entries.assocEntry(entry.withValue(value));
+				if (Utils.equals(entry.getKey(),key) || Utils.equals(previous,value)) return entries.assocEntry(entry.withValue(value));
 			}
 		}
 		return parent.assoc(key,value);
@@ -102,7 +103,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	// A view can compute a fresh object on each read. Equal results must not
 	// create lazy storage, sign again or acquire a new timestamp.
 	@Override protected boolean matches(ACell actual,ACell expected) {
-		return CursorValues.sameValue(actual,expected);
+		return Utils.equals(actual,expected);
 	}
 
 	/** A path into the source uses the same matching rule as the source. */
@@ -115,40 +116,39 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	 * after publication can reload a soft ancestor and return an equal copy,
 	 * making an identity CAS report failure after it actually wrote.
 	 */
-	private abstract static class SourceUpdate<S extends ACell,V> implements UnaryOperator<S> {
-		V previous;
+	private abstract class SourceUpdate implements UnaryOperator<S> {
+		private V previous;
 
-		final V applyTo(ACursor<S> base) {
+		abstract V next(V value);
+
+		@Override public final S apply(S current) {
+			previous=checkedRead(current);
+			V value=next(previous);
+			return matches(previous,value)?current:write(current,value);
+		}
+
+		final V applyToSource() {
 			base.getAndUpdate(this);
 			return previous;
 		}
 	}
 
-	private SourceUpdate<S,V> sourceUpdate(UnaryOperator<V> action) {
-		return new SourceUpdate<>() {
-			@Override public S apply(S current) {
-				previous=checkedRead(current);
-				V next=action.apply(previous);
-				return matches(previous,next)?current:write(current,next);
-			}
+	private SourceUpdate sourceUpdate(UnaryOperator<V> action) {
+		return new SourceUpdate() {
+			@Override V next(V value) { return action.apply(value); }
 		};
 	}
 
-	/** Unconditional setters keep equal cells, including on paths into storage. */
-	private SourceUpdate<S,V> sourceSet(V value) {
-		return new SourceUpdate<>() {
-			@Override public S apply(S current) {
-				previous=checkedRead(current);
-				return CursorValues.sameValue(previous,value)?current:write(current,value);
-			}
-		};
-	}
+	@Override public void set(V value) { getAndSet(value); }
 
-	@Override public void set(V value) { sourceSet(value).applyTo(base); }
-	@Override public V getAndSet(V value) { return sourceSet(value).applyTo(base); }
+	@Override public V getAndSet(V value) {
+		return new SourceUpdate() {
+			@Override V next(V ignored) { return value; }
+		}.applyToSource();
+	}
 
 	@Override public V getAndUpdate(UnaryOperator<V> action) {
-		return sourceUpdate(action).applyTo(base);
+		return sourceUpdate(action).applyToSource();
 	}
 
 	@Override public V updateAndGet(UnaryOperator<V> action) {

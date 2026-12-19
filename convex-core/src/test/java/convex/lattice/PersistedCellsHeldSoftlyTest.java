@@ -241,8 +241,8 @@ public class PersistedCellsHeldSoftlyTest {
 
 	static Stream<Write> writes() {
 		return Stream.of(
-			new Write("set",false,(cursor,value) -> cursor.set(value)),
-			new Write("getAndSet",false,(cursor,value) -> cursor.getAndSet(value)),
+			new Write("set",true,(cursor,value) -> cursor.set(value)),
+			new Write("getAndSet",true,(cursor,value) -> cursor.getAndSet(value)),
 			new Write("update function",true,(cursor,value) -> cursor.updateAndGet(current -> value)),
 			new Write("compare and set",true,(cursor,value) -> assertTrue(cursor.compareAndSet(cursor.get(),value))),
 			new Write("transaction",false,(cursor,value) -> Transactions.execute(cursor,draft -> draft.set(value))),

@@ -223,13 +223,21 @@ class MapComponentTest {
 	}
 
 	@ParameterizedTest @ValueSource(booleans={false,true})
-	void equalPutLeavesStorageUnchanged(boolean indexed) {
+	void componentWritesKeepAnEqualValueWhileAStoragePathInstallsTheCopy(boolean indexed) {
 		var root=new Root<ACell>();
 		var map=component(root,indexed);
-		map.put(A,Blob.wrap(new byte[] {1,2,3}));
+		var held=Blob.wrap(new byte[] {1,2,3});
+		var copy=Blob.wrap(new byte[] {1,2,3});
+		assertNotSame(held,copy);
+		map.put(A,held);
 		var before=root.get();
-		assertEquals(Blob.wrap(new byte[] {1,2,3}),map.put(A,Blob.wrap(new byte[] {1,2,3}))); // equal, distinct instance
+
+		assertSame(held,map.put(A,copy));
+		map.entry(A).set(copy);
 		assertSame(before,root.get());
+
+		root.path(A).set(copy);
+		assertSame(copy,map.get(A));
 	}
 
 	@ParameterizedTest @ValueSource(booleans={false,true})

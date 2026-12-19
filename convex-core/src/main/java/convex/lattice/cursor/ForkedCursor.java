@@ -69,7 +69,7 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 			V published=destination.updateAndGet(new Publication<>(baseline.get(),working.get(),merge));
 			// The destination's cells, even where they only equal the working value: they
 			// may be persisted, and one copy is then held, not two.
-			working.adopt(published);
+			working.set(published);
 			baseline.set(published);
 			return published;
 		}

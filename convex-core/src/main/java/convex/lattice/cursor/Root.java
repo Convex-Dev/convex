@@ -8,6 +8,7 @@ import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.store.Persister;
+import convex.core.util.Utils;
 
 /**
  * Atomic value storage. A root retains only its current value and has no callbacks;
@@ -55,28 +56,16 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 	}
 
 	@Override
-	public V getAndSet(V newValue) {
-		return replace(newValue,false);
+	public void set(V newValue) {
+		getAndSet(newValue);
 	}
 
 	@Override
-	public void set(V newValue) {
-		replace(newValue,false);
-	}
-
-	/**
-	 * Holds exactly this object, even where its value equals the one held. For a holder
-	 * switching to cells it knows it should keep, as a fork adopting its destination's.
-	 */
-	void adopt(V value) {
-		replace(value,true);
-	}
-
-	private V replace(V newValue,boolean switching) {
+	public V getAndSet(V newValue) {
 		for (;;) {
 			Object current=state.get();
 			V held=valueOf(current);
-			if (held==newValue || (!switching && CursorValues.sameValue(held,newValue))) return held;
+			if (held==newValue) return held;
 			if (current instanceof Claimed claimed) {
 				if (installClaimed(claimed,newValue)) return held;
 			} else if (state.compareAndSet(current,newValue)) {
@@ -172,7 +161,7 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 				claimed.claim.awaitRelease();
 			} else {
 				ActiveClaim claim=new ActiveClaim(state);
-				if (state.compareAndSet(current,new Claimed((ACell)current,claim))) return claim;
+				if (state.compareAndSet(current,new Claimed(current,claim))) return claim;
 			}
 		}
 	}
@@ -183,7 +172,7 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 	}
 
 	/** The state of a root while a claim is active. */
-	private record Claimed(ACell value,ActiveClaim claim) {}
+	private record Claimed(Object value,ActiveClaim claim) {}
 
 	private static final class ActiveClaim implements Claim {
 		private final AtomicReference<Object> state;
@@ -202,8 +191,8 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 
 		// A claim reserves the value. Equal replacements, including persistence,
 		// can proceed even while another thread holds the claim.
-		boolean blocks(ACell held,ACell next) {
-			return !isOwnedByCaller() && !CursorValues.sameValue(held,next);
+		boolean blocks(Object held,Object next) {
+			return !isOwnedByCaller() && !Utils.equals(held,next);
 		}
 
 		void awaitRelease() {

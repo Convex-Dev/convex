@@ -147,7 +147,7 @@ public abstract class ACursor<V extends ACell> {
 
 	/**
 	 * Atomically sets the cursor to the new value and returns the old value.
-	 * Like {@link #set(ACell)}, this keeps the cells held for an equal value.
+	 * Uses the same replacement rule as {@link #set(ACell)}.
 	 *
 	 * @param newValue New value to set
 	 * @return Previous value before the update
@@ -182,7 +182,9 @@ public abstract class ACursor<V extends ACell> {
 	}
 
 	/**
-	 * Sets the cursor to the new value, keeping the cells held for an equal value.
+	 * Atomically sets the cursor to the supplied value. Roots, forks and paths
+	 * into their storage install a distinct reference even when it is equal.
+	 * Computed views may keep an equal value to avoid repeating a write.
 	 *
 	 * <p>The write is immediately visible to subsequent reads. For concurrent
 	 * updates where you need to read-modify-write, use {@link #updateAndGet}
