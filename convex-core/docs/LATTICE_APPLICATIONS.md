@@ -88,7 +88,7 @@ Each operation takes one of three forms:
 |---|---|
 | One edit computed from the current value | An update function, `cursor().updateAndGet(v -> ...)`, or a domain operation built on one |
 | A decision on values it reads, or edits that must land together | `execute`, or `transact` for a result, on a component holding everything it reads and writes |
-| Work too expensive to repeat, or with side effects | `exclusive().execute(...)`, whose callback runs once |
+| Work that must not be repeated | `exclusive().execute(...)` never retries the callback. Commit can still fail. |
 
 ```java
 // Wrong: the lock covers only callers of this object, and each call is its own step
@@ -116,12 +116,13 @@ merge into a field-wise merge. For a consistent read of several values, take one
 snapshot of a component holding them all rather than separate reads, which may see
 different versions.
 
-**Keep callbacks pure.** An update function or transaction callback may run more
-than once and works only on the value or private view it is given; one that throws
-commits nothing. External effects, such as sending a message, happen after the call
-returns. The exception is an `exclusive()` callback, which runs once; its commit can
-still fail after the effect, where a write that bypasses its boundary conflicts with
-the run.
+**Keep retryable callbacks pure.** An update function or optimistic transaction
+callback may run more than once. Work only on the value or private view supplied.
+
+An `exclusive()` transaction never retries its callback. The callback can have
+external effects, but a failed commit cannot undo them. For example, if a
+message depends on a successful commit, send it after the transaction call
+returns successfully.
 
 **Choose the component by what the operation reads.** A transaction records no
 reads: it learns of a concurrent change only through its component's `reconcile`.

@@ -518,10 +518,17 @@ component's rules. By default a component's merge treats a change on both sides 
 a conflict. A transaction on a plain cursor, given no merge, commits strictly: only
 if its own value is unchanged, which it is if it was only persisted during the run,
 and a run that changed nothing commits whatever changed meanwhile, as of the value
-it read. On a conflict, the
-transaction takes the claim of its nearest boundary and finishes under it. Claims
-on the same boundary run one at a time, and a callback runs at most twice. An exclusive transaction starts with that claim and runs
-once, for work too expensive to repeat or with side effects.
+it read. On a conflict, the transaction takes the claim of its nearest boundary
+and finishes under it. Claims on the same boundary run one at a time, and an
+optimistic callback runs at most twice.
+
+An exclusive transaction takes the claim, reads the initial value, runs the
+callback on a private draft and attempts to commit before releasing the claim.
+It never retries the callback. If the initial read fails, the callback never
+runs. A read-only cursor with a readable value lets the callback run, then
+refuses the commit even if the draft is unchanged. Validation or reconciliation
+can also fail at commit. A failed commit leaves the draft unpublished and
+cannot undo effects outside the draft.
 
 A claim reserves a transactional boundary for one thread: the nearest
 `BoundaryCursor` beneath the claiming cursor, or else the root, which is the

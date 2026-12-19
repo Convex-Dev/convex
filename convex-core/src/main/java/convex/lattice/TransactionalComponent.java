@@ -32,8 +32,8 @@ import convex.lattice.cursor.Transactions;
  * records what the execution produced; it does not promise that its changes
  * survive reconciliation or later updates. The component's merge policy determines
  * which changes survive and must preserve any invariants it promises across merges.
- * {@link #execute} returns nothing. {@link #exclusive()} gives the form whose
- * callbacks run once under the claim beneath this component's storage.</p>
+ * {@link #execute} returns nothing. {@link #exclusive()} holds the storage
+ * claim throughout the transaction and never retries the callback.</p>
  *
  * <p>Only an {@link ALatticeComponent} can be transactional. It opts in by declaring
  * this interface and refining {@link ALatticeComponent#rebind} to return its own
@@ -117,8 +117,9 @@ public interface TransactionalComponent<V extends ACell,C> {
 	}
 
 	/**
-	 * Returns a read-only component over this one's bound storage whose transactions
-	 * each run once under the claim beneath that storage.
+	 * Returns a read-only component whose transactions target this one's bound
+	 * storage. Each callback runs at most once under the storage claim.
+	 * Commit can still fail after the callback returns.
 	 *
 	 * @return Exclusive transactions on this component's state
 	 */

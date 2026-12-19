@@ -11,10 +11,11 @@ import convex.lattice.cursor.Transactions;
 
 /**
  * Exclusive transactions on a component's live state, made by
- * {@link TransactionalComponent#exclusive()}. Each callback runs once, on a private
- * draft, under the claim beneath this component's storage, and commits before the
- * claim is released. Use it for operations too expensive to repeat, or with side
- * effects.
+ * {@link TransactionalComponent#exclusive()}. Under the storage claim, the
+ * transaction reads the initial value, binds a private draft, runs the callback
+ * and attempts to commit. A failed read or binding prevents the callback from
+ * running. The transaction never retries the callback, even if commit fails.
+ * The transaction cannot roll back effects outside the draft.
  *
  * <p>Like a fork, this is built from the component's bound storage. A fork derives
  * private working storage and rebinds the domain component to it; this derives a
@@ -73,9 +74,8 @@ public final class ExclusiveComponent<V extends ACell,C> extends ALatticeCompone
 	}
 
 	/**
-	 * Runs domain operations once on a private view under the claim beneath its storage,
-	 * commits the transaction value after any reconciliation, and returns the
-	 * callback's result.
+	 * Runs domain operations at most once on a private view under the storage
+	 * claim and returns the callback's result only after a successful commit.
 	 * Reconciliation does not recompute that result or guarantee that the transaction's
 	 * changes survive; see {@link TransactionalComponent}.
 	 *
@@ -94,7 +94,7 @@ public final class ExclusiveComponent<V extends ACell,C> extends ALatticeCompone
 	}
 
 	/**
-	 * Runs domain operations once with no result, as {@link #transact}.
+	 * Runs domain operations at most once with no result, as {@link #transact}.
 	 *
 	 * @param action Domain operations on a private view
 	 */
