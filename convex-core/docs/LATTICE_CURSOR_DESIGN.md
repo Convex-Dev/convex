@@ -538,9 +538,10 @@ writes through its source, so it lands only where the source's place exists or
 is created by the source.
 
 `ProjectionCursor` rebuilds from the current source on retries, preserving siblings.
-Signed and stamped views also rebuild on each attempt: a retried write signs again,
-and `StampedCursor` reads its clock again, so a write that loses a race is stamped
-no earlier than the write it lost to.
+Signed and stamped views also rebuild on each attempt. A signed view calls its
+author again. A component can reuse the last signature if the payload matches
+and the owner still authorises the key. `StampedCursor` reads its clock again,
+so a write that loses a race is stamped no earlier than the write it lost to.
 Writes through descendant views pass through the same authoring boundary atomically.
 
 `SignedCursor` unwraps `SignedData` on reads and uses the bound function on writes.

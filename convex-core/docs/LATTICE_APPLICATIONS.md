@@ -603,10 +603,13 @@ signed destination; intermediate drafts remain private.
 
 On an `ASignedComponent`, `value()` reads the unsigned value. Use `signedValue()`
 when you need a signed snapshot. A live view returns its current envelope.
-A private draft signs the payload it holds when the call reads it. The
-draft stays private and a later `sync()` can reconcile it with other edits.
-An absent slot or nil draft returns `null`. If a draft needs a signature and
-has no authorised signer, the call throws `IllegalStateException`.
+On a draft, the first request signs the current payload and leaves the draft
+private. Later requests and `sync()` can reuse the last signature for an equal
+payload, including after persistence. Each use checks the owner's current
+authorisation. If the key is no longer authorised or reconciliation changes
+the payload, the draft needs a new signature. Without an authorised signer
+that operation throws `IllegalStateException`. An absent slot or nil draft
+returns `null`.
 
 Clocks apply to local writes. Incoming values retain their signed timestamps;
 merging does not re-stamp them. Resolve authority data outside atomic operations

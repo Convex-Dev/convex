@@ -22,8 +22,8 @@ import convex.lattice.generic.SignedLattice;
  *
  * <p>Domain subclasses of {@link ASignedComponent} are constructed at {@link #path}
  * with an owner-bound rule from {@link #signingFor}. They share this map's working
- * state and sign each edit. Independent drafts
- * defer signing until their own sync, which stops at this map's working state.
+ * state and sign each edit. Independent drafts sign on request or on sync.
+ * Only draft sync installs those edits in this map's working state.
  * Construction binds the supplied cursor; call fork on a concrete collection
  * when it needs an independent publication boundary. Neither opening a view nor
  * opening a draft creates an entry. This component's

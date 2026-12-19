@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -347,6 +348,48 @@ class OwnedComponentsTest {
 		var unknown=new Count(map.path(UNKNOWN),map.signingFor(UNKNOWN),ALICE::signData);
 		assertThrows(IllegalStateException.class,() -> unknown.set(3));
 		assertNull(map.get(UNKNOWN));
+	}
+
+	@Test void forkRetainingALiveViewsSignerCanPublishItsSnapshot() {
+		var map=collection(true);
+		var calls=new AtomicInteger();
+		var live=new Count(map.path(A),map.signingFor(A),value -> {
+			calls.incrementAndGet();
+			return ALICE.signData(value);
+		});
+		var draft=new ASignedComponent<AInteger>(live,live.cursor().fork()) {};
+		draft.cursor().set(CVMLong.ONE);
+		var signed=draft.signedValue();
+		assertNull(map.get(A));
+		draft.sync();
+		assertSame(signed,map.get(A));
+		assertEquals(1,calls.get());
+	}
+
+	@Test void reusingASignatureRequiresCurrentAuthorityButNotThePrivateKey() {
+		var authorised=new AtomicReference<>(ALICE.getAccountKey());
+		var key=new AtomicReference<>(ALICE);
+		var map=new OwnedMap<AString,AInteger>(new Root<>(),MaxLattice.INSTANCE,
+			(owner,signer) -> owner.equals(A) && signer.equals(authorised.get()));
+		var draft=map.draft(A,value -> key.get()==null?null:key.get().signData(value));
+		draft.cursor().set(CVMLong.ONE);
+		var first=draft.signedValue();
+		key.set(null);
+		assertSame(first,draft.signedValue());
+		draft.sync();
+		assertSame(first,map.get(A));
+
+		key.set(ALICE);
+		draft.cursor().set(CVMLong.TWO);
+		assertEquals(ALICE.getAccountKey(),draft.signedValue().getAccountKey());
+		authorised.set(DELEGATE.getAccountKey());
+		assertThrows(IllegalStateException.class,draft::signedValue);
+		assertThrows(IllegalStateException.class,draft::sync);
+		assertSame(first,map.get(A));
+		key.set(DELEGATE);
+		draft.sync();
+		assertEquals(DELEGATE.getAccountKey(),map.get(A).getAccountKey());
+		assertEquals(CVMLong.TWO,map.get(A).getValue());
 	}
 
 	@Test void independentDraftsPublishOnlyAtTheirOwnBoundaryAndReconcile() {

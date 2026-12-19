@@ -35,16 +35,27 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 	private final ACursor<SignedData<V>> destination;
 	/** Bound owner and payload rule retained when rebinding unsigned storage. */
 	protected final SignedLattice<V> lattice;
-	/** Signs a payload this component authors, checked by {@link #lattice}; null where it has none. */
-	private final Function<V,SignedData<V>> signer;
+	/** Shared with the draft's publication cursor, when this component can sign. */
+	private final LazySignature<V> signing;
 
 	/** Constructs a domain view at a signed path with an explicit owner rule. */
 	protected ASignedComponent(ACursor<SignedData<V>> destination,SignedLattice<V> lattice,
 			Function<V,SignedData<V>> signer) {
-		super(SignedCursor.create(Objects.requireNonNull(destination),value -> lattice.sign(value,signer)));
-		this.destination=destination;
-		this.lattice=Objects.requireNonNull(lattice);
-		this.signer=Objects.requireNonNull(signer);
+		this(destination,new LazySignature<>(lattice,signer),false);
+	}
+
+	/** A fork and the signed view it publishes through share one signing boundary. */
+	ASignedComponent(ACursor<SignedData<V>> destination,LazySignature<V> signing,boolean draft) {
+		super(workingCursor(destination,signing,draft));
+		this.destination=draft?null:destination;
+		this.lattice=signing.lattice;
+		this.signing=signing;
+	}
+
+	private static <T extends ACell> AForkableCursor<T> workingCursor(ACursor<SignedData<T>> destination,
+			LazySignature<T> signing,boolean draft) {
+		var view=SignedCursor.create(Objects.requireNonNull(destination),signing);
+		return draft?view.fork():view;
 	}
 
 	/**
@@ -69,7 +80,7 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 		super(cursor);
 		this.lattice=Objects.requireNonNull(lattice);
 		this.destination=null;
-		this.signer=signer;
+		this.signing=signer==null?null:new LazySignature<>(lattice,signer);
 	}
 
 	/**
@@ -81,13 +92,16 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 	 * @param cursor Unsigned working storage
 	 */
 	protected ASignedComponent(ASignedComponent<V> source,AForkableCursor<V> cursor) {
-		this(source.lattice,cursor,source.signer);
+		super(cursor);
+		this.lattice=source.lattice;
+		this.destination=null;
+		this.signing=source.signing;
 	}
 
 	/**
 	 * Returns a signed snapshot at this component's boundary. A live view reads
-	 * its existing envelope. An unsigned draft signs one snapshot of its working
-	 * payload on each request. Later edits belong to a later snapshot.
+	 * its existing envelope. Drafts and publication reuse the last signature
+	 * while the payload matches and the owner still authorises its key.
 	 * This neither publishes the draft nor advances its reconciliation baseline.
 	 *
 	 * @return The signed value, or null for an absent slot or a nil working payload
@@ -104,7 +118,7 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 	}
 
 	private SignedData<V> sign(V value) {
-		return (signer==null)?null:lattice.sign(value,signer);
+		return signing==null?null:signing.apply(value);
 	}
 
 	/**
@@ -119,7 +133,7 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 		if (incoming!=null && !(incoming instanceof SignedData<?>)) return storage.getOrDefault(null);
 		SignedData<V> envelope=(SignedData<V>)incoming;
 		if (destination!=null) {
-			SignedData<V> result=destination.updateAndGet(own -> lattice.mergeAndSign(own,envelope,signer));
+			SignedData<V> result=destination.updateAndGet(own -> lattice.mergeAndSign(own,envelope,signing.signer));
 			return result==null?null:result.getValue();
 		}
 		if (envelope==null || lattice.merge(null,envelope)==null) return storage.getOrDefault(null);

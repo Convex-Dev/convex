@@ -1,6 +1,5 @@
 package convex.lattice;
 
-import java.util.Objects;
 import java.util.function.Function;
 
 import convex.core.data.ACell;
@@ -14,10 +13,9 @@ import convex.lattice.generic.SignedLattice;
  * An owned unsigned working subtree which publishes a signed envelope.
  *
  * <p>Lightweight domain components use this component's working cursor. Their
- * updates stay private and unsigned. {@link #signedValue()} signs a snapshot
- * on request. Sync reconciles the unsigned payload using the component's
- * policy. A changed result is signed in the destination update, which can
- * retry. The bound lattice checks the payload and the signer's authority.</p>
+ * updates stay private and unsigned. {@link #signedValue()} and sync share
+ * the last signature. Sync first reconciles the working value. A changed
+ * payload needs a new signature under the bound owner rule.</p>
  *
  * <p>This component composes an ordinary fork with a {@link SignedCursor} over its
  * destination. The fork reconciles unsigned values; the cursor signs on publication.
@@ -44,8 +42,7 @@ public class SignedComponent<V extends ACell> extends ASignedComponent<V> {
 	 */
 	public SignedComponent(SignedLattice<V> lattice, ACursor<SignedData<V>> destination,
 			Function<V,SignedData<V>> signer) {
-		super(lattice,SignedCursor.create(destination,value -> lattice.sign(value,signer)).fork(),
-			Objects.requireNonNull(signer,"Signer must not be null"));
+		super(destination,new LazySignature<>(lattice,signer),true);
 	}
 
 	/**

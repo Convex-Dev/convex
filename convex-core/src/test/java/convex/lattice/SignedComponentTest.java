@@ -19,6 +19,7 @@ import convex.core.data.Keyword;
 import convex.core.data.Sets;
 import convex.core.data.SignedData;
 import convex.core.data.prim.CVMLong;
+import convex.etch.EtchStore;
 import convex.lattice.cursor.Root;
 import convex.lattice.generic.OwnerKeyLattice;
 import convex.lattice.generic.LWWLattice;
@@ -121,6 +122,7 @@ public class SignedComponentTest {
 
 		var first=draft.signedValue();
 		assertTrue(SIGNED.checkForeign(first));
+		assertSame(first,draft.signedValue());
 		draft.cursor().set(Sets.of(2));
 		assertEquals(Sets.of(1),first.getValue());
 		assertEquals(Sets.of(2),draft.signedValue().getValue());
@@ -135,6 +137,28 @@ public class SignedComponentTest {
 	}
 
 	@Test
+	public void testSignedSnapshotSurvivesPersistenceAndPublication() throws Exception {
+		try (var store=EtchStore.createTemp()) {
+			var destination=new Root<SignedData<ASet<CVMLong>>>();
+			var signatures=new AtomicInteger();
+			var component=new SignedComponent<>(SIGNED,destination,signer(signatures::incrementAndGet));
+			ASet<CVMLong> values=Sets.empty();
+			for (int i=0;i<100;i++) values=values.include(CVMLong.create(i));
+			component.cursor().set(values);
+			var first=component.signedValue();
+			var persisted=component.persist(store);
+			assertNotSame(first.getValue(),persisted);
+			var snapshot=component.signedValue();
+			assertSame(persisted,snapshot.getValue());
+			assertEquals(first,snapshot);
+			component.sync();
+			assertSame(snapshot,destination.get());
+			assertSame(persisted,component.value());
+			assertEquals(1,signatures.get());
+		}
+	}
+
+	@Test
 	public void testBatchSigningAndUnchangedPublication() {
 		var destination=new Root<SignedData<ASet<CVMLong>>>();
 		AtomicInteger signatures=new AtomicInteger();
@@ -143,7 +167,11 @@ public class SignedComponentTest {
 		component.cursor().updateAndGet(v -> v.include(CVMLong.TWO));
 		assertNull(destination.get());
 		assertEquals(0,signatures.get());
+		var snapshot=component.signedValue();
+		assertSame(snapshot,component.signedValue());
+		assertNull(destination.get());
 		component.sync();
+		assertSame(snapshot,destination.get());
 		assertEquals(Sets.of(1,2),destination.get().getValue());
 		assertTrue(SIGNED.checkForeign(destination.get()));
 		assertEquals(1,signatures.get());
@@ -177,6 +205,7 @@ public class SignedComponentTest {
 		}));
 		component.cursor().set(Sets.of(1));
 		component.sync();
+		assertEquals(1,signatures.get(),"An unrelated edit leaves the signed payload unchanged");
 		assertEquals(CVMLong.ONE,root.get().get(sibling));
 		assertEquals(Sets.of(1),destination.get().getValue());
 		assertTrue(destination.get().checkSignature());
