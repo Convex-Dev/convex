@@ -10,7 +10,6 @@ import convex.core.data.ACell;
 import convex.core.data.ADataStructure;
 import convex.core.data.Index;
 import convex.core.store.Persister;
-import convex.core.util.Utils;
 
 /**
  * Atomic mutable view over another cursor. Subclasses read a view value and
@@ -94,7 +93,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 			if (entry!=null) {
 				ACell previous=entry.getValue();
 				if (previous==value) return parent;
-				if (entry.getKey()==key || Utils.equals(previous,value)) return entries.assocEntry(entry.withValue(value));
+				if (entry.getKey()==key || CursorValues.sameValue(previous,value)) return entries.assocEntry(entry.withValue(value));
 			}
 		}
 		return parent.assoc(key,value);
@@ -103,7 +102,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	// A view can compute a fresh object on each read. Equal results must not
 	// create lazy storage, sign again or acquire a new timestamp.
 	@Override protected boolean matches(ACell actual,ACell expected) {
-		return Utils.equals(actual,expected);
+		return CursorValues.sameValue(actual,expected);
 	}
 
 	/** A path into the source uses the same matching rule as the source. */
@@ -140,7 +139,7 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 		return new SourceUpdate<>() {
 			@Override public S apply(S current) {
 				previous=checkedRead(current);
-				return Utils.equals(previous,value)?current:write(current,value);
+				return CursorValues.sameValue(previous,value)?current:write(current,value);
 			}
 		};
 	}

@@ -171,7 +171,10 @@ cursor.updateAndGet(current ->
 
 A direct replacement can discard sharing with the saved tree. Build edits from
 the current input to retain its untouched branches. The unconditional `set` and
-`getAndSet` methods keep the existing cells for an equal value.
+`getAndSet` methods keep the existing cells for an equal value. For a typical
+single-key edit to a hash map or Index, they detect the change along the edited
+path without hashing each intermediate version. Comparing independent copies or
+a saved branch with a fresh one can still require hashes.
 
 A path inherits the comparison rule of its source, including through a
 transactional boundary. A resolved JSON path works the same way. Writable

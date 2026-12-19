@@ -3,6 +3,7 @@ package convex.lattice.cursor;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -24,7 +25,10 @@ import convex.core.cvm.Keywords;
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.Blob;
 import convex.core.data.Blobs;
+import convex.core.data.Cells;
+import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
@@ -141,6 +145,63 @@ public class CursorValueAndIdentityTest {
 		writer.write.accept(cursor,copy);
 
 		assertSame(storage.byIdentity && writer.replaceEqual ? copy : held,cursor.get());
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans={false,true})
+	void intermediateIndexWritesDoNotHashTheEditedBranch(boolean path) {
+		// All 16 branches have 16 entries. Replacing an existing value keeps the shape.
+		Index<Blob,CVMLong> initial=Index.none();
+		for (int i=0;i<256;i++) initial=initial.assoc(Blob.wrap(new byte[]{(byte)i}),CVMLong.create(i));
+		if (path) {
+			var root=Root.create(Maps.of(KEY,initial));
+			Transactions.execute(root,draft -> editIndex(draft.path(KEY)));
+		} else {
+			Transactions.execute(Root.create(initial),CursorValueAndIdentityTest::editIndex);
+		}
+	}
+
+	private static void editIndex(AForkableCursor<Index<Blob,CVMLong>> draft) {
+		var first=draft.get().assoc(Blob.SINGLE_ONE,CVMLong.create(1001));
+		draft.set(first);
+		assertSame(first,draft.get());
+		assertNull(Cells.cachedHash(first));
+		assertNull(Cells.cachedHash(first.getRef(0).getValue()));
+
+		var second=first.assoc(Blob.SINGLE_ONE,CVMLong.create(1002));
+		assertSame(first,draft.getAndSet(second));
+		assertSame(second,draft.get());
+		assertNull(Cells.cachedHash(second));
+		assertNull(Cells.cachedHash(second.getRef(0).getValue()));
+	}
+
+	@Test void anIndexEditInsideAHashMapLeavesBothRootsUnhashed() {
+		var index=Index.of(Blob.SINGLE_ONE,CVMLong.ONE);
+		AHashMap<CVMLong,ACell> map=Maps.empty();
+		for (int i=0;i<256;i++) map=map.assoc(CVMLong.create(i),index);
+		var cursor=Root.create(map);
+		var edited=index.assoc(Blob.SINGLE_ONE,null);
+		var next=map.assoc(CVMLong.ONE,edited);
+
+		cursor.set(next);
+
+		assertSame(next,cursor.get());
+		assertNull(Cells.cachedHash(map));
+		assertNull(Cells.cachedHash(next));
+		assertNull(Cells.cachedHash(edited));
+	}
+
+	@Test void anEqualFirstBranchDoesNotHideALaterChange() {
+		var held=Index.of(Blob.SINGLE_ZERO,CVMLong.ONE,Blob.SINGLE_A,CVMLong.TWO);
+		var copy=Index.of(Blob.SINGLE_ZERO,CVMLong.ONE,Blob.SINGLE_A,CVMLong.TWO);
+		var changed=copy.assoc(Blob.SINGLE_A,null);
+		assertNotSame(held.getRef(0),copy.getRef(0));
+		var root=Root.create(held);
+
+		assertSame(held,root.getAndSet(copy));
+		assertSame(held,root.get());
+		root.set(changed);
+		assertSame(changed,root.get());
 	}
 
 	@Test void getAndUpdateReturnsTheObjectFromTheWinningAttempt() {
