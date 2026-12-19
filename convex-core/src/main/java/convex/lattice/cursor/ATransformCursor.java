@@ -53,7 +53,11 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	 */
 	protected Object viewValue(S stored) { return view(stored); }
 
-	/** Rebuilds source storage for a changed view value, including nil. */
+	/**
+	 * Rebuilds source storage for a changed view value, including nil.
+	 * Reject invalid input here, before returning a replacement to the source.
+	 * The result must be readable by {@link #view}, which can run after installation.
+	 */
 	protected abstract S write(S current,V value);
 
 	@Override protected Claim claim() {

@@ -286,17 +286,15 @@ one, so binding a child to a lazy cursor makes that child lazy.
 container cursor holds, with a default. It constructs its location in the
 container's current value; where the container is absent, the container cursor's
 own default supplies it, so a chain of lazy cursors with a default at each level
-constructs a whole path in one atomic write. Where its default is a data structure,
-a stored value of another CVM type is rejected.
+constructs a whole path in one atomic write. When its default is a data structure,
+the cursor checks that both stored and proposed non-nil values have the default's
+CVM type. It rejects an incompatible write before changing the container.
 
-A lazy cursor checks the value at its location against its default, but its
-container only for being a data structure. A chain of lazy cursors therefore starts
-in a container whose kind its component already assures, such as a record the
-component only ever accepts as a map. Where a level's kind is not assured, the
-component binds it through a component of that kind, an `AMapComponent` whose
-`entry` refuses a map of the wrong kind. A root-level place is a lazy cursor over a
-host's root at the place's key, since a host's root is always an index, or a region
-container's region (`create` or `view`).
+The container itself can be any data structure that accepts the key. If a
+component needs a particular container type, it must enforce that requirement.
+For example, an `AMapComponent` entry refuses a map of the wrong kind. At the
+host root the container is always an Index, so a component can use a lazy
+cursor at its key or a region supplied by a container (`create` or `view`).
 
 ```java
 // The record may be absent; its items field is created by the first add
@@ -336,11 +334,13 @@ var child = ProjectionCursor.create(source,
     });
 ```
 
-The functions must be pure, preserve unrelated source state, and obey the view
-contract: reading a written value returns that value, and writing the current view
-back leaves the source unchanged by value equality. Construction and the child edit
-commit in the same atomic source update. Exceptions commit nothing. Obtaining a view
-or reading it has no state-changing effects.
+Both functions must be pure and preserve unrelated source state. The write
+function must reject invalid input before returning a replacement, because
+`updateAndGet` can call the read function after installation. Reading the
+replacement must return the written value. Writing the current view back must
+leave the source unchanged by value. Construction and the child edit commit
+in the same atomic source update. Obtaining or reading a view leaves storage
+unchanged.
 
 `DefaultCursor.create(cursor, emptyContainer)` supplies a known container for reads
 and for update functions, without any merge definition; a plain path below it

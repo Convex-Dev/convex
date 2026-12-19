@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject incompatible lazy cursor writes before they can change storage, including during transaction commit and fork sync. ([Cursor design](convex-core/docs/LATTICE_CURSOR_DESIGN.md#component-supplied-construction))
 - Prevent a failed publication attempt from restoring a withdrawn edit when a transaction or fork retries. ([Cursor publication](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
 - Keep path CAS results correct when an old branch is reloaded. Generic record fields are read-only to preserve record types. ([Cursor paths](convex-core/docs/LATTICE_CURSOR_DESIGN.md#atomic-operations-and-paths))
 - Storage cursors and their paths now match `compareAndSet` by reference and install equal copies supplied to `set`, `getAndSet` and atomic updates. Transactions and fork publication retain unchanged destination branches. ([Cursor design](convex-core/docs/LATTICE_CURSOR_DESIGN.md#values-and-the-cells-that-hold-them))

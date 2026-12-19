@@ -109,6 +109,57 @@ class LazyCursorTest {
 		assertEquals(Strings.intern("not a container"),scalar.get());
 	}
 
+	@Test void aLazyWriteRejectsAnUnreadableReplacementBeforeChangingStorage() {
+		var initial=Maps.of(A,Maps.of(B,CVMLong.ONE));
+		var root=Root.create(initial);
+		LazyCursor<ACell> lazy=LazyCursor.create(root,A,Maps.empty());
+		var held=lazy.get();
+
+		assertThrows(IllegalStateException.class,() -> lazy.set(CVMLong.TWO));
+		assertThrows(IllegalStateException.class,() -> lazy.compareAndSet(held,CVMLong.TWO));
+		assertThrows(IllegalStateException.class,() -> lazy.updateAndGet(v -> CVMLong.TWO));
+		assertSame(initial,root.get());
+		assertSame(held,lazy.get());
+
+		lazy.set(null);
+		assertTrue(lazy.exists());
+		assertNull(lazy.get(),"Stored nil is still allowed");
+	}
+
+	@Test void aRejectedDraftDoesNotCreateTheLazyLocation() {
+		var root=Root.<ACell>create(Maps.empty());
+		LazyCursor<ACell> lazy=LazyCursor.create(root,A,Maps.empty());
+		var before=root.get();
+
+		assertThrows(IllegalStateException.class,() -> Transactions.execute(lazy,draft -> draft.set(CVMLong.ONE)));
+		assertSame(before,root.get());
+		assertThrows(IllegalStateException.class,() -> Transactions.executeExclusively(lazy,draft -> draft.set(CVMLong.ONE)));
+		assertSame(before,root.get());
+		assertEquals(Maps.empty(),lazy.get());
+	}
+
+	@Test void aRefusedLazyPublicationKeepsTheForkAndItsBaseline() {
+		var root=Root.<ACell>create(Maps.empty());
+		LazyCursor<ACell> lazy=LazyCursor.create(root,A,Maps.empty());
+		var before=root.get();
+		var fork=lazy.fork();
+		var original=fork.get();
+		fork.set(CVMLong.ONE);
+
+		assertThrows(IllegalStateException.class,() -> fork.reconcile((base,own,other) -> own));
+		assertSame(before,root.get());
+		assertSame(CVMLong.ONE,fork.get());
+
+		var repaired=Maps.of(B,CVMLong.TWO);
+		fork.set(repaired);
+		lazy.set(Maps.of(B,CVMLong.ONE));
+		fork.reconcile((base,own,other) -> {
+			assertSame(original,base);
+			return own;
+		});
+		assertSame(repaired,lazy.get());
+	}
+
 	@Test void aKeyTheContainerCannotHoldIsRefusedForEveryWrite() {
 		var root=Root.<ACell>create(Index.none());
 		LazyCursor<ACell> lazy=LazyCursor.create(root,CVMLong.ONE);

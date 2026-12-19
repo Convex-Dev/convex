@@ -14,9 +14,9 @@ import convex.core.data.type.AType;
  * cursors with a default at each level therefore constructs a whole path in one
  * atomic write.
  *
- * <p>Where the default is a data structure, a stored value of another CVM type is
- * rejected. A container that is not a data structure is rejected, and a key the
- * container cannot hold is refused.</p>
+ * <p>Where the default is a data structure, non-nil values must have its CVM
+ * type on both read and write. A container that is not a data structure is
+ * rejected, and a key the container cannot hold is refused.</p>
  *
  * @param <V> Value type at the location
  */
@@ -61,10 +61,14 @@ public final class LazyCursor<V extends ACell> extends ALazyCursor<V> {
 		ADataStructure<?> structure=structure(stored);
 		if (!structure.containsKey(key)) return MISSING;
 		ACell value=structure.get(key);
-		if (kind!=null && value!=null && !kind.check(value)) {
-			throw new IllegalStateException("Lazy location holds a value of another type than its default");
-		}
+		checkKind(value);
 		return value;
+	}
+
+	private void checkKind(ACell value) {
+		if (kind!=null && value!=null && !kind.check(value)) {
+			throw new IllegalStateException("Value has a different CVM type from the lazy cursor's default");
+		}
 	}
 
 	@Override Object locateForWrite(ACell stored) {
@@ -74,6 +78,7 @@ public final class LazyCursor<V extends ACell> extends ALazyCursor<V> {
 
 	@Override protected ACell construct(ACell stored,V value) {
 		if (stored==null) throw new IllegalStateException("No container to construct a lazy location in");
+		checkKind(value);
 		ACell updated=assocChild(structure(stored),key,value);
 		if (updated==null) throw new IllegalArgumentException("Key is not supported by the container");
 		return updated;
