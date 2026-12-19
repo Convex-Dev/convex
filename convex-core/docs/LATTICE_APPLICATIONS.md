@@ -601,6 +601,13 @@ policy. Signed editing views keep this enforcement around ordinary domain
 operations. Unsigned drafts allow a batch to be signed once when it reaches its
 signed destination; intermediate drafts remain private.
 
+On an `ASignedComponent`, `value()` reads the unsigned value. Use `signedValue()`
+when you need a signed snapshot. A live view returns its current envelope.
+A private draft signs the payload it holds when the call reads it. The
+draft stays private and a later `sync()` can reconcile it with other edits.
+An absent slot or nil draft returns `null`. If a draft needs a signature and
+has no authorised signer, the call throws `IllegalStateException`.
+
 Clocks apply to local writes. Incoming values retain their signed timestamps;
 merging does not re-stamp them. Resolve authority data outside atomic operations
 so verification uses locally available information.

@@ -14,10 +14,10 @@ import convex.lattice.generic.SignedLattice;
  * An owned unsigned working subtree which publishes a signed envelope.
  *
  * <p>Lightweight domain components use this component's working cursor. Their
- * updates do not sign or publish. Sync reconciles a snapshot with the destination
- * using the unsigned lattice and signs the result in the destination update, signing
- * again if that update retries. An unchanged publication does not sign.
- * The bound lattice supplies both the merge and the authorisation rule.</p>
+ * updates stay private and unsigned. {@link #signedValue()} signs a snapshot
+ * on request. Sync reconciles the unsigned payload using the component's
+ * policy. A changed result is signed in the destination update, which can
+ * retry. The bound lattice checks the payload and the signer's authority.</p>
  *
  * <p>This component composes an ordinary fork with a {@link SignedCursor} over its
  * destination. The fork reconciles unsigned values; the cursor signs on publication.

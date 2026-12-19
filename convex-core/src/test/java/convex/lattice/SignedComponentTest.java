@@ -81,6 +81,8 @@ public class SignedComponentTest {
 		component.cursor().set(CVMLong.ONE);
 		var theirs=KEY.signData(CVMLong.TWO);
 		destination.set(theirs);
+		assertEquals(CVMLong.ONE,component.signedValue().getValue());
+		assertSame(theirs,destination.get());
 		assertThrows(MergeConflictException.class,component::sync);
 		assertSame(theirs,destination.get());
 		assertEquals(CVMLong.ONE,component.cursor().get());
@@ -107,6 +109,32 @@ public class SignedComponentTest {
 	}
 
 	@Test
+	public void testSignedSnapshotOfNestedDraftStaysPrivate() {
+		var destination=new Root<SignedData<ASet<CVMLong>>>();
+		var signatures=new AtomicInteger();
+		var parent=new SignedComponent<>(SIGNED,destination,signer(signatures::incrementAndGet));
+		var draft=parent.fork();
+		assertNull(draft.signedValue());
+		draft.cursor().set(Sets.of(1));
+		assertEquals(Sets.of(1),draft.value());
+		assertEquals(0,signatures.get());
+
+		var first=draft.signedValue();
+		assertTrue(SIGNED.checkForeign(first));
+		draft.cursor().set(Sets.of(2));
+		assertEquals(Sets.of(1),first.getValue());
+		assertEquals(Sets.of(2),draft.signedValue().getValue());
+		assertEquals(2,signatures.get());
+		assertNull(parent.value());
+		assertNull(destination.get());
+
+		draft.sync();
+		assertEquals(Sets.of(2),parent.value());
+		assertNull(destination.get());
+		assertEquals(2,signatures.get());
+	}
+
+	@Test
 	public void testBatchSigningAndUnchangedPublication() {
 		var destination=new Root<SignedData<ASet<CVMLong>>>();
 		AtomicInteger signatures=new AtomicInteger();
@@ -130,6 +158,7 @@ public class SignedComponentTest {
 		var rejecting=SIGNED.withOwner(KEY.getAccountKey(),(owner,signer) -> false);
 		var component=new SignedComponent<>(rejecting,destination,KEY::signData);
 		component.cursor().set(Sets.of(1));
+		assertThrows(IllegalStateException.class,component::signedValue);
 		assertThrows(IllegalStateException.class,component::sync);
 		assertNull(destination.get());
 		assertEquals(Sets.of(1),component.cursor().get());
@@ -163,7 +192,14 @@ public class SignedComponentTest {
 		assertNull(destination.get());
 		key.set(KEY);
 		component.sync();
-		assertEquals(Sets.of(1),destination.get().getValue());
+		var previous=destination.get();
+		assertEquals(Sets.of(1),previous.getValue());
+
+		component.cursor().set(Sets.of(2));
+		key.set(null);
+		assertThrows(IllegalStateException.class,component::signedValue,"A previous signature cannot cover this draft");
+		assertSame(previous,destination.get());
+		assertEquals(Sets.of(2),component.value());
 	}
 
 	@Test

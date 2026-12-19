@@ -53,6 +53,7 @@ class SignedDomainComponentTest {
 		var live=new Count(destination,OWNERS.signingFor(ALICE.getAccountKey()),value -> key.get().signData(value));
 		var draft=live.fork();
 		draft.set(3);
+		assertThrows(IllegalStateException.class,draft::signedValue,"This draft leaves signing at the destination");
 		destination.set(ALICE.signData(CVMLong.TWO));
 		var before=destination.get();
 		assertThrows(IllegalStateException.class,draft::sync);
@@ -76,6 +77,7 @@ class SignedDomainComponentTest {
 		Function<AInteger,SignedData<AInteger>> signer=ALICE::signData;
 		var first=new Count(new IndexComponent<>(root).entry(owner),OWNERS.signingFor(owner),signer);
 		var second=new Count(new IndexComponent<>(root).entry(owner),OWNERS.signingFor(owner),signer);
+		assertNull(first.signedValue());
 		assertFalse(first.cursor().exists());
 		assertNull(first.sync());
 		assertSame(initial,root.get());
@@ -136,6 +138,7 @@ class SignedDomainComponentTest {
 			map.mergeAt(incoming,owner);
 			assertEquals(map.get(owner),destination.get());
 		}
+		assertSame(second,component.signedValue());
 		assertSame(second,destination.get(),"a replica needs no private key to adopt a valid envelope");
 		component.mergeAt(ALICE.signData(CVMLong.create(100)),CVMLong.ZERO);
 		component.merge(CVMLong.create(100));

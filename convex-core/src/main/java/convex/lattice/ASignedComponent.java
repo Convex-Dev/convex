@@ -58,7 +58,7 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 
 	/**
 	 * Binds unsigned working storage with the same owner rule and a signer for
-	 * payloads it reconciles in stored form (see {@link #reconcileStored}).
+	 * {@link #signedValue()} and {@link #reconcileStored}.
 	 * Publication is still determined by the supplied cursor.
 	 *
 	 * @param lattice Owner-bound rule
@@ -74,13 +74,37 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 
 	/**
 	 * Binds unsigned working storage with a source's owner rule and signer, for a
-	 * {@link #rebind}. Publication is determined by the supplied cursor.
+	 * {@link #rebind}. This permits signing snapshots of the supplied storage.
+	 * Use the constructor without a signer to keep signing at the destination.
 	 *
 	 * @param source Component whose rule and signer to keep
 	 * @param cursor Unsigned working storage
 	 */
 	protected ASignedComponent(ASignedComponent<V> source,AForkableCursor<V> cursor) {
 		this(source.lattice,cursor,source.signer);
+	}
+
+	/**
+	 * Returns a signed snapshot at this component's boundary. A live view reads
+	 * its existing envelope. An unsigned draft signs one snapshot of its working
+	 * payload on each request. Later edits belong to a later snapshot.
+	 * This neither publishes the draft nor advances its reconciliation baseline.
+	 *
+	 * @return The signed value, or null for an absent slot or a nil working payload
+	 * @throws IllegalStateException If a draft needs a signature and no authorised signer is available
+	 * @throws IllegalArgumentException If the payload or the signer's result is invalid
+	 */
+	public SignedData<V> signedValue() {
+		if (destination!=null) return destination.getOrDefault(null);
+		V value=storage.getOrDefault(null);
+		if (value==null) return null;
+		SignedData<V> signed=sign(value);
+		if (signed==null) throw new IllegalStateException("No authorised signer available");
+		return signed;
+	}
+
+	private SignedData<V> sign(V value) {
+		return (signer==null)?null:lattice.sign(value,signer);
 	}
 
 	/**
@@ -128,7 +152,7 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 		if (Utils.equals(merged,ownValue)) return own;
 		if (Utils.equals(merged,otherValue)) return other;
 		if (merged==null) return null;
-		SignedData<V> signed=(signer==null)?null:lattice.sign(merged,signer);
+		SignedData<V> signed=sign(merged);
 		if (signed==null) {
 			throw new MergeConflictException(getClass().getSimpleName()+" has no authorised signer for a reconciled payload");
 		}
