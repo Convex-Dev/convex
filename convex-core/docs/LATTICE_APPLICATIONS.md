@@ -528,6 +528,19 @@ area, so a transaction on a root application commits atomically across its regio
 a change to another region made meanwhile lands beside it, and a region changed on
 both sides goes to that region's own `reconcile`.
 
+For an [additive counter](../src/test/java/convex/lattice/app/AdditiveCounterTest.java)
+with an initial integer and unconditional additions, `reconcile` can return
+`other + (own - base)`. The difference is the draft's net addition. Two
+transactions starting at 10 and adding 1 can both return 11 from their
+drafts while the counter commits to 12. A failed CAS reapplies the same
+addition to the latest destination. The callback need only run once.
+
+This assumes each independent edit commits once and the sums fit the
+integer range. A reset, a conditional update or a duplicate delivery
+cannot in general be distinguished from an addition using three snapshots.
+Keep that policy local to forks and transactions. Replicated counters
+need a way to recognise updates already included in a snapshot.
+
 A check in the callback then holds only against the changes that `reconcile`
 refuses, so a combining merge must itself keep any invariant its component promises.
 A stock count that merges by adding each side's change lets two orders that each saw
