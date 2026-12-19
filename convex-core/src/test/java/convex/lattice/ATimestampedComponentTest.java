@@ -27,6 +27,7 @@ import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Root;
 import convex.lattice.cursor.StampedCursor;
+import convex.lattice.generic.LWWLattice;
 import convex.lattice.generic.OwnerKeyLattice;
 
 class ATimestampedComponentTest {
@@ -151,6 +152,7 @@ class ATimestampedComponentTest {
 						assertTrue(rule.checkForeign(own));
 						assertTrue(rule.checkForeign(other));
 						assertSame(other,rule.merge(null,other));
+						assertSame(otherTime>ownTime?other:own,LWWLattice.INSTANCE.merge(own,other));
 						assertSame(otherTime>ownTime?other:own,rule.merge(own,other));
 					}
 				}

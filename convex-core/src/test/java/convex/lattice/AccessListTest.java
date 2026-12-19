@@ -2,6 +2,7 @@ package convex.lattice;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -21,6 +22,7 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.prim.AInteger;
+import convex.core.data.prim.CVMBigInteger;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Root;
@@ -118,6 +120,18 @@ class AccessListTest {
 		time.set(30);
 		assertFalse(list.remove(A),"an expired entry does not count as listed");
 		assertFalse(root.get().containsKey(A));
+	}
+
+	@Test void expiryDependsOnTheIntegerValue() {
+		AInteger[] expiries={CVMLong.create(20),CVMBigInteger.wrap(BigInteger.valueOf(20)),CVMBigInteger.wrap(new byte[]{20})};
+		for (var expiry:expiries) {
+			var list=list(new Root<>());
+			time.set(19);
+			list.add(A,Maps.of(AccessList.UNTIL,expiry));
+			assertTrue(list.contains(A));
+			time.set(20);
+			assertFalse(list.contains(A));
+		}
 	}
 
 	/** An {@code :until} that is not an integer is ignored: the entry stays live. */

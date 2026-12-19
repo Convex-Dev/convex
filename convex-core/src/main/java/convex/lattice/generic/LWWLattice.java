@@ -5,7 +5,7 @@ import java.util.function.ToLongFunction;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.Keyword;
-import convex.core.data.prim.CVMLong;
+import convex.core.data.prim.AInteger;
 import convex.lattice.ALattice;
 import convex.lattice.LatticeContext;
 
@@ -69,7 +69,8 @@ public class LWWLattice<V extends ACell> extends ADelegatingLattice<V> {
 	}
 
 	/**
-	 * Default instance for map values with a {@code :timestamp} keyword entry.
+	 * Reads a hash map's {@code :timestamp} as a signed 64-bit integer.
+	 * A missing or invalid timestamp counts as zero.
 	 */
 	public static final LWWLattice<ACell> INSTANCE = new LWWLattice<>(LWWLattice::extractMapTimestamp, null);
 
@@ -91,12 +92,8 @@ public class LWWLattice<V extends ACell> extends ADelegatingLattice<V> {
 		return merge(own, other); // LWW resolves by value timestamp, ignoring context
 	}
 
-	@SuppressWarnings("unchecked")
 	private static long extractMapTimestamp(ACell value) {
-		if (value instanceof AHashMap<?,?>) {
-			ACell ts = ((AHashMap<Keyword, ACell>) value).get(KEY_TIMESTAMP);
-			if (ts instanceof CVMLong l) return l.longValue();
-		}
-		return 0;
+		ACell ts=(value instanceof AHashMap<?,?> map)?map.get(KEY_TIMESTAMP):null;
+		return AInteger.isLong(ts)?((AInteger)ts).longValue():0;
 	}
 }

@@ -12,6 +12,7 @@ import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.MapEntry;
 import convex.core.data.Maps;
+import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.lattice.cursor.AForkableCursor;
@@ -28,7 +29,7 @@ import convex.lattice.cursor.AForkableCursor;
  *
  * <p>Only {@code :until} is read: an entry whose {@code :until} is at or before the
  * clock's time reads as absent, though it stays stored until explicitly removed.
- * An {@code :until} that is not an integer is ignored. Adding an entry never
+ * Only a signed 64-bit integer sets an expiry. Adding an entry never
  * removes another entry. Applications choose their capacity and cleanup policies,
  * using {@link #removeIf(BiPredicate)} for explicit cleanup. Keys are matched by
  * their bytes, so a string and a blob with the same bytes are one key; keys longer
@@ -184,13 +185,8 @@ public class AccessList<K extends ABlobLike<?>> extends ALatticeComponent<Index<
 		if (e==null) return null;
 		AHashMap<Keyword,ACell> entry=RT.ensureHashMap(e.getValue());
 		if (entry==null) return Maps.empty();
-		CVMLong until=until(entry);
-		return (until!=null && until.longValue()<=now)?null:entry;
-	}
-
-	/** An entry's integer {@code :until}, or null if it has none. */
-	private static CVMLong until(ACell entry) {
-		return (entry instanceof AHashMap<?,?> map && map.get(UNTIL) instanceof CVMLong until)?until:null;
+		ACell until=entry.get(UNTIL);
+		return (AInteger.isLong(until) && ((AInteger)until).longValue()<=now)?null:entry;
 	}
 
 	private static boolean tooLong(ABlobLike<?> key) {
