@@ -24,8 +24,9 @@ import convex.lattice.generic.SignedLattice;
  * syncing the map never implicitly publishes this draft. This component retains
  * no parent component or store.</p>
  *
- * <p>Domain components may extend this class to add operations directly over
- * {@link #cursor()}, inheriting verification, batched signing and publication.
+ * <p>Use {@link SignedWrapper} to give an ordinary component this draft's
+ * signing boundary. Domain components may also extend this class to add
+ * operations over {@link #cursor()}, inheriting verification, batched signing and publication.
  * Choose this boundary explicitly when edits should remain unsigned until sync.</p>
  *
  * @param <V> Unsigned working value

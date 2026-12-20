@@ -611,6 +611,32 @@ the payload, the draft needs a new signature. Without an authorised signer
 that operation throws `IllegalStateException`. An absent slot or nil draft
 returns `null`.
 
+### Wrapping an unsigned component
+
+`SignedWrapper` gives an ordinary component a private unsigned working copy.
+For example, with a key-owned index of sets and an authorised key pair:
+
+```java
+var draft = owners.draft(keyPair.getAccountKey(), keyPair::signData,
+    UnionSet<CVMLong>::new);
+draft.component().add(CVMLong.ONE);
+draft.execute(attempt -> attempt.component().add(CVMLong.TWO));
+var snapshot = draft.signedValue(); // optional, still private
+draft.sync();                       // publish to the owner's slot
+```
+
+The factory binds a child directly to the supplied cursor. The wrapper keeps
+that child and makes a fresh one on each fork or transaction attempt. Edits,
+child sync and nested commits use unsigned storage. Wrapper sync prepares the
+child and reconciles through its policy before signing. A snapshot covers the
+current working value and leaves outstanding forks alone.
+
+Use the wrapper for incoming envelopes. Its signed lattice verifies and merges
+them. The child is for local operations. To bind an existing signed destination
+directly, use `new SignedWrapper<>(rule, destination, signer, factory)`.
+
+### Clocks and admission
+
 Clocks apply to local writes. Incoming values retain their signed timestamps;
 merging does not re-stamp them. Resolve authority data outside atomic operations
 so verification uses locally available information.

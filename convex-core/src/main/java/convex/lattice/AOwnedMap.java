@@ -161,7 +161,18 @@ public abstract class AOwnedMap<K extends ACell,V extends ACell,M extends AMap<K
 	}
 
 	/**
-	 * Creates the draft {@link #draft} opens. Override to supply a draft that
+	 * Opens a private draft whose child supplies domain operations and reconciliation.
+	 * The factory must bind directly to the unsigned cursor it receives. Only syncing
+	 * the returned wrapper installs the signed result in this collection.
+	 */
+	public <C extends ALatticeComponent<V>> SignedWrapper<V,C> draft(K owner,
+			Function<V,SignedData<V>> signer,Function<AForkableCursor<V>,C> factory) {
+		SignedLattice<V> rule=rule(owner);
+		return new SignedWrapper<>(rule,slot(rule),signer,factory);
+	}
+
+	/**
+	 * Creates the draft {@link #draft(ACell, Function)} opens. Override to supply a draft that
 	 * reconciles changes on both sides; the default refuses them.
 	 *
 	 * @param rule Owner-bound rule for the draft's entry
