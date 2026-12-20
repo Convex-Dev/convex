@@ -48,6 +48,24 @@ class BoundaryCursorTest {
 	@Test void aBoundaryOverABoundaryIsTheSameBoundary() {
 		var a=boundary(tree(),A);
 		assertSame(a,BoundaryCursor.over(a));
+		assertSame(a,a.workingView());
+	}
+
+	@Test void workingViewKeepsTheClaimButCannotPublishTheFork() {
+		var root=Root.<AInteger>create(CVMLong.ZERO);
+		var boundary=BoundaryCursor.over(root.fork());
+		var local=boundary.workingView();
+		assertSame(local,local.workingView());
+		local.updateAndGet(value -> {
+			// A write cannot upgrade the shared lock to a claim.
+			assertThrows(IllegalStateException.class,() -> Transactions.executeExclusively(boundary,draft -> {}));
+			return CVMLong.TWO;
+		});
+		assertEquals(CVMLong.TWO,local.reconcile((base,own,other) -> fail()));
+		assertEquals(CVMLong.TWO,boundary.get());
+		assertEquals(CVMLong.ZERO,root.get());
+		boundary.reconcile((base,own,other) -> own);
+		assertEquals(CVMLong.TWO,root.get());
 	}
 
 	@Test void exclusiveTransactionsUnderSeparateBoundariesRunAtTheSameTime() {

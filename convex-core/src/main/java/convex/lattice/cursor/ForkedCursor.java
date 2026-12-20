@@ -97,6 +97,12 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 
 	// ===== Working storage =====
 
+	/** The working root already shares the fork's claim and has no destination. */
+	@Override
+	public AForkableCursor<V> workingView() {
+		return working;
+	}
+
 	@Override
 	protected Claim claim() {
 		return working.claim();

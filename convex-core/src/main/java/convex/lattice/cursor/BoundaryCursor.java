@@ -35,10 +35,11 @@ public final class BoundaryCursor<V extends ACell> extends AForkableCursor<V> {
 	private final AForkableCursor<V> source;
 
 	/** Writes through this boundary hold the read side; a claim holds the write side. */
-	private final ReentrantReadWriteLock lock=new ReentrantReadWriteLock();
+	private final ReentrantReadWriteLock lock;
 
-	private BoundaryCursor(AForkableCursor<V> source) {
+	private BoundaryCursor(AForkableCursor<V> source,ReentrantReadWriteLock lock) {
 		this.source=Objects.requireNonNull(source,"Cursor must not be null");
+		this.lock=lock;
 	}
 
 	/**
@@ -50,7 +51,13 @@ public final class BoundaryCursor<V extends ACell> extends AForkableCursor<V> {
 	 */
 	public static <V extends ACell> BoundaryCursor<V> over(AForkableCursor<V> cursor) {
 		if (cursor instanceof BoundaryCursor<V> boundary) return boundary;
-		return new BoundaryCursor<>(cursor);
+		return new BoundaryCursor<>(cursor,new ReentrantReadWriteLock());
+	}
+
+	/** Keep the same claim even when the underlying cursor has a separate working view. */
+	@Override public BoundaryCursor<V> workingView() {
+		var local=source.workingView();
+		return local==source?this:new BoundaryCursor<>(local,lock);
 	}
 
 	/**

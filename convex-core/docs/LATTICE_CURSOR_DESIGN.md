@@ -332,6 +332,11 @@ A **fork** has its own working root. Committing there leaves the destination
 untouched until the fork publishes. Both operations use the same three-way
 reconciliation contract.
 
+When a child edits the same location as its parent, give it
+`parentCursor.workingView()`. Edits and transaction claims are shared.
+The child can sync its own forks into the working state, while only the
+parent cursor can publish the enclosing fork.
+
 ### Reconciliation inputs
 
 | Argument | Transaction commit | Fork publication |

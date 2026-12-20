@@ -65,6 +65,19 @@ public abstract class AForkableCursor<V extends ACell> extends ACursor<V> {
 	}
 
 	/**
+	 * Shares this cursor's edits and claims without the ability to publish its fork.
+	 * Pass this view to a child editing the same location when only the parent
+	 * should publish it. A fork of the view publishes into the shared working state.
+	 * Ordinary cursors return themselves. Cursors that publish on reconciliation
+	 * must override this method.
+	 *
+	 * @return A live view of the working storage
+	 */
+	public AForkableCursor<V> workingView() {
+		return this;
+	}
+
+	/**
 	 * Returns the current value, or nil for absence. Ordinary cursors, including paths and transformed
 	 * views over forks, never publish enclosing storage or invoke the merge function.
 	 * ForkedCursor overrides this to reconcile at its own destination, and a read-only
