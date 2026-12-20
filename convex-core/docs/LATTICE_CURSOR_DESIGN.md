@@ -347,6 +347,18 @@ the function when either side is the exact base object. Equal copies can
 reach the function, including after persistence. Once the function selects
 a value, publication reuses the destination's cells at unchanged locations.
 
+`ALattice<V>` implements `convex.lattice.cursor.ThreeWayMerge<V>`. For example,
+pass a set lattice directly to `fork.reconcile(union)` or
+`Transactions.execute(root, action, union)`. Its default three-way rule takes
+a one-sided change by value and calls the binary `merge(own, other)` only
+when both sides changed. This assumes accepted local snapshots. Use the
+component's delivery API for foreign data and supply a component policy when
+reconciliation needs context, signing or additional invariant checks.
+
+For a null base, call through `ThreeWayMerge<V>` or use a typed base. On
+`ALattice`, a literal `null` in the first position is ambiguous with the
+legacy `merge(LatticeContext, V, V)` overload.
+
 `ALatticeComponent.reconcile(base, own, other)` delegates changes on both
 sides to `reconcile(own, other)`, which throws `MergeConflictException` by
 default. Override the two-argument method when the two values suffice, or

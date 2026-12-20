@@ -3,6 +3,8 @@ package convex.lattice;
 import convex.core.data.ACell;
 import convex.core.data.Cells;
 import convex.core.lang.RT;
+import convex.core.util.Utils;
+import convex.lattice.cursor.ThreeWayMerge;
 
 /**
  * Abstract base class for lattice functions.
@@ -27,8 +29,8 @@ import convex.core.lang.RT;
  * arguments must not be swapped or arbitrarily folded unless the concrete
  * lattice documents that this is safe.</p>
  *
- * <p><b>Untrusted data — {@code merge} is the enforcement point.</b> A lattice may be
- * fed values by anonymous remote peers (see {@code NodeServer}), so {@link #merge} must
+ * <p><b>Untrusted data — binary merge is the enforcement point.</b> A lattice may be
+ * fed values by anonymous remote peers (see {@code NodeServer}), so {@link #merge(ACell, ACell)} must
  * be safe against an arbitrary {@code otherValue}: it is responsible for rejecting or
  * ignoring invalid, malformed or stale incoming data rather than incorporating it.
  * Validation performed <em>inside</em> the merge is the primary defence and is usually
@@ -64,7 +66,7 @@ import convex.core.lang.RT;
  *
  * @param <V> Type of values in this lattice
  */
-public abstract class ALattice<V extends ACell> {
+public abstract class ALattice<V extends ACell> implements ThreeWayMerge<V> {
 	
 	/**
 	 * The lattice merge function: combines another value into the own value,
@@ -89,6 +91,28 @@ public abstract class ALattice<V extends ACell> {
 	 * @return Merged lattice value
 	 */
 	public abstract V merge(V ownValue, V otherValue);
+
+	/**
+	 * Reconciles accepted local snapshots for a fork or transaction. A one-sided
+	 * change wins by value, including a change to nil. If both sides changed,
+	 * the default uses the binary merge with the working value first.
+	 *
+	 * <p>Use this policy directly when the context-free rule suffices. Components
+	 * that need additional context or invariants supply their own policy.
+	 * For incoming data use {@link #merge(ACell, ACell)} since one-sided changes
+	 * here skip foreign validation.</p>
+	 *
+	 * @param base Common starting value
+	 * @param own Working value
+	 * @param other Current destination value
+	 * @return Reconciled value
+	 */
+	@Override
+	public V merge(V base, V own, V other) {
+		if (Utils.equals(own,base)) return other;
+		if (Utils.equals(other,base)) return own;
+		return merge(own,other);
+	}
 
 	/**
 	 * Context-aware merge function. Default implementation delegates to simple merge.

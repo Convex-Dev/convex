@@ -25,6 +25,8 @@ import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
 import convex.lattice.cursor.ThreeWayMerge;
 import convex.lattice.cursor.Transactions;
+import convex.lattice.generic.LWWLattice;
+import convex.lattice.generic.SetLattice;
 
 /**
  * Reconciling a working value with its destination, by a merge given the base.
@@ -38,6 +40,41 @@ class ReconcileTest {
 	private static final ACell ONE=CVMLong.ONE;
 	private static final ACell OURS=CVMLong.create(1000);
 	private static final ACell THEIRS=CVMLong.create(2000);
+
+	@Test void latticeTakesOneSidedChangesEvenWithEqualCopiesOfTheBase() {
+		ThreeWayMerge<ASet<CVMLong>> union=SetLattice.create();
+		ASet<CVMLong> base=Sets.of(1,2);
+		ASet<CVMLong> copy=Sets.of(1,2);
+		ASet<CVMLong> smaller=Sets.of(1);
+		assertNotSame(base,copy);
+		// A binary union would restore the removed element on either side.
+		assertSame(smaller,union.merge(base,copy,smaller));
+		assertSame(smaller,union.merge(base,smaller,copy));
+		assertNull(union.merge(base,copy,null));
+		assertNull(union.merge(base,null,copy));
+		assertEquals(base,union.merge(null,smaller,Sets.of(2)));
+	}
+
+	@Test void aForkCanUseALatticeDirectlyWithWorkingFirstOnTies() {
+		var rule=LWWLattice.<ACell>create(value -> 100);
+		var root=Root.create(ONE);
+		var fork=root.fork();
+		fork.set(OURS);
+		root.set(THEIRS);
+		assertSame(OURS,fork.reconcile(rule));
+		assertSame(OURS,root.get());
+		assertSame(OURS,fork.get());
+	}
+
+	@Test void aTransactionCanUseALatticeDirectlyToCombineConcurrentChanges() {
+		var union=SetLattice.<CVMLong>create();
+		var root=Root.create(union.zero());
+		Transactions.execute(root,draft -> {
+			draft.set(Sets.of(1));
+			root.set(Sets.of(2));
+		},union);
+		assertEquals(Sets.of(1,2),root.get());
+	}
 
 	@Test void aForkRetriesTheOriginalEditAgainstTheLatestDestination() {
 		AHashMap<Keyword,ACell> original=Maps.of(A,ONE);
