@@ -590,6 +590,20 @@ new payload, an authorised signer must produce its envelope. Without that
 capability, the public merge retains the established value rather than inventing
 a signature. The owner is responsible for reconciling divergent signed state.
 
+`AOwnedMap` publishes a fork or transaction owner by owner. A change on just
+one side survives, including removal. For an entry changed on both sides,
+`reconcilePayload(owner, base, own, other)` delegates to the unsigned child
+lattice's three-way merge. Override that method for a domain policy that
+needs the owner or the common base. A policy spanning owners belongs in the
+collection's three-way `reconcile`.
+
+An authoring collection can override `signer()` to supply its existing
+owner-aware signer for delivery and publication. Selecting either signed
+input reuses its envelope. If publication needs a new envelope and no
+authorised signer can produce it, `sync()` throws `MergeConflictException`.
+The destination and fork keep their snapshots, so the caller can retry.
+An override of `mergeValues` controls incoming delivery only.
+
 Authorising several writers for an identity does not coordinate those writers.
 They still need compatible merge and timestamp policies for the entire signed
 value. Signing a subtree makes the owner responsible for that subtree; neither

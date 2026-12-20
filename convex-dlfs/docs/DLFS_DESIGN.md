@@ -655,12 +655,13 @@ Custom owner identities supply a verifier, for example one backed by a local DID
 resolver. The same bound rule checks incoming envelopes and locally produced
 signatures. The wire structure does not depend on how that authority is resolved.
 
-Local edits cross one `SignedCursor` at the owner's slot. Its signer is an explicit
-function, normally `keyPair::signData` for a single-key application. Incoming merges
-and fork reconciliation use the common owner lattice's `mergeAndSign`: selecting
-an existing envelope reuses its signature; combining different payloads requires
-an authorised signer. A relay without that capability retains its established
-envelope when the combination would need a new signature.
+Live edits cross one `SignedCursor` at the owner's slot. Its signer is an explicit
+function, normally `keyPair::signData` for a single-key application. Incoming
+delivery retains the established envelope when a relay cannot sign a combined
+drive registry. Region forks reconcile each owner independently and reuse
+existing envelopes. If a combined registry needs a new signature and no
+authorised signer is available, `sync()` throws `MergeConflictException` and
+publishes none of the region's edits.
 
 The signer can return null when an owner is unavailable. Invalid signature bytes
 or a substituted payload fail before the atomic update commits. A failed fork sync

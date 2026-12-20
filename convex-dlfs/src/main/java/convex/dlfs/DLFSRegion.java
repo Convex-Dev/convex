@@ -29,8 +29,8 @@ import convex.lattice.generic.OwnerMapLattice;
  *
  * <p>The owner rule is shared by incoming delivery, local writes and fork
  * reconciliation. A signer is a capability, not authority: its result must pass
- * that rule. Without a signer this region relays existing envelopes and retains
- * its established value when combining payloads would require a new signature.
+ * that rule. If a new signature is unavailable, delivery keeps the established
+ * envelope and a fork needing that signature cannot publish.
  * Indirect owner identities require an explicit verifier.</p>
  *
  * <p>Policy is bound at construction and retained by forks and transaction views.
@@ -133,11 +133,8 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 		return new DLFSRegion(this,cursor);
 	}
 
-	/** Both delivery and publication can author a synthesised value when authorised. */
 	@Override
-	protected AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>> mergeValues(
-			AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>> own,
-			AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>> other) {
-		return signer==null?super.mergeValues(own,other):getLattice().mergeAndSign(own,other,signer);
+	protected BiFunction<ACell,AHashMap<AString,AVector<ACell>>,SignedData<AHashMap<AString,AVector<ACell>>>> signer() {
+		return signer;
 	}
 }

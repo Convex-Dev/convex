@@ -160,20 +160,27 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 		// Every path below takes the destination's envelope or merges its payload
 		if (other!=null && !lattice.checkForeign((SignedData<V>)other)) return own;
 		if (Utils.equals(own,base)) return other;
-		V ownValue=payload((SignedData<V>)own);
-		V otherValue=payload((SignedData<V>)other);
-		V merged=reconcile(payload((SignedData<V>)base),ownValue,otherValue);
-		if (Utils.equals(merged,ownValue)) return own;
-		if (Utils.equals(merged,otherValue)) return other;
-		if (merged==null) return null;
-		SignedData<V> signed=sign(merged);
-		if (signed==null) {
-			throw new MergeConflictException(getClass().getSimpleName()+" has no authorised signer for a reconciled payload");
-		}
+		var mine=(SignedData<V>)own;
+		var theirs=(SignedData<V>)other;
+		V merged=reconcile(payload((SignedData<V>)base),payload(mine),payload(theirs));
+		var selected=selectEnvelope(merged,mine,theirs);
+		if (selected!=null || merged==null) return selected;
+		return requireSignature(sign(merged));
+	}
+
+	/** A non-null reconciliation result needs signing only when neither input covers it. */
+	static <V extends ACell> SignedData<V> selectEnvelope(V merged,SignedData<V> own,SignedData<V> other) {
+		if (Utils.equals(merged,payload(own))) return own;
+		if (Utils.equals(merged,payload(other))) return other;
+		return null;
+	}
+
+	static <V extends ACell> SignedData<V> requireSignature(SignedData<V> signed) {
+		if (signed==null) throw new MergeConflictException("No authorised signer for a reconciled payload");
 		return signed;
 	}
 
-	private static <V extends ACell> V payload(SignedData<V> envelope) {
+	static <V extends ACell> V payload(SignedData<V> envelope) {
 		return (envelope==null)?null:envelope.getValue();
 	}
 

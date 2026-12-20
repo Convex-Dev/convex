@@ -41,8 +41,10 @@ social user. Use `did:convex` or `did:web` when key rotation is required.
 Each owner has one signed social value, but that value is not a whole-value LWW
 register. Feed, profile and following merge independently. Concurrent edits from
 separate authorised devices therefore merge structurally. An explicit owner-aware
-signer re-signs a synthesised merged value; a relay without an authorised owner
-key can retain an existing valid version but cannot forge a synthesis.
+signer signs a combined value when neither input envelope covers it. During
+incoming delivery a relay without that authority keeps the established envelope.
+During fork publication an unavailable signature raises `MergeConflictException`
+and leaves both the fork and its destination unchanged.
 
 The following encoding and merge rules are specified in
 [FOLLOWING.md](FOLLOWING.md).

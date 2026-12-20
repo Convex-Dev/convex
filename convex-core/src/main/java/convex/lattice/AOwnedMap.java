@@ -1,11 +1,15 @@
 package convex.lattice;
 
 import java.util.Objects;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 import convex.core.data.ACell;
 import convex.core.data.AMap;
+import convex.core.data.MapEntry;
 import convex.core.data.SignedData;
+import convex.core.util.ThreeWayMerge;
+import convex.core.util.Utils;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.SignedCursor;
 import convex.lattice.generic.AOwnerLattice;
@@ -14,11 +18,10 @@ import convex.lattice.generic.SignedLattice;
 /**
  * A map of owner identities to signed values over supplied working storage.
  * The instance-bound owner lattice supplies one verification rule for whole-map delivery, owner-path
- * delivery and local authoring. Standard merging and publication use public
- * information only and require no signing capability. A merge requiring a newly
- * signed payload retains the existing envelope until an authorised domain
- * component authors the result. Authoring domains may override {@link #mergeValues}
- * with an explicit signing strategy. Unresolved or unauthorised owners cannot introduce data.
+ * delivery and local authoring. Without an authorised signer a new payload
+ * cannot be published. Incoming delivery keeps the established envelope in
+ * that case, while local publication reports a conflict and preserves both
+ * snapshots. Selection of an existing envelope never requires a signer.
  *
  * <p>Domain subclasses of {@link ASignedComponent} are constructed at {@link #path}
  * with an owner-bound rule from {@link #signingFor}. They share this map's working
@@ -37,6 +40,7 @@ public abstract class AOwnedMap<K extends ACell,V extends ACell,M extends AMap<K
 		extends ALatticeComponent<M> {
 
 	private final AOwnerLattice<K,V,M> owners;
+	private final ThreeWayMerge<MapEntry<K,SignedData<V>>> entryReconciler=this::reconcileEntry;
 
 	protected AOwnedMap(AOwnerLattice<K,V,M> owners,AForkableCursor<M> cursor) {
 		super(cursor);
@@ -88,19 +92,50 @@ public abstract class AOwnedMap<K extends ACell,V extends ACell,M extends AMap<K
 		return storage.updateAndGet(own -> mergeWorkingValues(own,other));
 	}
 
-	/** Publication conflicts use the same merge policy as incoming deliveries. */
-	@Override
-	protected M reconcile(M own,M other) {
-		return mergeWorkingValues(own,other);
-	}
+	/** Optional authoring capability for delivery and publication. */
+	protected BiFunction<? super K,V,SignedData<V>> signer() { return null; }
 
 	/**
-	 * Public verification and merge by default. An authoring domain may override
-	 * this with {@link AOwnerLattice#mergeAndSign} and its explicit signing strategy.
-	 * Both incoming delivery and fork reconciliation use this same operation.
+	 * Reconciles concurrent edits at one owner. Override to delegate to a domain
+	 * child with a different policy. Use only the supplied snapshots, as publication
+	 * may retry. A missing envelope contributes a null payload.
 	 */
+	protected V reconcilePayload(K owner,V base,V own,V other) {
+		return owners.getValueLattice().merge(base,own,other);
+	}
+
+	/** Preserve one-sided edits and removals. Only contested slots need an owner rule. */
+	@Override
+	protected M reconcile(M base,M own,M other) {
+		if (Utils.equals(other,base)) return own;
+		return reconcileEntries(base,own,other,entryReconciler);
+	}
+
+	@SuppressWarnings("unchecked")
+	private MapEntry<K,SignedData<V>> reconcileEntry(MapEntry<K,SignedData<V>> base,
+			MapEntry<K,SignedData<V>> own,MapEntry<K,SignedData<V>> other) {
+		if (own==null && other==null) return null;
+		var slot=other==null?own:other;
+		var rule=rule(slot.getKey());
+		K owner=(K)rule.getOwner();
+		var mine=own==null?null:own.getValue();
+		var theirs=other==null?null:other.getValue();
+		if (theirs!=null && !rule.checkForeign(theirs)) return own;
+		V merged=reconcilePayload(owner,ASignedComponent.payload(base==null?null:base.getValue()),
+			ASignedComponent.payload(mine),ASignedComponent.payload(theirs));
+		var selected=ASignedComponent.selectEnvelope(merged,mine,theirs);
+		if (selected==null) {
+			if (merged==null) return null;
+			var author=signer();
+			selected=ASignedComponent.requireSignature(author==null?null:rule.sign(merged,v -> author.apply(owner,v)));
+		}
+		return slot.withValue(selected);
+	}
+
+	/** Incoming delivery can retain an established envelope when signing is unavailable. */
 	protected M mergeValues(M own,M other) {
-		return owners.merge(own,other);
+		var author=signer();
+		return author==null?owners.merge(own,other):owners.mergeAndSign(own,other,author);
 	}
 
 	private M mergeWorkingValues(M own,M other) {

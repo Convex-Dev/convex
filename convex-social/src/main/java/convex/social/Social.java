@@ -187,11 +187,8 @@ public class Social extends OwnedMap<ACell,Index<Keyword,ACell>> implements Tran
 		return new Social(cursor,getLattice(),signer,clock);
 	}
 
-	/** Explicit authoring policy shared by delivery and fork reconciliation. */
 	@Override
-	protected AHashMap<ACell, SignedData<Index<Keyword, ACell>>> mergeValues(
-			AHashMap<ACell, SignedData<Index<Keyword, ACell>>> own,
-			AHashMap<ACell, SignedData<Index<Keyword, ACell>>> other) {
-		return signer==null?super.mergeValues(own,other):getLattice().mergeAndSign(own,other,signer);
+	protected BiFunction<ACell,Index<Keyword,ACell>,SignedData<Index<Keyword,ACell>>> signer() {
+		return signer;
 	}
 }

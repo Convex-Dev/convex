@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve concurrent edits when a fork cannot sign the combined value during sync. ([Ownership and authoring](convex-core/docs/LATTICE_APPLICATIONS.md#ownership-and-authoring))
 - Prevent transaction commits and fork syncs from restoring deleted entries or turning removed regions into stored nil. ([Cursor publication](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
 - Reject incompatible lazy cursor writes before they can change storage, including during transaction commit and fork sync. ([Cursor design](convex-core/docs/LATTICE_CURSOR_DESIGN.md#component-supplied-construction))
 - Prevent a failed publication attempt from restoring a withdrawn edit when a transaction or fork retries. ([Cursor publication](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))

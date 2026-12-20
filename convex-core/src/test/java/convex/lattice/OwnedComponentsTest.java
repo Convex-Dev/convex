@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -484,8 +485,69 @@ class OwnedComponentsTest {
 		map.mergeAt(newer,owner);
 		assertSame(newer,map.get(owner),"an already signed superset can be adopted");
 		destination.set((M)map.getLattice().zero().assoc(owner,second));
-		map.sync(); // Both the working copy and destination changed since publication.
-		assertSame(newer,destination.get().get(owner),"publication conflicts cannot invoke signing either");
+		var before=destination.get();
+		var working=map.value();
+		assertThrows(MergeConflictException.class,map::sync);
+		assertSame(before,destination.get());
+		assertSame(working,map.value());
+		var union=ALICE.signData(Sets.<CVMLong>of(1,2,3));
+		destination.set((M)before.assoc(owner,union));
+		map.sync();
+		assertSame(union,map.get(owner),"retry can adopt an existing signed union");
+	}
+
+	@Test void publicationPreservesOneSidedRemovalsAndEditsEvenWhenDeliveryWouldKeepTheOldValue() {
+		var live=new OwnedMap<AString,AInteger>(new Root<>(),MaxLattice.INSTANCE,VERIFIER);
+		live.mergeAt(ALICE.signData(CVMLong.TWO),A);
+		live.mergeAt(BOB.signData(CVMLong.TWO),B);
+		var fork=live.fork();
+		var lower=ALICE.<AInteger>signData(CVMLong.ONE);
+		fork.path(A).set(lower);
+		live.cursor().updateAndGet(m -> m.dissoc(B));
+		fork.sync();
+		assertSame(lower,live.get(A));
+		assertNull(live.get(B));
+		assertEquals(live.value(),fork.value());
+	}
+
+	@Test void ownerPolicySeesIndependentEqualEditsAndSignsOnlyTheFinalPayload() {
+		var live=new OwnedMap<AString,AInteger>(new Root<>(),MaxLattice.INSTANCE,VERIFIER);
+		live.mergeAt(ALICE.signData(CVMLong.ONE),A);
+		var signatures=new AtomicInteger();
+		var key=new AtomicReference<>(BOB);
+		var fork=new OwnedMap<AString,AInteger>(live.getLattice(),live.cursor().fork()) {
+			@Override protected AInteger reconcilePayload(AString owner,AInteger base,AInteger own,AInteger other) {
+				assertEquals(A,owner);
+				assertEquals(CVMLong.ONE,base);
+				assertEquals(CVMLong.TWO,own);
+				assertEquals(CVMLong.TWO,other);
+				return CVMLong.create(own.longValue()+other.longValue()-base.longValue());
+			}
+			@Override protected BiFunction<AString,AInteger,SignedData<AInteger>> signer() {
+				return (owner,value) -> {
+					assertEquals(A,owner);
+					assertEquals(CVMLong.create(3),value);
+					signatures.incrementAndGet();
+					return key.get().signData(value);
+				};
+			}
+		};
+		var next=ALICE.signData(CVMLong.TWO);
+		fork.mergeAt(next,A);
+		fork.mergeAt(BOB.signData(CVMLong.ONE),B);
+		live.mergeAt(next,A);
+		var before=live.value();
+		var working=fork.value();
+		assertEquals(0,signatures.get());
+		assertThrows(MergeConflictException.class,fork::sync,"Bob cannot sign for Alice");
+		assertSame(before,live.value(),"Bob's independent edit cannot leak through");
+		assertSame(working,fork.value());
+		key.set(DELEGATE);
+		fork.sync();
+		assertEquals(2,signatures.get(),"one failed attempt and one successful retry");
+		assertEquals(CVMLong.create(3),live.get(A).getValue());
+		assertEquals(DELEGATE.getAccountKey(),live.get(A).getAccountKey());
+		assertSame(working.get(B),live.get(B));
 	}
 
 	@Test @SuppressWarnings({"rawtypes","unchecked"})

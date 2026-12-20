@@ -18,6 +18,7 @@ import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
 import convex.dlfs.DLFSRegion;
+import convex.lattice.MergeConflictException;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFSNode;
@@ -171,9 +172,10 @@ public class DLFSOwnershipTest {
 
 	@Test void failedAuthoringDuringForkSyncChangesNeitherSnapshot() throws Exception {
 		var fail=new AtomicBoolean();
+		var available=new AtomicBoolean(true);
 		var region=DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,value -> {
 			if (fail.get()) throw new IllegalStateException("signer unavailable");
-			return ALICE.signData(value);
+			return available.get()?ALICE.signData(value):null;
 		},CLOCK);
 		region.drives(ALICE.getAccountKey()).createDrive("home");
 		var fork=region.fork();
@@ -186,6 +188,11 @@ public class DLFSOwnershipTest {
 		assertSame(live,region.value());
 		assertSame(draft,fork.value());
 		fail.set(false);
+		available.set(false);
+		assertThrows(MergeConflictException.class,fork::sync);
+		assertSame(live,region.value());
+		assertSame(draft,fork.value());
+		available.set(true);
 		fork.sync();
 		var fs=region.drives(ALICE.getAccountKey()).drive("home").fileSystem();
 		assertEquals("live",Files.readString(fs.getPath("/live")));
