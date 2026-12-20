@@ -48,7 +48,15 @@ public abstract class ALatticeComponent<V extends ACell> {
 	protected final AForkableCursor<V> storage;
 
 	/** This component's {@link #reconcile(ACell,ACell,ACell)}, made once rather than at each sync or commit. */
-	final ThreeWayMerge<V> reconciler=this::reconcile;
+	private final ThreeWayMerge<V> reconciler=this::reconcile;
+
+	/**
+	 * Returns this component's reconciliation function for its working values.
+	 * A parent can delegate without opening a view or publishing the child.
+	 * The function is bound to this instance. Use the rebound child's function
+	 * when policy depends on the binding.
+	 */
+	public final ThreeWayMerge<V> reconciler() { return reconciler; }
 
 	/** Binds the supplied storage directly, without creating another fork. */
 	protected ALatticeComponent(AForkableCursor<V> cursor) {

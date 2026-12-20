@@ -20,6 +20,7 @@ import convex.lattice.AMapComponent;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.ThreeWayMerge;
 import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFSLocation;
 import convex.lattice.fs.DLFSNode;
@@ -42,21 +43,26 @@ public final class DLFSDrives extends AMapComponent<AString, AVector<ACell>, AHa
 	private final Persister persister;
 	private final Supplier<CVMLong> clock;
 	private final DLFSLattice files;
-	private final MapLattice<AString,AVector<ACell>> values;
+	private final ThreeWayMerge<AHashMap<AString,AVector<ACell>>> registryReconciler;
 	private final DLFSLocation location;
 	// Cached views by name. Each change for a name runs in its compute and reads the
 	// registry there, so a view is cached only while its name is live and closed only
 	// once it is not; a deletion and a creation of the same name cannot split that.
 	private final ConcurrentHashMap<AString,DLFSDrive> drives=new ConcurrentHashMap<>();
 
+	/** One registry policy for drive drafts and the enclosing region's owner slots. */
+	static ThreeWayMerge<AHashMap<AString,AVector<ACell>>> reconciliation(DLFSLattice files) {
+		return MapLattice.create(files);
+	}
+
 	DLFSDrives(AForkableCursor<AHashMap<AString, AVector<ACell>>> cursor,Persister persister,DLFSLocation location,
-			Supplier<CVMLong> clock,DLFSLattice files) {
+			Supplier<CVMLong> clock,DLFSLattice files,ThreeWayMerge<AHashMap<AString,AVector<ACell>>> registryReconciler) {
 		super(cursor);
 		this.persister=persister;
 		this.location=location;
 		this.clock=clock;
 		this.files=files;
-		this.values=MapLattice.create(files);
+		this.registryReconciler=registryReconciler;
 	}
 
 	/** Creates a standalone, in-memory set of drives for one owner. */
@@ -97,8 +103,8 @@ public final class DLFSDrives extends AMapComponent<AString, AVector<ACell>, AHa
 	public static DLFSDrives connect(AForkableCursor<AHashMap<AString, AVector<ACell>>> cursor,
 			Persister persister,Supplier<CVMLong> clock) {
 		if (cursor==null) throw new IllegalArgumentException("Drives cursor must not be null");
-		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,
-			DLFSLattice.withClock(clock,DLFSLattice.DEFAULT_MAX_FUTURE_TIMESTAMP_SKEW));
+		var files=DLFSLattice.withClock(clock,DLFSLattice.DEFAULT_MAX_FUTURE_TIMESTAMP_SKEW);
+		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,files,reconciliation(files));
 	}
 
 	/** Creates an isolated temporary multi-drive working component. */
@@ -315,14 +321,15 @@ public final class DLFSDrives extends AMapComponent<AString, AVector<ACell>, AHa
 	}
 	@Override
 	public DLFSDrives rebind(AForkableCursor<AHashMap<AString, AVector<ACell>>> cursor) {
-		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,files);
+		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,files,registryReconciler);
 	}
 
 	/** Reconciles this component's draft using its domain merge rule. */
 	@Override
 	protected AHashMap<AString, AVector<ACell>> reconcile(
+			AHashMap<AString, AVector<ACell>> base,
 			AHashMap<AString, AVector<ACell>> own,
 			AHashMap<AString, AVector<ACell>> other) {
-		return values.merge(own,other);
+		return registryReconciler.merge(base,own,other);
 	}
 }

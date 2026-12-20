@@ -14,6 +14,7 @@ import convex.lattice.IndexComponent;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.StampedCursor;
+import convex.lattice.cursor.ThreeWayMerge;
 
 /**
  * Index component for a single user's social state.
@@ -110,9 +111,11 @@ public class SocialUser extends IndexComponent<Keyword, ACell> implements Transa
 		return new SocialUser(cursor,ownerDid,clock);
 	}
 
-	/** Reconciles this component's draft using its domain merge rule. */
+	/** Shared by user drafts and the enclosing collection's owner slots. */
+	static final ThreeWayMerge<Index<Keyword,ACell>> RECONCILE=SocialLattice.INSTANCE;
+
 	@Override
-	protected Index<Keyword, ACell> reconcile(Index<Keyword, ACell> own,Index<Keyword, ACell> other) {
-		return SocialLattice.INSTANCE.merge(own,other);
+	protected Index<Keyword,ACell> reconcile(Index<Keyword,ACell> base,Index<Keyword,ACell> own,Index<Keyword,ACell> other) {
+		return RECONCILE.merge(base,own,other);
 	}
 }

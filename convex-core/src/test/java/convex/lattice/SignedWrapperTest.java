@@ -4,21 +4,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 
 import org.junit.jupiter.api.Test;
 
 import convex.core.crypto.AKeyPair;
+import convex.core.data.AHashMap;
 import convex.core.data.ASet;
 import convex.core.data.AccountKey;
 import convex.core.data.Index;
 import convex.core.data.Sets;
 import convex.core.data.SignedData;
+import convex.core.data.Strings;
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Root;
 import convex.lattice.generic.MaxLattice;
 import convex.lattice.generic.OwnerKeyLattice;
+import convex.lattice.generic.OwnerMapLattice;
 import convex.lattice.generic.SetLattice;
 import convex.lattice.generic.SignedLattice;
 import convex.test.Persisters;
@@ -95,6 +99,81 @@ class SignedWrapperTest {
 		@Override protected AInteger reconcile(AInteger base,AInteger own,AInteger other) {
 			return AInteger.create(other.big().add(own.big()).subtract(base.big()));
 		}
+	}
+
+	private static final PayloadMerge<AInteger> DELIVER_MAX=PayloadMerge.of(
+		value -> value!=null && value.longValue()>=0,
+		(own,other) -> own==null || own.longValue()<other.longValue()?other:own);
+
+	@Test void sameCounterPolicyAtDraftAndCollectionBoundariesWithoutAPayloadLattice() {
+		var root=new Root<AHashMap<AccountKey,SignedData<AInteger>>>();
+		var counter=new Counter(new Root<>());
+		assertSame(counter.reconciler(),counter.reconciler());
+		var signatures=new AtomicInteger();
+		var fork=new OwnedMap<AccountKey,AInteger>(root.fork(),DELIVER_MAX,AccountKey::equals,counter.reconciler()) {
+			@Override protected BiFunction<AccountKey,AInteger,SignedData<AInteger>> signer() {
+				return (owner,value) -> {
+					signatures.incrementAndGet();
+					return KEY.signData(value);
+				};
+			}
+		};
+		fork.mergeAt(KEY.signData(CVMLong.ONE),OWNER);
+		fork.sync();
+		var draft=fork.draft(OWNER,value -> {
+			signatures.incrementAndGet();
+			return KEY.signData(value);
+		},Counter::new);
+		draft.component().increment();
+		var two=KEY.<AInteger>signData(CVMLong.TWO);
+		fork.mergeAt(two,OWNER);
+		assertEquals(0,signatures.get());
+		assertEquals(CVMLong.create(3),draft.sync(),"two increments from the draft baseline of one");
+		assertEquals(1,signatures.get());
+		root.updateAndGet(map -> map.assoc(OWNER,two));
+		assertEquals(CVMLong.create(4),fork.sync().get(OWNER).getValue(),"three increments from the collection baseline");
+		assertEquals(2,signatures.get());
+		assertTrue(fork.signingFor(OWNER).checkForeign(root.get().get(OWNER)));
+	}
+
+	@Test void deliveryAloneCannotDecideLocalConflicts() {
+		var owners=new OwnerMapLattice<AccountKey,AInteger>(DELIVER_MAX,AccountKey::equals);
+		var live=new OwnedMap<>(owners,new Root<>());
+		live.mergeAt(KEY.signData(CVMLong.ONE),OWNER);
+		var fork=live.fork();
+		fork.mergeAt(KEY.signData(CVMLong.TWO),OWNER);
+		live.mergeAt(KEY.signData(CVMLong.create(3)),OWNER);
+		assertThrows(MergeConflictException.class,fork::sync);
+		assertEquals(CVMLong.TWO,fork.get(OWNER).getValue());
+		assertEquals(CVMLong.create(3),live.get(OWNER).getValue());
+	}
+
+	@Test void nonLatticeDeliveryChecksOwnerAndPayloadAndLeavesDraftUnsigned() {
+		var index=new KeyOwnedIndex<>(new Root<>(),DELIVER_MAX,new Counter(new Root<>()).reconciler());
+		index.mergeAt(KEY.signData(Strings.create("bad")),OWNER);
+		index.mergeAt(KEY.signData(CVMLong.create(-1)),OWNER);
+		index.mergeAt(AKeyPair.createSeeded(7331).signData(CVMLong.ONE),OWNER);
+		assertNull(index.get(OWNER));
+		index.mergeAt(KEY.signData(CVMLong.ONE),OWNER);
+		var draft=index.draft(OWNER,value -> fail("unexpected signature"),Counter::new);
+		assertEquals(CVMLong.TWO,draft.merge(KEY.signData(CVMLong.TWO)));
+		assertEquals(CVMLong.TWO,draft.merge(KEY.signData(CVMLong.ONE)));
+		assertEquals(CVMLong.ONE,index.get(OWNER).getValue());
+		draft.cursor().set(CVMLong.create(-1));
+		assertThrows(IllegalArgumentException.class,draft::sync);
+		assertEquals(CVMLong.ONE,index.get(OWNER).getValue());
+	}
+
+	@Test void forksKeepChildRefusalEvenWhenDeliveryWouldSelectAWinner() {
+		var child=new ALatticeComponent<AInteger>(new Root<>()) {};
+		var index=new OwnedIndex<AccountKey,AInteger>(new Root<>(),MaxLattice.INSTANCE,AccountKey::equals,child.reconciler());
+		index.mergeAt(KEY.signData(CVMLong.ONE),OWNER);
+		var fork=index.fork();
+		fork.mergeAt(KEY.signData(CVMLong.TWO),OWNER);
+		index.mergeAt(KEY.signData(CVMLong.create(3)),OWNER);
+		assertThrows(MergeConflictException.class,fork::sync);
+		assertEquals(CVMLong.TWO,fork.get(OWNER).getValue());
+		assertEquals(CVMLong.create(3),index.get(OWNER).getValue());
 	}
 
 	@Test void childReconcilesBeforeSigningAndFailedSyncKeepsTheBaseline() {

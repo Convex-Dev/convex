@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Let components choose how to reconcile concurrent edits in both transactions and forks. ([Cursor publication](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
+- Let components reconcile concurrent edits in transactions and forks independently of incoming delivery, including for signed values. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md#ownership-and-authoring))
 - Avoid trial writes and redundant lookups when updating lattice paths, including resolved JSON paths. ([Cursor paths](convex-core/docs/LATTICE_CURSOR_DESIGN.md#atomic-operations-and-paths))
 - Collect map and Index keys with a single tree traversal. ([Benchmarks](convex-benchmarks/README.md#map-key-traversal))
 - Reuse immutable blob chunks when building blobs and strings. ([Benchmarks](convex-benchmarks/README.md#blobbuilder-chunk-reuse))

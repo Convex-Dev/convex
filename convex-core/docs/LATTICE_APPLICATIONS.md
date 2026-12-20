@@ -590,12 +590,34 @@ new payload, an authorised signer must produce its envelope. Without that
 capability, the public merge retains the established value rather than inventing
 a signature. The owner is responsible for reconciling divergent signed state.
 
+An owner collection keeps three decisions separate. The owner verifier
+authorises a key. `PayloadMerge.of(accepts, delivery)` checks unsigned payloads
+and combines incoming values. The child's `reconciler()` combines accepted
+local edits against their common base. For example, a counter can keep the
+maximum on delivery and add independent increments on publication. For a
+counter component with `valid` and `receive` methods, bind its rules once.
+
+```java
+PayloadMerge<AInteger> incoming = PayloadMerge.of(Counter::valid, Counter::receive);
+var owners = new KeyOwnedIndex<>(storage, incoming, counter.reconciler());
+```
+
+The admission check must cover a first envelope at an empty slot. It also
+applies to locally signed results. These functions need no lattice, zero
+value or child paths. If one lattice supplies both delivery and publication,
+the shorter `new KeyOwnedIndex<>(storage, lattice)` binds it for both.
+`OwnedMap` and `OwnedIndex` also take an owner verifier before the reconciler.
+When an owner rule supplies only admission and delivery, concurrent payload
+edits raise `MergeConflictException` unless the collection supplies a local
+policy.
+
 `AOwnedMap` publishes a fork or transaction owner by owner. A change on just
 one side survives, including removal. For an entry changed on both sides,
-`reconcilePayload(owner, base, own, other)` delegates to the unsigned child
-lattice's three-way merge. Override that method for a domain policy that
-needs the owner or the common base. A policy spanning owners belongs in the
-collection's three-way `reconcile`.
+`reconcilePayload(owner, base, own, other)` calls the bound function. Override
+that method to select a policy by owner. A policy spanning owners belongs in
+the collection's three-way `reconcile`. Forks reuse the supplied function.
+When the function depends on a particular child binding, supply the rebound
+child's function in `rebind`.
 
 An authoring collection can override `signer()` to supply its existing
 owner-aware signer for delivery and publication. Selecting either signed
@@ -644,6 +666,11 @@ that child and makes a fresh one on each fork or transaction attempt. Edits,
 child sync and nested commits use unsigned storage. Wrapper sync prepares the
 child and reconciles through its policy before signing. A snapshot covers the
 current working value and leaves outstanding forks alone.
+
+Opening a draft does not configure its parent. The wrapper delegates to its
+own child at draft sync. Bind the same policy at collection construction
+when a later collection sync must reconcile using that rule. A plain signed
+draft without a child or domain override refuses concurrent local edits.
 
 Use the wrapper for incoming envelopes. Its signed lattice verifies and merges
 them. The child is for local operations. To bind an existing signed destination

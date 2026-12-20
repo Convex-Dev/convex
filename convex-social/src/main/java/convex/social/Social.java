@@ -104,7 +104,7 @@ public class Social extends OwnedMap<ACell,Index<Keyword,ACell>> implements Tran
 			AOwnerLattice<ACell,Index<Keyword,ACell>,AHashMap<ACell,SignedData<Index<Keyword,ACell>>>> owners,
 			BiFunction<ACell,Index<Keyword,ACell>,SignedData<Index<Keyword,ACell>>> signer,
 			Supplier<CVMLong> clock) {
-		super(owners,cursor);
+		super(owners,cursor,SocialUser.RECONCILE);
 		this.signer=signer;
 		this.clock=Objects.requireNonNull(clock);
 	}

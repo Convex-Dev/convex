@@ -8,10 +8,10 @@ import convex.core.data.ACell;
 import convex.core.data.AMap;
 import convex.core.data.MapEntry;
 import convex.core.data.SignedData;
-import convex.core.util.ThreeWayMerge;
 import convex.core.util.Utils;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.SignedCursor;
+import convex.lattice.cursor.ThreeWayMerge;
 import convex.lattice.generic.AOwnerLattice;
 import convex.lattice.generic.SignedLattice;
 
@@ -40,11 +40,26 @@ public abstract class AOwnedMap<K extends ACell,V extends ACell,M extends AMap<K
 		extends ALatticeComponent<M> {
 
 	private final AOwnerLattice<K,V,M> owners;
-	private final ThreeWayMerge<MapEntry<K,SignedData<V>>> entryReconciler=this::reconcileEntry;
+	private final convex.core.util.ThreeWayMerge<MapEntry<K,SignedData<V>>> entryReconciler=this::reconcileEntry;
+	/** Child policy shared across owner slots. Rebind it if it depends on working storage. */
+	protected final ThreeWayMerge<V> payloadReconciler;
 
+	/** A supplied lattice can also reconcile. Delivery functions alone confer no local policy. */
 	protected AOwnedMap(AOwnerLattice<K,V,M> owners,AForkableCursor<M> cursor) {
+		this(owners,cursor,owners.payloadMerge() instanceof ALattice<V> lattice?lattice:AOwnedMap::requireOneSided);
+	}
+
+	private static <V extends ACell> V requireOneSided(V base,V own,V other) {
+		if (Utils.equals(own,base)) return other;
+		if (Utils.equals(other,base)) return own;
+		throw new MergeConflictException("Concurrent edits require a payload reconciliation rule");
+	}
+
+	/** Binds a child's reconciliation function independently of incoming delivery. */
+	protected AOwnedMap(AOwnerLattice<K,V,M> owners,AForkableCursor<M> cursor,ThreeWayMerge<V> payloadReconciler) {
 		super(cursor);
-		this.owners=owners;
+		this.owners=Objects.requireNonNull(owners);
+		this.payloadReconciler=Objects.requireNonNull(payloadReconciler);
 	}
 
 	/** Returns the owner map, or null for absent storage; rejects incompatible storage. */
@@ -101,7 +116,7 @@ public abstract class AOwnedMap<K extends ACell,V extends ACell,M extends AMap<K
 	 * may retry. A missing envelope contributes a null payload.
 	 */
 	protected V reconcilePayload(K owner,V base,V own,V other) {
-		return owners.getValueLattice().merge(base,own,other);
+		return payloadReconciler.merge(base,own,other);
 	}
 
 	/** Preserve one-sided edits and removals. Only contested slots need an owner rule. */

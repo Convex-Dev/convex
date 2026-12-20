@@ -71,7 +71,7 @@ public final class SignedWrapper<V extends ACell,C extends ALatticeComponent<V>>
 	}
 
 	@Override protected V reconcile(V base,V own,V other) {
-		return component.reconcile(base,own,other);
+		return component.reconciler().merge(base,own,other);
 	}
 
 	@Override protected void syncChildren() {

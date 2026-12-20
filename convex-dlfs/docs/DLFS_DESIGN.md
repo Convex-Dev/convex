@@ -658,8 +658,9 @@ signatures. The wire structure does not depend on how that authority is resolved
 Live edits cross one `SignedCursor` at the owner's slot. Its signer is an explicit
 function, normally `keyPair::signData` for a single-key application. Incoming
 delivery retains the established envelope when a relay cannot sign a combined
-drive registry. Region forks reconcile each owner independently and reuse
-existing envelopes. If a combined registry needs a new signature and no
+drive registry. A drive draft and the enclosing region use the same registry
+reconciliation function. Region forks reconcile each owner independently and
+reuse existing envelopes. If a combined registry needs a new signature and no
 authorised signer is available, `sync()` throws `MergeConflictException` and
 publishes none of the region's edits.
 

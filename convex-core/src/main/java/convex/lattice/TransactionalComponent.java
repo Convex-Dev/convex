@@ -91,8 +91,8 @@ public interface TransactionalComponent<V extends ACell,C> {
 			return result;
 		};
 		return exclusive
-			? Transactions.transactExclusively(component.storage,attempt,component.reconciler)
-			: Transactions.transact(component.storage,attempt,component.reconciler);
+			? Transactions.transactExclusively(component.storage,attempt,component.reconciler())
+			: Transactions.transact(component.storage,attempt,component.reconciler());
 	}
 
 	/**

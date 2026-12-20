@@ -10,6 +10,7 @@ import convex.core.data.SignedData;
 import convex.core.util.Utils;
 import convex.lattice.ALattice;
 import convex.lattice.LatticeContext;
+import convex.lattice.PayloadMerge;
 
 /**
  * Lattice node representing signed Data.
@@ -37,25 +38,26 @@ import convex.lattice.LatticeContext;
 public class SignedLattice<V extends ACell> extends ALattice<SignedData<V>> {
 
 
-	protected final ALattice<V> valueNode;
+	private final PayloadMerge<V> payload;
 
 	/** Owner identity for values at this position, or null when unknown. */
 	private final ACell owner;
 	private final BiPredicate<ACell,AccountKey> ownerVerifier;
 
-	private SignedLattice(ALattice<V> valueNode, ACell owner) {
-		this(valueNode,owner,null);
-	}
-
-	private SignedLattice(ALattice<V> valueNode, ACell owner,
+	private SignedLattice(PayloadMerge<V> payload, ACell owner,
 			BiPredicate<ACell,AccountKey> ownerVerifier) {
-		this.valueNode=valueNode;
+		this.payload=Objects.requireNonNull(payload);
 		this.owner=owner;
 		this.ownerVerifier=ownerVerifier;
 	}
 
 	public static <V extends ACell> SignedLattice<V> create(ALattice<V> childNode) {
-		return new SignedLattice<>(childNode,null);
+		return create((PayloadMerge<V>)childNode);
+	}
+
+	/** Binds validation and delivery independently of local reconciliation. */
+	public static <V extends ACell> SignedLattice<V> create(PayloadMerge<V> payload) {
+		return new SignedLattice<>(payload,null,null);
 	}
 
 	/**
@@ -67,7 +69,7 @@ public class SignedLattice<V extends ACell> extends ALattice<SignedData<V>> {
 	 */
 	public SignedLattice<V> withOwner(ACell owner) {
 		if (Utils.equals(owner,this.owner)) return this;
-		return new SignedLattice<>(valueNode,owner,ownerVerifier);
+		return new SignedLattice<>(payload,owner,ownerVerifier);
 	}
 
 	/**
@@ -79,12 +81,17 @@ public class SignedLattice<V extends ACell> extends ALattice<SignedData<V>> {
 	 * @return Owner-bound signed lattice
 	 */
 	public SignedLattice<V> withOwner(ACell owner, BiPredicate<ACell,AccountKey> verifier) {
-		return new SignedLattice<>(valueNode,Objects.requireNonNull(owner),Objects.requireNonNull(verifier));
+		return new SignedLattice<>(payload,Objects.requireNonNull(owner),Objects.requireNonNull(verifier));
 	}
 
-	/** Returns the lattice for the unsigned value. */
+	/** Returns the admission and delivery functions for the unsigned value. */
+	public PayloadMerge<V> payloadMerge() { return payload; }
+
+	/** Legacy access for callers that supplied a lattice.
+	 * @throws UnsupportedOperationException If the payload has no lattice */
 	public ALattice<V> getValueLattice() {
-		return valueNode;
+		if (payload instanceof ALattice<V> lattice) return lattice;
+		throw new UnsupportedOperationException("Payload has no lattice");
 	}
 
 	/**
@@ -187,7 +194,8 @@ public class SignedLattice<V extends ACell> extends ALattice<SignedData<V>> {
 		// Bail out if other is not validly authored for this owner
 		if (!accepts(policy,owner,otherValue)) return ownValue;
 
-		V m=(context==null)?valueNode.merge(a,b):valueNode.merge(context,a,b);
+		V m=(context!=null && payload instanceof ALattice<V> lattice)
+			?lattice.merge(context,a,b):payload.merge(a,b);
 
 		// Check if new lattice value is identical to either input
 		if (Utils.equals(a, m)) return ownValue;
@@ -223,7 +231,7 @@ public class SignedLattice<V extends ACell> extends ALattice<SignedData<V>> {
 
 	private boolean validPayload(V value) {
 		try {
-			return valueNode.checkForeign(value);
+			return payload.checkForeign(value);
 		} catch (ClassCastException e) {
 			// SignedData's Java type parameter is not evidence about a foreign payload.
 			return false;
@@ -239,7 +247,7 @@ public class SignedLattice<V extends ACell> extends ALattice<SignedData<V>> {
 	 * A signed envelope is a leaf of the lattice tree: no path continues inside it,
 	 * because nothing merges or writes there except as a complete envelope. The owning
 	 * component reaches the value through the {@code SignedCursor} it wraps around the
-	 * slot, with {@link #getValueLattice()} as the merge for its working copy.
+	 * slot. Local reconciliation belongs to that component.
 	 */
 	@Override
 	public <T extends ACell> ALattice<T> path(ACell childKey) {

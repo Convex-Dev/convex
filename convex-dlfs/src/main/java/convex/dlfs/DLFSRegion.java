@@ -63,7 +63,7 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 			Persister persister,DLFSLocation location,BiPredicate<ACell,AccountKey> verifier,
 			BiFunction<ACell,AHashMap<AString,AVector<ACell>>,SignedData<AHashMap<AString,AVector<ACell>>>> signer,
 			Supplier<CVMLong> clock,DLFSLattice files) {
-		super(OwnerMapLattice.create(MapLattice.create(files),verifier),cursor);
+		super(cursor,MapLattice.create(files),verifier,DLFSDrives.reconciliation(files));
 		this.persister=persister;
 		this.location=Objects.requireNonNull(location);
 		this.clock=Objects.requireNonNull(clock);
@@ -100,7 +100,7 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 	/** Opens an unsigned drive-map view through this region's one signing boundary. */
 	public DLFSDrives drives(ACell owner) {
 		var drivesCursor=authoringCursor(owner,value -> signer==null?null:signer.apply(owner,value));
-		return new DLFSDrives(drivesCursor,persister,location.child(owner),clock,files);
+		return new DLFSDrives(drivesCursor,persister,location.child(owner),clock,files,payloadReconciler);
 	}
 
 	/**
@@ -110,7 +110,7 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 	 */
 	public SignedWrapper<AHashMap<AString,AVector<ACell>>,DLFSDrives> draftDrives(ACell owner) {
 		return draft(owner,value -> signer==null?null:signer.apply(owner,value),
-			cursor -> new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,files));
+			cursor -> new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,files,payloadReconciler));
 	}
 
 	/** Creates isolated working state with the same ownership and authoring policy. */
@@ -120,7 +120,7 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 
 	private DLFSRegion(DLFSRegion source,
 			AForkableCursor<AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>>> cursor) {
-		super(source.getLattice(),cursor);
+		super(source.getLattice(),cursor,source.payloadReconciler);
 		persister=source.persister;
 		location=DLFSLocation.at(cursor);
 		clock=source.clock;

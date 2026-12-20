@@ -66,7 +66,7 @@ import convex.lattice.cursor.ThreeWayMerge;
  *
  * @param <V> Type of values in this lattice
  */
-public abstract class ALattice<V extends ACell> implements ThreeWayMerge<V> {
+public abstract class ALattice<V extends ACell> implements PayloadMerge<V>,ThreeWayMerge<V> {
 	
 	/**
 	 * The lattice merge function: combines another value into the own value,

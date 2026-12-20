@@ -137,7 +137,7 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 			return result==null?null:result.getValue();
 		}
 		if (envelope==null || lattice.merge(null,envelope)==null) return storage.getOrDefault(null);
-		return storage.updateAndGet(own -> lattice.getValueLattice().merge(own,envelope.getValue()));
+		return storage.updateAndGet(own -> lattice.payloadMerge().merge(own,envelope.getValue()));
 	}
 
 	/**
