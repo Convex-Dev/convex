@@ -33,6 +33,8 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 
 	/** Signed storage for live envelope merging; unsigned drafts have no direct envelope destination. */
 	private final ACursor<SignedData<V>> destination;
+	/** A direct draft can reuse its slot's envelope without publishing to it. */
+	private final ACursor<SignedData<V>> snapshotSource;
 	/** Bound owner and payload rule retained when rebinding unsigned storage. */
 	protected final SignedLattice<V> lattice;
 	/** Shared with the draft's publication cursor, when this component can sign. */
@@ -48,6 +50,7 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 	ASignedComponent(ACursor<SignedData<V>> destination,LazySignature<V> signing,boolean draft) {
 		super(workingCursor(destination,signing,draft));
 		this.destination=draft?null:destination;
+		this.snapshotSource=draft?destination:null;
 		this.lattice=signing.lattice;
 		this.signing=signing;
 	}
@@ -80,6 +83,7 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 		super(cursor);
 		this.lattice=Objects.requireNonNull(lattice);
 		this.destination=null;
+		this.snapshotSource=null;
 		this.signing=signer==null?null:new LazySignature<>(lattice,signer);
 	}
 
@@ -95,6 +99,7 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 		super(cursor);
 		this.lattice=source.lattice;
 		this.destination=null;
+		this.snapshotSource=null;
 		this.signing=source.signing;
 	}
 
@@ -112,9 +117,8 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 		if (destination!=null) return destination.getOrDefault(null);
 		V value=storage.getOrDefault(null);
 		if (value==null) return null;
-		SignedData<V> signed=sign(value);
-		if (signed==null) throw new IllegalStateException("No authorised signer available");
-		return signed;
+		if (signing==null) throw new IllegalStateException("No authorised signer available");
+		return signing.snapshot(value,snapshotSource);
 	}
 
 	private SignedData<V> sign(V value) {

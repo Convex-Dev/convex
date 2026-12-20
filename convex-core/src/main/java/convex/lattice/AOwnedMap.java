@@ -3,13 +3,12 @@ package convex.lattice;
 import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.Function;
-import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.data.AMap;
 import convex.core.data.MapEntry;
 import convex.core.data.SignedData;
-import convex.core.data.prim.CVMLong;
 import convex.core.util.Utils;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.SignedCursor;
@@ -223,12 +222,14 @@ public abstract class AOwnedMap<K extends ACell,V extends ACell,M extends AMap<K
 		return new SignedWrapper<>(rule,slot(rule),signer,factory);
 	}
 
-	/** Opens a private child draft that stamps and signs only at the owner boundary. */
-	public <T extends ACell,C extends ALatticeComponent<T>> TimestampedDraft<V,T,C> timestampedDraft(K owner,
-			Function<V,SignedData<V>> signer,TimestampedFormat<V,T> format,Supplier<CVMLong> clock,
-			Function<AForkableCursor<T>,C> factory) {
+	/**
+	 * Stamps the reconciled record before signing. For records that already
+	 * carry their timestamp use {@link #draft(ACell,Function,Function)}.
+	 */
+	public <C extends ALatticeComponent<V>> TimestampedDraft<V,C> timestampedDraft(K owner,
+			Function<V,SignedData<V>> signer,UnaryOperator<V> stamp,Function<AForkableCursor<V>,C> factory) {
 		var rule=rule(owner);
-		return new TimestampedDraft<>(rule,slot(rule),signer,format,clock,factory);
+		return new TimestampedDraft<>(rule,slot(rule),signer,stamp,factory);
 	}
 
 	/**

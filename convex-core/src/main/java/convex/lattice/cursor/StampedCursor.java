@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.data.prim.CVMLong;
@@ -34,19 +35,24 @@ import convex.core.util.Utils;
  */
 public class StampedCursor<V extends ACell> extends ATransformCursor<V, V> {
 
-	private final BiFunction<V,CVMLong,V> stamp;
-	private final Supplier<CVMLong> clock;
+	private final UnaryOperator<V> stamp;
 
-	private StampedCursor(ACursor<V> base, Supplier<CVMLong> clock, BiFunction<V,CVMLong,V> stamp) {
+	private StampedCursor(ACursor<V> base,UnaryOperator<V> stamp) {
 		super(base);
-		this.clock=Objects.requireNonNull(clock);
 		this.stamp=Objects.requireNonNull(stamp);
+	}
+
+	/** Applies the supplied timestamp policy to changed, non-nil records. */
+	public static <V extends ACell> StampedCursor<V> create(ACursor<V> base,UnaryOperator<V> stamp) {
+		return new StampedCursor<>(base,stamp);
 	}
 
 	/** Wraps local edits with an explicit clock and timestamp injection function. */
 	public static <V extends ACell> StampedCursor<V> create(ACursor<V> base,
 			Supplier<CVMLong> clock, BiFunction<V,CVMLong,V> stamp) {
-		return new StampedCursor<>(base,clock,stamp);
+		Objects.requireNonNull(clock);
+		Objects.requireNonNull(stamp);
+		return create(base,value -> stamp.apply(value,clock.get()));
 	}
 
 	/** Wraps local edits using the runtime clock and an explicit stamp function. */
@@ -57,7 +63,7 @@ public class StampedCursor<V extends ACell> extends ATransformCursor<V, V> {
 	@Override protected V view(V stored) { return stored; }
 
 	@Override protected V write(V current,V value) {
-		return value==null?null:stamp.apply(value,clock.get());
+		return value==null?null:stamp.apply(value);
 	}
 
 	/** Persists the stored value as it is, keeping its timestamp. */

@@ -1,8 +1,10 @@
 package convex.lattice;
 
 import java.util.Objects;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
@@ -22,12 +24,12 @@ import convex.lattice.generic.LWWLattice;
  * <a href="https://docs.convex.world/docs/cad/lattice_apps">CAD045</a> specifies.
  * Subclasses add the record's domain operations over {@link #cursor()}.
  *
- * <p>Changed edits through {@link #cursor()} stamp the whole record from the clock;
+ * <p>By default changed edits through {@link #cursor()} stamp the record from the clock;
  * edits that change nothing keep its timestamp, and leave absent storage absent. An
  * absent record reads as the empty record given at construction. Clearing the record
  * to null removes it locally but is not replicated; a stamped empty record is.</p>
  *
- * <p>Supply a {@link TimestampedFormat} for other record layouts. Use
+ * <p>Supply a {@link TimestampOrder} for other record layouts. Use
  * {@link #draft} for a child whose private edits should stamp only at publication.</p>
  *
  * @param <V> Complete record type
@@ -36,12 +38,12 @@ public abstract class ATimestampedComponent<V extends ACell> extends ALatticeCom
 
 	public static final Keyword TIMESTAMP=LWWLattice.KEY_TIMESTAMP;
 
-	private static final TimestampedFormat<AHashMap<Keyword,ACell>,AHashMap<Keyword,ACell>> MAP=
-		TimestampedFormat.identity(record -> record.get(TIMESTAMP),ATimestampedComponent::stamp);
-	private static final TimestampedFormat<Index<Keyword,ACell>,Index<Keyword,ACell>> INDEX=
-		TimestampedFormat.identity(record -> record.get(TIMESTAMP),ATimestampedComponent::stamp);
+	private static final TimestampOrder<AHashMap<Keyword,ACell>> MAP=
+		new TimestampOrder<>(record -> record.get(TIMESTAMP));
+	private static final TimestampOrder<Index<Keyword,ACell>> INDEX=
+		new TimestampOrder<>(record -> record.get(TIMESTAMP));
 
-	private final TimestampedFormat<V,V> format;
+	private final TimestampOrder<V> order;
 	private final AForkableCursor<V> unstamped;
 	private final AForkableCursor<V> edits;
 
@@ -54,24 +56,38 @@ public abstract class ATimestampedComponent<V extends ACell> extends ALatticeCom
 	 * @param clock Supplies the {@code :timestamp} for each changed edit
 	 */
 	protected ATimestampedComponent(AForkableCursor<V> storage,V empty,Supplier<CVMLong> clock) {
-		this(storage,empty,clock,standard(empty));
+		this(storage,empty,standard(empty),clock,ATimestampedComponent::stampMap);
 	}
 
 	@SuppressWarnings("unchecked")
-	private static <V extends ACell> TimestampedFormat<V,V> standard(V empty) {
-		if (empty instanceof AHashMap) return (TimestampedFormat<V,V>)MAP;
-		if (empty instanceof Index) return (TimestampedFormat<V,V>)INDEX;
+	private static <V extends ACell> TimestampOrder<V> standard(V empty) {
+		if (empty instanceof AHashMap) return (TimestampOrder<V>)MAP;
+		if (empty instanceof Index) return (TimestampOrder<V>)INDEX;
 		throw new IllegalArgumentException("A standard timestamped record is a hash map or an index");
 	}
 
-	/** Binds a live record with a custom identity format. A nil default leaves absence visible. */
-	protected ATimestampedComponent(AForkableCursor<V> storage,V empty,Supplier<CVMLong> clock,TimestampedFormat<V,V> format) {
+	// The standard constructor has checked the record type before installing this writer.
+	@SuppressWarnings("unchecked")
+	private static <R extends ACell> R stampMap(R record,CVMLong time) {
+		return (R)stamp((AMap<Keyword,ACell>)record,time);
+	}
+
+	/** Binds a live record whose domain operations already supply the timestamp. */
+	protected ATimestampedComponent(AForkableCursor<V> storage,V empty,TimestampOrder<V> order) {
+		this(storage,empty,order,order::requireTimestamp);
+	}
+
+	/** Stamps changed live records using the supplied clock and application writer. */
+	protected ATimestampedComponent(AForkableCursor<V> storage,V empty,TimestampOrder<V> order,
+			Supplier<CVMLong> clock,BiFunction<V,CVMLong,V> stamp) {
+		this(storage,empty,order,stamping(order,clock,stamp));
+	}
+
+	private ATimestampedComponent(AForkableCursor<V> storage,V empty,TimestampOrder<V> order,UnaryOperator<V> prepare) {
 		super(storage);
-		if (format.projected()) throw new IllegalArgumentException("Use a timestamped draft for a projected child");
-		this.format=format;
+		this.order=Objects.requireNonNull(order);
 		unstamped=empty==null?storage:DefaultCursor.create(storage,empty);
-		edits=StampedCursor.create(unstamped,format.selfStamped()?() -> null:clock,
-			(record,time) -> format.publish(null,record,time));
+		edits=StampedCursor.create(unstamped,prepare);
 	}
 
 	/** The stamped editing view of the record; an absent record reads as the empty record. */
@@ -81,7 +97,7 @@ public abstract class ATimestampedComponent<V extends ACell> extends ALatticeCom
 	}
 
 	/**
-	 * Keeps the newer of the held record and a received one by the format's timestamp, and
+	 * Keeps the newer of the held record and a received one by timestamp, and
 	 * the held one on a tie, without reading the clock or re-stamping. A held record
 	 * without a timestamp, such as the empty one, gives way to any received record. A
 	 * value that is not a record of this component's kind, or that has no timestamp in
@@ -91,7 +107,7 @@ public abstract class ATimestampedComponent<V extends ACell> extends ALatticeCom
 	@Override
 	public V merge(ACell incoming) {
 		V record=(V)incoming;
-		return unstamped.updateAndGet(own -> format.merge(own,record));
+		return unstamped.updateAndGet(own -> order.merge(own,record));
 	}
 
 	/**
@@ -122,15 +138,31 @@ public abstract class ATimestampedComponent<V extends ACell> extends ALatticeCom
 	}
 
 	/** Standard hash-map records with the timestamp directly in the map. */
-	public static TimestampedFormat<AHashMap<Keyword,ACell>,AHashMap<Keyword,ACell>> mapFormat() { return MAP; }
+	public static TimestampOrder<AHashMap<Keyword,ACell>> mapOrder() { return MAP; }
 
 	/** Standard index records with the timestamp directly in the index. */
-	public static TimestampedFormat<Index<Keyword,ACell>,Index<Keyword,ACell>> indexFormat() { return INDEX; }
+	public static TimestampOrder<Index<Keyword,ACell>> indexOrder() { return INDEX; }
 
-	/** Bind an arbitrary child to private storage over an unsigned record destination. */
-	public static <R extends ACell,T extends ACell,C extends ALatticeComponent<T>> TimestampedDraft<R,T,C> draft(
-			AForkableCursor<R> destination,TimestampedFormat<R,T> format,Supplier<CVMLong> clock,
-			Function<AForkableCursor<T>,C> factory) {
-		return new TimestampedDraft<>(destination,format,clock,factory);
+	/** A local writer for records that need a timestamp at publication. */
+	public static <R extends ACell> UnaryOperator<R> stamping(TimestampOrder<R> order,
+			Supplier<CVMLong> clock,BiFunction<R,CVMLong,R> stamp) {
+		Objects.requireNonNull(order);
+		Objects.requireNonNull(clock);
+		Objects.requireNonNull(stamp);
+		return record -> {
+			CVMLong time=Objects.requireNonNull(clock.get(),"Timestamp must not be null");
+			R result=stamp.apply(record,time);
+			var actual=order.timestamp(result);
+			if (actual==null || actual.longValue()!=time.longValue()) {
+				throw new IllegalArgumentException("Invalid publication timestamp");
+			}
+			return result;
+		};
+	}
+
+	/** Bind a child to a private record over an unsigned destination. */
+	public static <R extends ACell,C extends ALatticeComponent<R>> TimestampedDraft<R,C> draft(
+			AForkableCursor<R> destination,UnaryOperator<R> prepare,Function<AForkableCursor<R>,C> factory) {
+		return new TimestampedDraft<>(destination,prepare,factory);
 	}
 }

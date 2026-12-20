@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 import org.junit.jupiter.api.Test;
 
@@ -22,6 +24,7 @@ import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
+import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Root;
 import convex.test.Persisters;
 
@@ -30,20 +33,38 @@ class TimestampedDraftTest {
 	private static final AccountKey OWNER=KEY.getAccountKey();
 	private static final Keyword NAME=Keyword.intern("name");
 	private static final Keyword TS=ATimestampedComponent.TIMESTAMP;
-	private static final TimestampedFormat<AVector<ACell>,ASet<CVMLong>> SETS=TimestampedFormat.create(
-		record -> record.count()==3?record.get(1):null,
-		record -> RT.ensureSet(record.get(0)),
-		(previous,value,time) -> Vectors.create(value,time,previous==null?CVMLong.ZERO:previous.get(2)));
+	private static final TimestampOrder<AVector<ACell>> ORDER=new TimestampOrder<>(
+		record -> record.count()==3?record.get(1):null);
 
-	@Test void identityDoesNotWrapTheMapAndSignsOnlyOnRequestOrPublication() throws Exception {
-		var format=ATimestampedComponent.mapFormat();
-		var owners=new KeyOwnedIndex<>(new Root<>(),format);
+	private static UnaryOperator<AVector<ACell>> stamp(Supplier<CVMLong> clock) {
+		return ATimestampedComponent.stamping(ORDER,clock,(v,time) -> v.assoc(1,time));
+	}
+
+	private static ProjectedComponent<AVector<ACell>,ASet<CVMLong>,UnionSet<CVMLong>> sets(AForkableCursor<AVector<ACell>> cursor) {
+		return new ProjectedComponent<>(cursor,v -> v==null?null:RT.ensureSet(v.get(0)),
+			(v,set) -> v==null?Vectors.create(set,null,CVMLong.ZERO):v.assoc(0,set),UnionSet<CVMLong>::new);
+	}
+
+	@Test void projectionWorksIndependentlyOfTimestampingAndSigning() {
+		var root=new Root<AVector<ACell>>(Vectors.create(Sets.of(1),NAME,CVMLong.ZERO));
+		var parent=sets(root);
+		var fork=parent.fork();
+		fork.component().add(CVMLong.TWO);
+		root.set(Vectors.create(Sets.of(1,3),TS,NAME));
+		assertEquals(Vectors.create(Sets.of(1,2,3),TS,NAME),fork.sync());
+		assertSame(root.get(),parent.value());
+	}
+
+	@Test void mapStaysFlatAndSignsOnlyOnRequestOrPublication() throws Exception {
+		var order=ATimestampedComponent.mapOrder();
+		var owners=new KeyOwnedIndex<>(new Root<>(),order);
 		var ticks=new AtomicInteger();
 		var signs=new AtomicInteger();
 		var draft=owners.timestampedDraft(OWNER,r -> {
 			signs.incrementAndGet();
 			return KEY.signData(r);
-		},format,() -> CVMLong.create(ticks.incrementAndGet()),MapComponent<Keyword,ACell>::new);
+		},ATimestampedComponent.stamping(order,() -> CVMLong.create(ticks.incrementAndGet()),ATimestampedComponent::stamp),
+			MapComponent<Keyword,ACell>::new);
 		assertNull(draft.signedValue());
 		var child=draft.component();
 		for (int i=0;i<10_000;i++) child.put(NAME,CVMLong.create(i));
@@ -73,14 +94,14 @@ class TimestampedDraftTest {
 	@Test void projectedChildReconcilesBeforeStampingAndKeepsDestinationMetadata() {
 		var root=new Root<AVector<ACell>>(Vectors.create(Sets.of(1),CVMLong.ONE,CVMLong.ZERO));
 		var ticks=new AtomicInteger(3);
-		var draft=ATimestampedComponent.draft(root,SETS,() -> CVMLong.create(ticks.incrementAndGet()),UnionSet<CVMLong>::new);
+		var draft=ATimestampedComponent.draft(root,stamp(() -> CVMLong.create(ticks.incrementAndGet())),TimestampedDraftTest::sets);
 		var fork=draft.fork();
-		fork.execute(attempt -> attempt.component().add(CVMLong.TWO));
+		fork.execute(attempt -> attempt.component().component().add(CVMLong.TWO));
 		fork.sync();
 		assertEquals(3,ticks.get());
-		assertEquals(Sets.of(1,2),draft.component().get());
+		assertEquals(Sets.of(1,2),draft.component().component().get());
 		root.set(Vectors.create(Sets.of(1,3),CVMLong.TWO,NAME));
-		assertEquals(Sets.of(1,2,3),draft.sync());
+		assertSame(draft.sync(),root.get());
 		assertEquals(Vectors.create(Sets.of(1,2,3),CVMLong.create(4),NAME),root.get());
 		assertSame(root.get(),draft.record());
 		draft.sync();
@@ -89,8 +110,7 @@ class TimestampedDraftTest {
 	}
 
 	@Test void relaySelectsWholeRecordsWithoutOpeningThePayload() {
-		TimestampedFormat<AVector<ACell>,ACell> opaque=TimestampedFormat.create(
-			v -> v.get(1),v -> fail("replica opened the payload"),(old,value,time) -> fail("replica authored a record"));
+		var opaque=new TimestampOrder<AVector<ACell>>(v -> v.get(1));
 		var relay=new KeyOwnedIndex<>(new Root<>(),opaque);
 		var first=KEY.signData(Vectors.<ACell>of(1,10));
 		var second=KEY.signData(Vectors.<ACell>of(2,11));
@@ -109,9 +129,9 @@ class TimestampedDraftTest {
 	}
 
 	@Test void childSuppliedTimestampNeedsNoClockOrRecordRebuild() {
-		var format=TimestampedFormat.<AVector<ACell>>existing(v -> v.get(1));
+		var order=new TimestampOrder<AVector<ACell>>(v -> v.get(1));
 		var root=new Root<AVector<ACell>>();
-		var draft=ATimestampedComponent.draft(root,format,() -> fail("unexpected clock"),ValueComponent::new);
+		var draft=ATimestampedComponent.draft(root,order::requireTimestamp,ValueComponent::new);
 		var value=Vectors.<ACell>of("opaque",42);
 		draft.component().cursor().set(value);
 		assertSame(value,draft.record());
@@ -122,10 +142,37 @@ class TimestampedDraftTest {
 		assertSame(value,root.get());
 	}
 
-	@Test void customLiveComponentCanStampAndOrderVectors() {
-		var format=TimestampedFormat.<AVector<ACell>>identity(v -> v.get(1),(v,t) -> v.assoc(1,t));
+	@Test void existingTimestampAndSignatureNeedOnlyTheReader() {
+		var authorised=new AtomicBoolean(true);
+		var owners=new OwnedMap<AccountKey,AVector<ACell>>(new Root<>(),ORDER,
+			(owner,key) -> authorised.get() && owner.equals(key));
+		var held=KEY.signData(Vectors.<ACell>of(1,2,3));
+		owners.mergeAt(held,OWNER);
+		var signs=new AtomicInteger();
+		var draft=owners.draft(OWNER,v -> { signs.incrementAndGet(); return null; },ValueComponent::new);
+		assertSame(held,draft.signedValue());
+		draft.sync();
+		assertEquals(0,signs.get());
+		authorised.set(false);
+		assertThrows(IllegalStateException.class,draft::signedValue);
+		assertEquals(1,signs.get());
+		assertSame(held,owners.get(OWNER));
+	}
+
+	@Test void liveComponentCanUseTheDomainTimestampDirectly() {
 		var root=new Root<AVector<ACell>>();
-		var live=new ATimestampedComponent<>(root,null,() -> CVMLong.TWO,format) {};
+		var live=new ATimestampedComponent<>(root,null,ORDER) {};
+		var value=Vectors.<ACell>of(1,2,3);
+		live.cursor().set(value);
+		assertSame(value,root.get());
+		assertThrows(IllegalArgumentException.class,() -> live.cursor().set(Vectors.of(1)));
+		assertSame(value,root.get());
+	}
+
+	@Test void customLiveComponentCanStampAndOrderVectors() {
+		var order=new TimestampOrder<AVector<ACell>>(v -> v.get(1));
+		var root=new Root<AVector<ACell>>();
+		var live=new ATimestampedComponent<>(root,null,order,() -> CVMLong.TWO,(v,t) -> v.assoc(1,t)) {};
 		live.cursor().set(Vectors.of("edit",0));
 		assertEquals(Vectors.of("edit",2),root.get());
 		live.merge(Vectors.of("old",1));
@@ -138,48 +185,55 @@ class TimestampedDraftTest {
 	@Test void snapshotUsesTheLastAgreedRecordUntilSync() {
 		var previous=Vectors.<ACell>create(Sets.of(1),CVMLong.ONE,NAME);
 		var root=new Root<>(previous);
-		var draft=ATimestampedComponent.draft(root,SETS,() -> fail("no local edits"),UnionSet<CVMLong>::new);
+		var draft=ATimestampedComponent.draft(root,stamp(() -> fail("no local edits")),TimestampedDraftTest::sets);
 		var remote=Vectors.<ACell>create(Sets.of(2),CVMLong.TWO,TS);
 		root.set(remote);
 		assertSame(previous,draft.record());
-		assertEquals(Sets.of(2),draft.sync());
+		assertSame(remote,draft.sync());
 		assertSame(remote,draft.record());
 	}
 
-	@Test void badPublisherCannotInstallOrSignABrokenRecord() {
-		var format=TimestampedFormat.<AVector<ACell>,CVMLong>create(v -> v.get(1),v -> (CVMLong)v.get(0),
-			(old,value,time) -> Vectors.create(CVMLong.ZERO,time));
-		var owners=new KeyOwnedIndex<>(new Root<>(),format);
-		var draft=owners.timestampedDraft(OWNER,r -> fail("bad projection"),format,() -> CVMLong.TWO,ValueComponent::new);
-		draft.component().cursor().set(CVMLong.ONE);
+	@Test void invalidProjectionFailsBeforeChangingEvenThePrivateRecord() {
+		var root=new Root<AVector<ACell>>(Vectors.of(0,1));
+		var projected=new ProjectedComponent<>(root,v -> (CVMLong)v.get(0),(v,value) -> v,ValueComponent<CVMLong>::new);
+		assertThrows(IllegalArgumentException.class,() -> projected.component().cursor().set(CVMLong.ONE));
+		assertEquals(Vectors.of(0,1),root.get());
+	}
+
+	@Test void invalidStampCannotBeSignedOrInstalled() {
+		var owners=new KeyOwnedIndex<>(new Root<>(),ORDER);
+		var invalid=ATimestampedComponent.stamping(ORDER,() -> CVMLong.TWO,(v,time) -> v);
+		var draft=owners.timestampedDraft(OWNER,r -> fail("bad stamp"),invalid,ValueComponent::new);
+		var edited=Vectors.<ACell>of(0,1,2);
+		draft.component().cursor().set(edited);
 		assertThrows(IllegalArgumentException.class,draft::sync);
 		assertNull(owners.get(OWNER));
-		assertEquals(CVMLong.ONE,draft.value());
+		assertSame(edited,draft.value());
 	}
 
 	@Test void failedSigningIsAtomicAndRetrySignsTheReconciledValue() {
-		var owners=new KeyOwnedIndex<>(new Root<>(),SETS);
+		var owners=new KeyOwnedIndex<>(new Root<>(),ORDER);
 		var unavailable=new AtomicBoolean(true);
-		var draft=owners.timestampedDraft(OWNER,v -> unavailable.get()?null:KEY.signData(v),SETS,
-			() -> CVMLong.TWO,UnionSet<CVMLong>::new);
-		draft.component().add(CVMLong.ONE);
+		var draft=owners.timestampedDraft(OWNER,v -> unavailable.get()?null:KEY.signData(v),
+			stamp(() -> CVMLong.TWO),TimestampedDraftTest::sets);
+		draft.component().component().add(CVMLong.ONE);
 		assertThrows(IllegalStateException.class,draft::sync);
 		assertNull(owners.get(OWNER));
-		assertEquals(Sets.of(1),draft.value());
+		assertEquals(Sets.of(1),draft.component().component().get());
 		unavailable.set(false);
 		var snapshot=draft.signedValue();
 		owners.mergeAt(KEY.signData(Vectors.create(Sets.of(2),CVMLong.ONE,NAME)),OWNER);
-		assertEquals(Sets.of(1,2),draft.sync());
+		assertSame(draft.sync(),owners.get(OWNER).getValue());
 		assertNotSame(snapshot,owners.get(OWNER));
 		assertEquals(Vectors.create(Sets.of(1,2),CVMLong.TWO,NAME),owners.get(OWNER).getValue());
 	}
 
 	@Test void privateSnapshotDoesNotBypassLaterRevocation() {
 		var authorised=new AtomicBoolean(true);
-		var owners=new OwnedMap<AccountKey,AVector<ACell>>(new Root<>(),SETS,
+		var owners=new OwnedMap<AccountKey,AVector<ACell>>(new Root<>(),ORDER,
 			(owner,key) -> authorised.get() && owner.equals(key));
-		var draft=owners.timestampedDraft(OWNER,KEY::signData,SETS,() -> CVMLong.ONE,UnionSet<CVMLong>::new);
-		draft.component().add(CVMLong.ONE);
+		var draft=owners.timestampedDraft(OWNER,KEY::signData,stamp(() -> CVMLong.ONE),TimestampedDraftTest::sets);
+		draft.component().component().add(CVMLong.ONE);
 		var snapshot=draft.signedValue();
 		authorised.set(false);
 		assertThrows(IllegalStateException.class,draft::sync);

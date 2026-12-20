@@ -10,6 +10,8 @@ import convex.core.data.AccountKey;
 import convex.core.data.Blob;
 import convex.core.data.Ref;
 import convex.core.data.SignedData;
+import convex.core.util.Utils;
+import convex.lattice.cursor.ACursor;
 import convex.lattice.generic.SignedLattice;
 
 /** One signing boundary shared by unsigned snapshots and their publication. */
@@ -23,6 +25,18 @@ final class LazySignature<V extends ACell> implements Function<V,SignedData<V>> 
 	LazySignature(SignedLattice<V> lattice,Function<V,SignedData<V>> signer) {
 		this.lattice=Objects.requireNonNull(lattice);
 		this.signer=Objects.requireNonNull(signer);
+	}
+
+	/** Reuse a published envelope only while it is still valid for this owner. */
+	SignedData<V> snapshot(V value,ACursor<SignedData<V>> source) {
+		if (value==null) return null;
+		if (source!=null) {
+			var held=source.getOrDefault(null);
+			if (held!=null && Utils.equals(value,held.getValue()) && lattice.merge(null,held)!=null) return held;
+		}
+		var signed=apply(value);
+		if (signed==null) throw new IllegalStateException("No authorised signer available");
+		return signed;
 	}
 
 	@Override public SignedData<V> apply(V value) {

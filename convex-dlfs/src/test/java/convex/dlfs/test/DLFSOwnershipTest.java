@@ -22,7 +22,7 @@ import convex.dlfs.DLFSDrives;
 import convex.dlfs.DLFSRegion;
 import convex.lattice.KeyOwnedIndex;
 import convex.lattice.MergeConflictException;
-import convex.lattice.TimestampedFormat;
+import convex.lattice.TimestampOrder;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.Root;
 import convex.lattice.fs.DLFSLattice;
@@ -45,15 +45,16 @@ public class DLFSOwnershipTest {
 	@Test void replicateOneDriveUsingItsOwnTimestampAndNoExtraContainer() throws Exception {
 		var now=new AtomicReference<>(CVMLong.ONE);
 		var drive=DLFSDrives.create(now::get).createDrive("home");
-		var format=TimestampedFormat.<AVector<ACell>>existing(node ->
+		var order=new TimestampOrder<AVector<ACell>>(node ->
 			DLFSNode.isValidNodeShallow(node) && DLFSNode.isDirectory(node)?DLFSNode.getUTime(node):null);
-		var publisher=new KeyOwnedIndex<>(new Root<>(),format);
-		var backup=new KeyOwnedIndex<>(new Root<>(),format);
+		var publisher=new KeyOwnedIndex<>(new Root<>(),order);
+		var backup=new KeyOwnedIndex<>(new Root<>(),order);
 		var owner=ALICE.getAccountKey();
 		publisher.mergeAt(ALICE.signData(drive.value()),owner);
 		backup.merge(publisher.value());
 		var initial=backup.get(owner);
-		var draft=publisher.timestampedDraft(owner,ALICE::signData,format,() -> fail("extra stamp"),drive::rebind);
+		var draft=publisher.draft(owner,ALICE::signData,drive::rebind);
+		assertSame(initial,draft.signedValue());
 		now.set(CVMLong.TWO);
 		var fs=draft.component().fileSystem();
 		Files.writeString(fs.getPath("/file"),"private");

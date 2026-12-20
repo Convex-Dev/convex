@@ -678,48 +678,61 @@ directly, use `new SignedWrapper<>(rule, destination, signer, factory)`.
 
 ### Timestamped publication
 
-`ATimestampedComponent` stamps changed writes to a live record. Use a
-`TimestampedDraft` to batch edits to an arbitrary child. The standard
-`mapFormat()` and `indexFormat()` keep `:timestamp` in the record itself,
-with the ordering defined by [CAD045](https://docs.convex.world/docs/cad/lattice_apps).
-For example, a profile can keep its name and timestamp at the same level.
+If the application already maintains a timestamp, supply a reader. For example,
+a backup of one DLFS drive can use the timestamp on the existing root vector.
 
 ```java
-var format = ATimestampedComponent.mapFormat();
-var owners = new KeyOwnedIndex<>(storage, format);
-var draft = owners.timestampedDraft(keyPair.getAccountKey(), keyPair::signData,
-    format, clock, MapComponent<Keyword, ACell>::new);
+var order = new TimestampOrder<AVector<ACell>>(node ->
+    DLFSNode.isValidNodeShallow(node) && DLFSNode.isDirectory(node)
+        ? DLFSNode.getUTime(node) : null);
+var owners = new KeyOwnedIndex<>(storage, order);
+var draft = owners.draft(owner, keyPair::signData, drive::rebind);
+```
+
+The reader returns an integer cell in the signed 64-bit range or nil to reject
+the record. Check any application-specific constraints needed for admission.
+The owner collection verifies the envelope and selects the entire record with
+the later timestamp. A tie keeps the held envelope. A replica needs only the
+owner rule and ordering. It never opens a drive or runs child reconciliation.
+
+For the standard `:timestamp` field use `ATimestampedComponent.mapOrder()` or
+`indexOrder()` as defined by [CAD045](https://docs.convex.world/docs/cad/lattice_apps).
+A live `ATimestampedComponent` can validate timestamps supplied by its domain
+operations or stamp each changed write from a clock.
+
+To stamp a batch of private edits once at publication, supply a writer
+separately. The following profile keeps its name and timestamp in the same map.
+
+```java
+var order = ATimestampedComponent.mapOrder();
+var owners = new KeyOwnedIndex<>(storage, order);
+var stamp = ATimestampedComponent.stamping(order, clock, ATimestampedComponent::stamp);
+var draft = owners.timestampedDraft(owner, keyPair::signData, stamp,
+    MapComponent<Keyword, ACell>::new);
 draft.component().put(Keyword.intern("name"), Strings.create("Ada"));
 var snapshot = draft.signedValue();  // private, optional
 draft.sync();                        // publish to the owner's slot
 ```
 
-For unsigned storage use `ATimestampedComponent.draft(storage, format, clock,
-factory)`. In both cases the factory binds the child directly to the supplied
-working cursor. Child edits, nested forks and transactions work on the child's
-value. The child's own operations may maintain their own clocks.
+For unsigned storage use `ATimestampedComponent.draft(storage, stamp, factory)`.
+`TimestampedDraft.record()` prepares a private record. Sync reconciles the full
+record using the child's policy before stamping and signing. An unchanged
+snapshot can be reused while the key remains authorised. A failed publication
+leaves the destination and working edits intact. Clearing to nil removes the
+local record. To replicate a deletion, publish a timestamped empty record.
 
-`TimestampedFormat<R,V>` describes the complete record `R` and the child's
-working value `V`. Choose the format to match the application's existing data.
+### Projecting a child from a record
 
-| Factory | Child edits | How the record gets its timestamp |
-| --- | --- | --- |
-| `identity(timestamp, stamp)` | The record itself | The stamp function returns an updated record in the same layout |
-| `existing(timestamp)` | The record itself | The child already maintains it. The outer clock is unused and may be null |
-| `create(timestamp, read, publish)` | A value projected from a record | `publish(previous, value, time)` rebuilds the record, preserving unrelated fields |
+Use `ProjectionCursor.create(storage, read, write)` for a writable view of part
+of a record. Use `new ProjectedComponent<>(storage, read, write, factory)` when
+the child also supplies the reconciliation policy for that part. The factory
+binds the child directly to the projection. The reader and writer handle nil
+records, and the writer preserves unrelated fields of the current record.
+The child is available through `component()`. For a large batch, fork the child
+and sync that fork back to the projection once.
 
-The timestamp extractor returns an integer cell in the signed 64-bit range,
-or nil to reject the record. It must check any structure required for admission.
-An owner collection using this format verifies the envelope and selects a
-complete record by timestamp. A replica never runs the projection, publisher
-or child reconciliation. Equal timestamps keep the held envelope.
-
-`record()` prepares a private record. A signed draft also offers
-`signedValue()`. Sync reconciles against the current destination using the
-child's policy before stamping and signing. An unchanged preparation can be
-reused while the key remains authorised. A failed publication leaves the
-destination and working edits intact. Clearing to nil removes the local
-record. To replicate a deletion, publish a timestamped empty record.
+Projection works independently of signing and timestamping. When composed
+inside a draft, the outer draft still reads and publishes complete records.
 
 ### Clocks and admission
 
