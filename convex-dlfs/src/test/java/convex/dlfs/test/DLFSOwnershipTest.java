@@ -12,14 +12,19 @@ import org.junit.jupiter.api.Test;
 
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
+import convex.core.data.AVector;
 import convex.core.data.Maps;
 import convex.core.data.Ref;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
+import convex.dlfs.DLFSDrives;
 import convex.dlfs.DLFSRegion;
+import convex.lattice.KeyOwnedIndex;
 import convex.lattice.MergeConflictException;
+import convex.lattice.TimestampedFormat;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.Root;
 import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLPath;
@@ -34,6 +39,32 @@ public class DLFSOwnershipTest {
 
 	private static DLFSRegion author() {
 		return DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,ALICE::signData,CLOCK);
+	}
+
+	/** A separate backup register can use the existing drive root directly. */
+	@Test void replicateOneDriveUsingItsOwnTimestampAndNoExtraContainer() throws Exception {
+		var now=new AtomicReference<>(CVMLong.ONE);
+		var drive=DLFSDrives.create(now::get).createDrive("home");
+		var format=TimestampedFormat.<AVector<ACell>>existing(node ->
+			DLFSNode.isValidNodeShallow(node) && DLFSNode.isDirectory(node)?DLFSNode.getUTime(node):null);
+		var publisher=new KeyOwnedIndex<>(new Root<>(),format);
+		var backup=new KeyOwnedIndex<>(new Root<>(),format);
+		var owner=ALICE.getAccountKey();
+		publisher.mergeAt(ALICE.signData(drive.value()),owner);
+		backup.merge(publisher.value());
+		var initial=backup.get(owner);
+		var draft=publisher.timestampedDraft(owner,ALICE::signData,format,() -> fail("extra stamp"),drive::rebind);
+		now.set(CVMLong.TWO);
+		var fs=draft.component().fileSystem();
+		Files.writeString(fs.getPath("/file"),"private");
+		var snapshot=draft.signedValue();
+		assertSame(draft.component().value(),snapshot.getValue());
+		assertEquals(CVMLong.TWO,DLFSNode.getUTime(snapshot.getValue()));
+		assertSame(initial,publisher.get(owner));
+		draft.sync();
+		backup.merge(publisher.value());
+		backup.mergeAt(initial,owner);
+		assertSame(snapshot,backup.get(owner));
 	}
 
 	@Test void draftBatchesFileAndRegistryEditsUntilTheOwnerNeedsASignature() throws Exception {

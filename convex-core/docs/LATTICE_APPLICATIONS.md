@@ -676,6 +676,51 @@ Use the wrapper for incoming envelopes. Its signed lattice verifies and merges
 them. The child is for local operations. To bind an existing signed destination
 directly, use `new SignedWrapper<>(rule, destination, signer, factory)`.
 
+### Timestamped publication
+
+`ATimestampedComponent` stamps changed writes to a live record. Use a
+`TimestampedDraft` to batch edits to an arbitrary child. The standard
+`mapFormat()` and `indexFormat()` keep `:timestamp` in the record itself,
+with the ordering defined by [CAD045](https://docs.convex.world/docs/cad/lattice_apps).
+For example, a profile can keep its name and timestamp at the same level.
+
+```java
+var format = ATimestampedComponent.mapFormat();
+var owners = new KeyOwnedIndex<>(storage, format);
+var draft = owners.timestampedDraft(keyPair.getAccountKey(), keyPair::signData,
+    format, clock, MapComponent<Keyword, ACell>::new);
+draft.component().put(Keyword.intern("name"), Strings.create("Ada"));
+var snapshot = draft.signedValue();  // private, optional
+draft.sync();                        // publish to the owner's slot
+```
+
+For unsigned storage use `ATimestampedComponent.draft(storage, format, clock,
+factory)`. In both cases the factory binds the child directly to the supplied
+working cursor. Child edits, nested forks and transactions work on the child's
+value. The child's own operations may maintain their own clocks.
+
+`TimestampedFormat<R,V>` describes the complete record `R` and the child's
+working value `V`. Choose the format to match the application's existing data.
+
+| Factory | Child edits | How the record gets its timestamp |
+| --- | --- | --- |
+| `identity(timestamp, stamp)` | The record itself | The stamp function returns an updated record in the same layout |
+| `existing(timestamp)` | The record itself | The child already maintains it. The outer clock is unused and may be null |
+| `create(timestamp, read, publish)` | A value projected from a record | `publish(previous, value, time)` rebuilds the record, preserving unrelated fields |
+
+The timestamp extractor returns an integer cell in the signed 64-bit range,
+or nil to reject the record. It must check any structure required for admission.
+An owner collection using this format verifies the envelope and selects a
+complete record by timestamp. A replica never runs the projection, publisher
+or child reconciliation. Equal timestamps keep the held envelope.
+
+`record()` prepares a private record. A signed draft also offers
+`signedValue()`. Sync reconciles against the current destination using the
+child's policy before stamping and signing. An unchanged preparation can be
+reused while the key remains authorised. A failed publication leaves the
+destination and working edits intact. Clearing to nil removes the local
+record. To replicate a deletion, publish a timestamped empty record.
+
 ### Clocks and admission
 
 Clocks apply to local writes. Incoming values retain their signed timestamps;

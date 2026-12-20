@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Publish signed snapshots using an application's existing timestamp and record layout. ([Timestamped publication](convex-core/docs/LATTICE_APPLICATIONS.md#timestamped-publication))
 - Merge concurrent edits to hash maps and Indexes with `mergeThreeWay`, preserving stored keys and explicit nils. ([Cursor reconciliation](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
 - Support forks and transactions in custom local-state components. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
 - Let MCP server embedders stream a long tool call and act on cancellations. ([CAD041](https://docs.convex.world/docs/cad/mcp#extensibility))

@@ -3,11 +3,13 @@ package convex.lattice;
 import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import convex.core.data.ACell;
 import convex.core.data.AMap;
 import convex.core.data.MapEntry;
 import convex.core.data.SignedData;
+import convex.core.data.prim.CVMLong;
 import convex.core.util.Utils;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.SignedCursor;
@@ -219,6 +221,14 @@ public abstract class AOwnedMap<K extends ACell,V extends ACell,M extends AMap<K
 			Function<V,SignedData<V>> signer,Function<AForkableCursor<V>,C> factory) {
 		SignedLattice<V> rule=rule(owner);
 		return new SignedWrapper<>(rule,slot(rule),signer,factory);
+	}
+
+	/** Opens a private child draft that stamps and signs only at the owner boundary. */
+	public <T extends ACell,C extends ALatticeComponent<T>> TimestampedDraft<V,T,C> timestampedDraft(K owner,
+			Function<V,SignedData<V>> signer,TimestampedFormat<V,T> format,Supplier<CVMLong> clock,
+			Function<AForkableCursor<T>,C> factory) {
+		var rule=rule(owner);
+		return new TimestampedDraft<>(rule,slot(rule),signer,format,clock,factory);
 	}
 
 	/**
