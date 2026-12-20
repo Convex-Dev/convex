@@ -365,6 +365,22 @@ components they route, which also retains their cached NIO views. Isolated work 
 `app.drives(owner).fork()` or `app.drives(owner).drive(name).fork()` and explicitly
 syncs the temporary component when its changes should merge back.
 
+For a private batch that can also produce a signed snapshot, use
+`DLFSRegion.draftDrives(owner)`. The draft retains the region's clock, blob
+persister and signing policy. File edits and drive operations stay unsigned.
+
+```java
+var draft = app.dlfs().draftDrives(myKeyPair.getAccountKey());
+var home = draft.component().getOrCreateDrive("home").fileSystem();
+Files.writeString(home.getPath("/example.txt"), "hello");
+var snapshot = draft.signedValue(); // optional, leaves the region unchanged
+draft.sync();                       // publish into the region
+```
+
+Syncing a file system or the drive collection leaves the batch private.
+Wrapper sync reuses the snapshot's signature if the reconciled payload is
+unchanged and the signer remains authorised.
+
 Large channel writes checkpoint blob data through the host `AStore` every 16 MiB.
 The component hierarchy supplies that store to each drive's file system. This replaces eligible direct references with
 store-backed soft references, but does not sync the cursor or choose retained GC

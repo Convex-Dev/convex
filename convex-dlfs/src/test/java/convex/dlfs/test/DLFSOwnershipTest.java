@@ -35,6 +35,48 @@ public class DLFSOwnershipTest {
 		return DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,ALICE::signData,CLOCK);
 	}
 
+	@Test void draftBatchesFileAndRegistryEditsUntilTheOwnerNeedsASignature() throws Exception {
+		var signatures=new AtomicInteger();
+		var region=DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,value -> {
+			signatures.incrementAndGet();
+			return ALICE.signData(value);
+		},CLOCK);
+		var owner=ALICE.getAccountKey();
+		var draft=region.draftDrives(owner);
+		var drives=draft.component();
+		var drive=drives.createDrive("home");
+		var fs=drive.fileSystem();
+		Files.writeString(fs.getPath("/first"),"first");
+		Files.writeString(fs.getPath("/second"),"second");
+		fs.sync();
+		drives.execute(batch -> batch.createDrive("archive"));
+		drives.sync();
+		assertEquals(CLOCK.get(),DLFSNode.getUTime(drive.value()));
+		assertEquals(0,signatures.get());
+		assertNull(region.get(owner));
+
+		var snapshot=draft.signedValue();
+		assertNull(region.get(owner));
+		assertEquals(1,signatures.get());
+		draft.sync();
+		assertSame(snapshot,region.get(owner));
+		assertEquals(1,signatures.get());
+		var live=region.drives(owner);
+		assertNotNull(live.drive("archive"));
+		assertNotEquals(live.drive("home").location(),drive.location());
+		assertEquals("second",Files.readString(live.drive("home").fileSystem().getPath("/second")));
+
+		var concurrent=region.draftDrives(owner);
+		concurrent.component().createDrive("other");
+		concurrent.sync();
+		Files.writeString(fs.getPath("/third"),"third");
+		assertEquals(2,signatures.get());
+		draft.sync();
+		assertEquals(3,signatures.get(),"sign only the reconciled registry");
+		assertNotNull(live.drive("other"));
+		assertEquals("third",Files.readString(live.drive("home").fileSystem().getPath("/third")));
+	}
+
 	@Test void relayReusesEnvelopesButOnlyAnAuthorCanCombineDivergentFiles() throws Exception {
 		var left=author();
 		Files.writeString(left.drives(ALICE.getAccountKey()).createDrive("home")

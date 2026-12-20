@@ -16,6 +16,7 @@ import convex.core.data.prim.CVMLong;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
 import convex.lattice.OwnedMap;
+import convex.lattice.SignedWrapper;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.fs.DLFSLattice;
@@ -100,6 +101,16 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 	public DLFSDrives drives(ACell owner) {
 		var drivesCursor=authoringCursor(owner,value -> signer==null?null:signer.apply(owner,value));
 		return new DLFSDrives(drivesCursor,persister,location.child(owner),clock,files);
+	}
+
+	/**
+	 * Opens a private batch of edits to one owner's drives. File and registry
+	 * operations stay unsigned. The wrapper can sign a private snapshot on request
+	 * or publish the reconciled registry into this region on sync.
+	 */
+	public SignedWrapper<AHashMap<AString,AVector<ACell>>,DLFSDrives> draftDrives(ACell owner) {
+		return draft(owner,value -> signer==null?null:signer.apply(owner,value),
+			cursor -> new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,files));
 	}
 
 	/** Creates isolated working state with the same ownership and authoring policy. */
