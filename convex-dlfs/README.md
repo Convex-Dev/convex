@@ -55,6 +55,10 @@ implementation 'world.convex:convex-dlfs:0.8.20'
 
 ## Usage
 
+Use `DLFSDrive.create()` for an anonymous drive. Call `drive.setIdentity(ownerDID, name)`
+to name it later. See [unsigned drive records](docs/DLFS_DESIGN.md#unsigned-drive-records)
+for snapshots, independent copies, signing and mounted drives.
+
 ### Run a WebDAV server
 
 The module has a standalone entry point which composes the full lattice application

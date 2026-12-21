@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Create anonymous DLFS drives, assign an owner and name later, and edit independent copies. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
 - Publish signed snapshots using an application's existing timestamp and record layout. ([Timestamped publication](convex-core/docs/LATTICE_APPLICATIONS.md#timestamped-publication))
 - Merge concurrent edits to hash maps and Indexes with `mergeThreeWay`, preserving stored keys and explicit nils. ([Cursor reconciliation](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
 - Support forks and transactions in custom local-state components. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
@@ -20,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `DLFSDrive.value()` now returns the whole drive record. Use `drive.root()` for the directory node. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
 - Let components reconcile concurrent edits in transactions and forks independently of incoming delivery, including for signed values. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md#ownership-and-authoring))
 - Avoid trial writes and redundant lookups when updating lattice paths, including resolved JSON paths. ([Cursor paths](convex-core/docs/LATTICE_CURSOR_DESIGN.md#atomic-operations-and-paths))
 - Collect map and Index keys with a single tree traversal. ([Benchmarks](convex-benchmarks/README.md#map-key-traversal))

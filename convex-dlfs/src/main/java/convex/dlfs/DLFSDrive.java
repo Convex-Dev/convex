@@ -1,120 +1,218 @@
 package convex.dlfs;
 
 import java.io.IOException;
+import java.util.Objects;
 import java.util.function.Supplier;
 
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
-import convex.core.store.Persister;
+import convex.core.data.Keyword;
 import convex.core.data.prim.CVMLong;
-import convex.lattice.cursor.Cursors;
+import convex.core.store.Persister;
+import convex.core.util.Utils;
 import convex.lattice.ALatticeComponent;
+import convex.lattice.MergeConflictException;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.ProjectionCursor;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFSLocation;
+import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLFileSystem;
 import convex.lattice.fs.impl.DLFSLocal;
 
 /**
- * Component for one named DLFS drive.
+ * A working copy of one unsigned {@link DLFSDriveRecord}. The optional owner
+ * and name are data. Signing and acceptance of another party's version belong
+ * to the enclosing application. {@link #value()} is an immutable snapshot.
  *
- * <p>The component supplies its cursor and persister to a local NIO adapter.
- * Streamed writes checkpoint blob branches through the persister, if one was
- * supplied, so large files do not accumulate on the heap; without one file data
- * stays in memory until the containing root is published. {@link #fork()} creates
- * a temporary working component, sharing the persister, whose changes remain isolated until
- * explicitly synced.</p>
+ * <p>The filesystem edits only the root directory. A registered drive edits
+ * its existing CAD028 slot directly. Its name and any owner DID are derived
+ * from the registry. Use {@link #copy()} for independent edits to that identity.</p>
  */
-public final class DLFSDrive extends ALatticeComponent<AVector<ACell>> implements AutoCloseable, TransactionalComponent<AVector<ACell>,DLFSDrive> {
-
-	private final AString name;
+public final class DLFSDrive extends ALatticeComponent<AHashMap<Keyword,ACell>>
+		implements AutoCloseable,TransactionalComponent<AHashMap<Keyword,ACell>,DLFSDrive> {
 	private final Persister persister;
 	private final DLFSLattice lattice;
 	private final DLFSLocation location;
 	private final HostedFileSystem fileSystem;
 
-	DLFSDrive(AString name, AForkableCursor<AVector<ACell>> cursor, Persister persister, DLFSLocation location,
+	/** Creates an anonymous, in-memory drive. */
+	public static DLFSDrive create() {
+		return create(Utils::getCurrentTimestampCell);
+	}
+
+	/** Creates an anonymous drive with one reading of the supplied clock. */
+	public static DLFSDrive create(Supplier<CVMLong> clock) {
+		var root=DLFSNode.createDirectory(Objects.requireNonNull(clock.get()));
+		return connect(Cursors.root(DLFSDriveRecord.create(root)),null,clock);
+	}
+
+	/** Opens an independent working copy of an immutable drive snapshot. */
+	public static DLFSDrive fromRecord(AHashMap<Keyword,ACell> record) {
+		return wrap(Cursors.root(record));
+	}
+
+	/** Opens an existing record on the supplied storage. */
+	public static DLFSDrive wrap(AForkableCursor<AHashMap<Keyword,ACell>> storage) {
+		return connect(storage,null,Utils::getCurrentTimestampCell);
+	}
+
+	/** Binds an existing record directly, with optional incremental blob persistence. */
+	public static DLFSDrive connect(AForkableCursor<AHashMap<Keyword,ACell>> storage,Persister persister,
+			Supplier<CVMLong> clock) {
+		if (!DLFSDriveRecord.isValid(storage.getOrDefault(null))) throw new IllegalArgumentException("Invalid drive record");
+		return new DLFSDrive(storage,persister,DLFSLocation.at(storage),clock,
+			DLFSLattice.withClock(clock,DLFSLattice.DEFAULT_MAX_FUTURE_TIMESTAMP_SKEW));
+	}
+
+	DLFSDrive(AForkableCursor<AHashMap<Keyword,ACell>> storage,Persister persister,DLFSLocation location,
 			Supplier<CVMLong> clock,DLFSLattice lattice) {
-		super(cursor);
-		this.name=name;
+		super(storage);
 		this.persister=persister;
 		this.location=location;
 		this.lattice=lattice;
-		this.fileSystem=new HostedFileSystem(this,clock);
+		// A live registry already stores the directory. Keep map construction off
+		// its file access path. A private record shares the filesystem operation's
+		// clock reading and updates both fields in the same atomic write.
+		AForkableCursor<AVector<ACell>> directory=storage instanceof RegistryDriveCursor slot?slot.directory:
+			ProjectionCursor.create(storage,DLFSDriveRecord::root,
+				(record,root) -> DLFSDriveRecord.withRoot(record,root,DLFSNode.getUTime(root)));
+		this.fileSystem=new HostedFileSystem(this,directory,clock);
 	}
 
-	/** Returns this drive's name within its owner's drive map. */
+	/** The immutable CAD028 directory node, independent of the drive's identity. */
+	public AVector<ACell> root() {
+		return fileSystem.getCursor().get();
+	}
+
+	/** The claimed owner DID or null. */
+	public AString owner() {
+		return (AString)value().get(DLFSDriveRecord.OWNER);
+	}
+
+	/** The name within the owner's namespace, or null for an unnamed drive. */
 	public String name() {
-		return name.toString();
+		AString name=(AString)value().get(DLFSDriveRecord.NAME);
+		return name==null?null:name.toString();
 	}
 
-	/** This component's working root and logical region/owner/drive path. */
+	/** Timestamp of the current drive version. */
+	public CVMLong timestamp() {
+		return DLFSDriveRecord.timestamp(value());
+	}
+
+	/** Assigns or clears the owner claim, preserving the name. */
+	public void setOwner(AString owner) {
+		DLFSDriveRecord.checkOwner(owner);
+		storage.updateAndGet(record -> identify(record,owner,(AString)record.get(DLFSDriveRecord.NAME)));
+	}
+
+	/** Assigns or clears the name, preserving the owner claim. */
+	public void setName(String name) {
+		AString checked=DLFSDriveRecord.checkedName(name);
+		storage.updateAndGet(record -> identify(record,(AString)record.get(DLFSDriveRecord.OWNER),checked));
+	}
+
+	/** Sets both fields atomically. Null removes the corresponding field. */
+	public void setIdentity(AString owner,String name) {
+		DLFSDriveRecord.checkOwner(owner);
+		AString checked=DLFSDriveRecord.checkedName(name);
+		storage.updateAndGet(record -> identify(record,owner,checked));
+	}
+
+	private AHashMap<Keyword,ACell> identify(AHashMap<Keyword,ACell> record,AString owner,AString name) {
+		if (Utils.equals(owner,record.get(DLFSDriveRecord.OWNER)) && Utils.equals(name,record.get(DLFSDriveRecord.NAME))) return record;
+		if (storage instanceof RegistryDriveCursor) throw new IllegalStateException("Registry controls drive identity");
+		return DLFSDriveRecord.withIdentity(record,owner,name).assoc(DLFSDriveRecord.TIMESTAMP,now());
+	}
+
+	private CVMLong now() { return Objects.requireNonNull(fileSystem.getClock().get()); }
+
+	/** This working root and its logical path. */
 	public DLFSLocation location() { return location; }
 
-	/** Returns the NIO filesystem view backed by this component's cursor. */
-	public DLFileSystem fileSystem() {
-		return fileSystem;
-	}
+	/** NIO view over this drive, retained across changes of identity. */
+	public DLFileSystem fileSystem() { return fileSystem; }
 
-	/** Returns true while this component's NIO view remains open. */
-	public boolean isOpen() {
-		return fileSystem.isOpen();
-	}
+	public boolean isOpen() { return fileSystem.isOpen(); }
 
-	/**
-	 * Creates an isolated temporary drive component. The filesystem still checkpoints
-	 * through the same persister, while logical changes require explicit {@link #sync()},
-	 * which merges with {@link DLFSLattice}, to reach the long-lived drive cursor.
-	 */
-	public DLFSDrive fork() {
-		return rebind(storage.fork());
-	}
+	/** An independent writable copy sharing the immutable snapshot and persister, with no sync destination. */
+	public DLFSDrive copy() { return rebind(Cursors.root(value())); }
 
-	@Override
-	public void close() throws IOException {
-		fileSystem.close();
-	}
+	/** A private draft that reconciles with this drive on sync. */
+	@Override public DLFSDrive fork() { return rebind(storage.fork()); }
 
-	/** NIO boundary retaining component-aware fork behaviour. */
+	@Override public void close() throws IOException { fileSystem.close(); }
+
 	private static final class HostedFileSystem extends DLFSLocal {
 		private final DLFSDrive drive;
 
-		HostedFileSystem(DLFSDrive drive,Supplier<CVMLong> clock) {
-			super(DLFS.provider(),drive.name(),drive.cursor(),drive.persister,drive.location,clock);
+		HostedFileSystem(DLFSDrive drive,AForkableCursor<AVector<ACell>> root,Supplier<CVMLong> clock) {
+			super(DLFS.provider(),null,root,drive.persister,drive.location,clock);
 			this.drive=drive;
 		}
 
 		@Override public void merge(AVector<ACell> incoming) {
 			checkOpen();
-			drive.cursor().updateAndGet(own -> drive.lattice.merge(own,incoming));
+			if (!DLFSNode.isValidNodeShallow(incoming) || !DLFSNode.isDirectory(incoming)) return;
+			if (drive.storage instanceof RegistryDriveCursor slot) {
+				slot.directory.updateAndGet(own -> drive.lattice.merge(own,incoming));
+				return;
+			}
+			drive.storage.updateAndGet(record -> {
+				var root=DLFSDriveRecord.root(record);
+				var merged=drive.lattice.merge(root,incoming);
+				return Utils.equals(root,merged)?record:DLFSDriveRecord.withRoot(record,merged,drive.now());
+			});
 		}
+
 		@Override public DLFSLocal clone() {
 			checkOpen();
-			return drive.rebind(Cursors.root(drive.value())).fileSystem;
+			return drive.copy().fileSystem;
 		}
+
 		@Override public void sync() {
 			checkOpen();
 			drive.sync();
 		}
 
-		@Override
-		public DLFSLocal fork() {
+		@Override public DLFSLocal fork() {
 			checkOpen();
 			return drive.fork().fileSystem;
 		}
 	}
 
-	@Override
-	public DLFSDrive rebind(AForkableCursor<AVector<ACell>> cursor) {
-		return new DLFSDrive(name,cursor,persister,DLFSLocation.at(cursor),fileSystem.getClock(),lattice);
+	@Override public DLFSDrive rebind(AForkableCursor<AHashMap<Keyword,ACell>> cursor) {
+		return new DLFSDrive(cursor,persister,DLFSLocation.at(cursor),fileSystem.getClock(),lattice);
 	}
 
-	/** Reconciles this component's draft using its domain merge rule. */
-	@Override
-	protected AVector<ACell> reconcile(AVector<ACell> own,AVector<ACell> other) {
-		return lattice.merge(own,other);
+	// Treat owner and name as a pair. Never manufacture an identity from two
+	// concurrent changes. Files can still reconcile across a one-sided rename.
+	@Override protected AHashMap<Keyword,ACell> reconcile(AHashMap<Keyword,ACell> base,
+			AHashMap<Keyword,ACell> own,AHashMap<Keyword,ACell> other) {
+		if (Utils.equals(own,base)) return other;
+		if (Utils.equals(other,base)) return own;
+		if (own==null || other==null) throw new MergeConflictException("Drive removed during editing");
+		var mine=attributes(own);
+		var theirs=attributes(other);
+		var selected=own;
+		if (!Utils.equals(mine,theirs)) {
+			var before=base==null?null:attributes(base);
+			if (Utils.equals(mine,before)) selected=other;
+			else if (!Utils.equals(theirs,before)) throw new MergeConflictException("Conflicting drive identities");
+		}
+		var merged=lattice.merge(base==null?null:DLFSDriveRecord.root(base),DLFSDriveRecord.root(own),DLFSDriveRecord.root(other));
+		if (Utils.equals(merged,DLFSDriveRecord.root(selected))) return selected;
+		if (Utils.equals(mine,theirs) && Utils.equals(merged,DLFSDriveRecord.root(other))) return other;
+		return DLFSDriveRecord.withRoot(selected,merged,now());
+	}
+
+	private static AHashMap<Keyword,ACell> attributes(AHashMap<Keyword,ACell> record) {
+		return record.dissoc(DLFSDriveRecord.ROOT).dissoc(DLFSDriveRecord.TIMESTAMP);
 	}
 }

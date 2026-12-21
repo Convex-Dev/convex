@@ -213,9 +213,9 @@ explicit test/demo mode; it maintains a process-local
 | Rename | `renameDrive(identity, old, new)` | Atomic under the manager lock |
 | Seed | `seedDrive(identity, name, fs)` | Unconditional `put` (for testing) |
 
-Standalone drives use `DLFS.createLocal()`. The hosted constructor accepts
-`DLFSDrives`; each drive is then a descended component and cursor into a
-`MapLattice<DLFSLattice>`.
+Use `DLFSDrive.create()` for a standalone component or `DLFS.createLocal()` for
+just a local NIO filesystem. The hosted constructor accepts `DLFSDrives` and
+opens a view of the registered directory for each drive.
 
 ### Request Flow
 
@@ -436,6 +436,65 @@ The low-level standalone `DLFSLocal` API retains its legacy context-based clock;
 component-backed adapters use the explicit supplier instead.
 
 ## API
+
+### Unsigned drive records
+
+A drive can start anonymously, acquire a name and owner, and keep its open
+files throughout. The immutable snapshot returned by `DLFSDrive.value()` is
+an `AHashMap<Keyword,ACell>`. Code that used the previous vector value should
+call `drive.root()`. The component's storage, sync result and transaction
+drafts now use the complete record.
+
+| Field | Meaning |
+|---|---|
+| `:root` | Required [CAD028](https://docs.convex.world/docs/cad/dlfs) directory node |
+| `:timestamp` | Required 64-bit integer giving the drive version time |
+| `:owner` | Optional canonical base [DID](https://docs.convex.world/docs/cad/did) |
+| `:name` | Optional drive name |
+
+```java
+var drive = DLFSDrive.create();
+var fs = drive.fileSystem();
+Files.writeString(fs.getPath("/readme"), "First draft");
+var anonymous = drive.value();
+drive.setIdentity(DID.forKey(keyPair.getAccountKey()), "notes");
+var signed = keyPair.signData(drive.value());
+var copy = DLFSDrive.fromRecord(signed.getValue());
+Files.writeString(copy.fileSystem().getPath("/readme"), "Revised draft");
+```
+
+`setName(String)` and `setOwner(AString)` also work independently. Passing null
+removes that field. Changing identity preserves the directory and file hashes.
+A filesystem edit shares the operation's timestamp. A changed identity or a
+new version combining concurrent edits takes the application clock as given.
+Supply a clock that advances between versions when receivers need to order them.
+
+`copy()` creates an independent working copy sharing the same immutable data.
+`fork()` instead publishes back to its source on sync. Concurrent filesystem edits
+use DLFS reconciliation. A one-sided identity change survives concurrent file
+edits. Competing changes to the owner and name pair fail with
+`MergeConflictException` and preserve both working versions.
+
+Use `DLFSDrive.wrap(cursor)` for an existing record or
+`DLFSDrive.connect(cursor, persister, clock)` for explicit blob checkpointing and
+time. A read-only mount can use `DLFSDrive.wrap(Cursors.root(snapshot).readOnly())`.
+To adopt an existing directory, call `DLFSDrive.fromRecord(DLFSDriveRecord.create(root))`.
+Record validation checks the directory header without traversing its descendants.
+
+The owner and name identify the subject. Anyone can edit an independent copy and
+sign their own version. Before accepting a version for a particular drive, check
+the record's owner and name against the intended identity and verify the signer
+under the [owner rule](https://docs.convex.world/docs/cad/lattice_auth).
+The [signed draft example](../../convex-core/docs/LATTICE_APPLICATIONS.md#timestamped-publication)
+shows how to batch edits and sign only on request or sync.
+
+The published `:fs` registry still stores directories and drive tombstones in the
+signed owner map. A registered drive derives its name from the slot, its timestamp
+from the directory and its owner from the registry key when available. Public
+keys give `did:key`, account addresses give numeric `did:convex` DIDs, and
+canonical DIDs pass through. Other local owner keys leave the DID absent.
+Rename through the registry or take a detached copy to change identity freely.
+The registry signature covers the owner map as before.
 
 ### Factory Methods
 

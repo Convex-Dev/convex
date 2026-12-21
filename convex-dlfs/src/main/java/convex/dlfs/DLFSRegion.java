@@ -6,15 +6,19 @@ import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import convex.auth.did.DID;
+import convex.core.cvm.Address;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.SignedData;
+import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
+import convex.lattice.LatticeContext;
 import convex.lattice.OwnedMap;
 import convex.lattice.SignedWrapper;
 import convex.lattice.TransactionalComponent;
@@ -97,10 +101,18 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 		return new DLFSRegion(cursor,persister,DLFSLocation.at(cursor),verifier,signer,clock,maxFutureSkew);
 	}
 
+	// Do not invent DIDs for application-specific owner keys.
+	private static AString ownerDID(ACell owner) {
+		if (owner instanceof AString did) return DID.isCanonicalBase(did)?did:null;
+		if (owner instanceof Address address) return Strings.create("did:convex:"+address.longValue());
+		AccountKey key=LatticeContext.ownerAccountKey(owner);
+		return key==null?null:DID.forKey(key);
+	}
+
 	/** Opens an unsigned drive-map view through this region's one signing boundary. */
 	public DLFSDrives drives(ACell owner) {
 		var drivesCursor=authoringCursor(owner,value -> signer==null?null:signer.apply(owner,value));
-		return new DLFSDrives(drivesCursor,persister,location.child(owner),clock,files,payloadReconciler);
+		return new DLFSDrives(drivesCursor,persister,location.child(owner),ownerDID(owner),clock,files,payloadReconciler);
 	}
 
 	/**
@@ -110,7 +122,7 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 	 */
 	public SignedWrapper<AHashMap<AString,AVector<ACell>>,DLFSDrives> draftDrives(ACell owner) {
 		return draft(owner,value -> signer==null?null:signer.apply(owner,value),
-			cursor -> new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,files,payloadReconciler));
+			cursor -> new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),ownerDID(owner),clock,files,payloadReconciler));
 	}
 
 	/** Creates isolated working state with the same ownership and authoring policy. */

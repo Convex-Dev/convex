@@ -10,18 +10,22 @@ import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 
+import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
-import convex.core.data.AVector;
+import convex.core.data.AHashMap;
+import convex.core.data.AString;
+import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Ref;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
-import convex.dlfs.DLFSDrives;
+import convex.dlfs.DLFSDrive;
+import convex.dlfs.DLFSDriveRecord;
 import convex.dlfs.DLFSRegion;
-import convex.lattice.KeyOwnedIndex;
 import convex.lattice.MergeConflictException;
+import convex.lattice.OwnedMap;
 import convex.lattice.TimestampOrder;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.Root;
@@ -41,15 +45,19 @@ public class DLFSOwnershipTest {
 		return DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,ALICE::signData,CLOCK);
 	}
 
-	/** A separate backup register can use the existing drive root directly. */
-	@Test void replicateOneDriveUsingItsOwnTimestampAndNoExtraContainer() throws Exception {
+	/** A separate backup register can sign an entire drive record with its own timestamp. */
+	@Test void replicateOneDriveUsingItsOwnTimestamp() throws Exception {
 		var now=new AtomicReference<>(CVMLong.ONE);
-		var drive=DLFSDrives.create(now::get).createDrive("home");
-		var order=new TimestampOrder<AVector<ACell>>(node ->
-			DLFSNode.isValidNodeShallow(node) && DLFSNode.isDirectory(node)?DLFSNode.getUTime(node):null);
-		var publisher=new KeyOwnedIndex<>(new Root<>(),order);
-		var backup=new KeyOwnedIndex<>(new Root<>(),order);
-		var owner=ALICE.getAccountKey();
+		var drive=DLFSDrive.create(now::get);
+		var owner=DID.forKey(ALICE.getAccountKey());
+		var name=Strings.create("home");
+		drive.setIdentity(owner,"home");
+		var order=new TimestampOrder<AHashMap<Keyword,ACell>>(record ->
+			DLFSDriveRecord.isValid(record) && owner.equals(record.get(DLFSDriveRecord.OWNER))
+				&& name.equals(record.get(DLFSDriveRecord.NAME))?DLFSDriveRecord.timestamp(record):null);
+		var publisher=new OwnedMap<AString,AHashMap<Keyword,ACell>>(new Root<>(),order,
+			(subject,key) -> owner.equals(subject) && ALICE.getAccountKey().equals(key));
+		var backup=publisher.rebind(new Root<>());
 		publisher.mergeAt(ALICE.signData(drive.value()),owner);
 		backup.merge(publisher.value());
 		var initial=backup.get(owner);
@@ -60,11 +68,15 @@ public class DLFSOwnershipTest {
 		Files.writeString(fs.getPath("/file"),"private");
 		var snapshot=draft.signedValue();
 		assertSame(draft.component().value(),snapshot.getValue());
-		assertEquals(CVMLong.TWO,DLFSNode.getUTime(snapshot.getValue()));
+		assertEquals(CVMLong.TWO,DLFSDriveRecord.timestamp(snapshot.getValue()));
 		assertSame(initial,publisher.get(owner));
 		draft.sync();
 		backup.merge(publisher.value());
 		backup.mergeAt(initial,owner);
+		var newer=snapshot.getValue().assoc(DLFSDriveRecord.TIMESTAMP,CVMLong.create(3));
+		backup.mergeAt(BOB.signData(newer),owner);
+		backup.mergeAt(ALICE.signData(newer.assoc(DLFSDriveRecord.NAME,Strings.create("wrong"))),owner);
+		backup.mergeAt(ALICE.signData(newer.assoc(DLFSDriveRecord.OWNER,DID.forKey(BOB.getAccountKey()))),owner);
 		assertSame(snapshot,backup.get(owner));
 	}
 
@@ -84,7 +96,7 @@ public class DLFSOwnershipTest {
 		fs.sync();
 		drives.execute(batch -> batch.createDrive("archive"));
 		drives.sync();
-		assertEquals(CLOCK.get(),DLFSNode.getUTime(drive.value()));
+		assertEquals(CLOCK.get(),DLFSNode.getUTime(drive.root()));
 		assertEquals(0,signatures.get());
 		assertNull(region.get(owner));
 
@@ -235,10 +247,10 @@ public class DLFSOwnershipTest {
 		var time=new AtomicReference<>(CVMLong.create(100));
 		var region=DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,ALICE::signData,time::get);
 		var drive=region.drives(ALICE.getAccountKey()).createDrive("home");
-		assertEquals(time.get(),DLFSNode.getUTime(drive.value()));
+		assertEquals(time.get(),DLFSNode.getUTime(drive.root()));
 		time.set(CVMLong.create(125));
 		Files.createDirectory(drive.fileSystem().getPath("/original-clock"));
-		assertEquals(time.get(),DLFSNode.getUTime(drive.value()));
+		assertEquals(time.get(),DLFSNode.getUTime(drive.root()));
 		// The NIO adapter owns the same explicit clock policy for its derived views.
 		var replacement=new AtomicReference<>(CVMLong.create(150));
 		((DLFSLocal)drive.fileSystem()).setClock(replacement::get);

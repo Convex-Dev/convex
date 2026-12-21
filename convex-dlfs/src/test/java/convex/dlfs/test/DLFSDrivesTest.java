@@ -86,7 +86,7 @@ public class DLFSDrivesTest {
 		assertNotNull(recreated);
 		assertNotSame(old,recreated);
 		assertFalse(Files.exists(recreated.fileSystem().getPath("/old.txt")));
-		assertEquals(time,DLFSNode.getUTime(recreated.value()));
+		assertEquals(time,DLFSNode.getUTime(recreated.root()));
 		stored.updateAndGet(own->DLFSDrives.LATTICE.merge(own,tombstone));
 		assertEquals(DLFSDrives.DriveStatus.LIVE,drives.driveStatus("home"));
 	}
@@ -107,7 +107,7 @@ public class DLFSDrivesTest {
 			var time=CVMLong.create(123);
 			var drives=DLFSDrives.connect(host.cursor(),host.store(),() -> time);
 			var drive=drives.getOrCreateDrive("home");
-			assertEquals(time,DLFSNode.getUTime(drive.value()));
+			assertEquals(time,DLFSNode.getUTime(drive.root()));
 		}
 	}
 

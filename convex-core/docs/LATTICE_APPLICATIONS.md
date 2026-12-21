@@ -679,13 +679,19 @@ directly, use `new SignedWrapper<>(rule, destination, signer, factory)`.
 ### Timestamped publication
 
 If the application already maintains a timestamp, supply a reader. For example,
-a backup of one DLFS drive can use the timestamp on the existing root vector.
+a backup of one named DLFS drive can use the timestamp on its drive record.
+Here the backup accepts only the given DID, key and drive name.
 
 ```java
-var order = new TimestampOrder<AVector<ACell>>(node ->
-    DLFSNode.isValidNodeShallow(node) && DLFSNode.isDirectory(node)
-        ? DLFSNode.getUTime(node) : null);
-var owners = new KeyOwnedIndex<>(storage, order);
+var publicKey = keyPair.getAccountKey();
+var owner = DID.forKey(publicKey);
+var name = Strings.create("home");
+var order = new TimestampOrder<AHashMap<Keyword, ACell>>(record ->
+    DLFSDriveRecord.isValid(record) && owner.equals(record.get(DLFSDriveRecord.OWNER))
+        && name.equals(record.get(DLFSDriveRecord.NAME))
+        ? DLFSDriveRecord.timestamp(record) : null);
+var owners = new OwnedMap<AString, AHashMap<Keyword, ACell>>(storage, order,
+    (subject, key) -> owner.equals(subject) && publicKey.equals(key));
 var draft = owners.draft(owner, keyPair::signData, drive::rebind);
 ```
 

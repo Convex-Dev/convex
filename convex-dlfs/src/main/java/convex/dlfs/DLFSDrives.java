@@ -40,6 +40,7 @@ public final class DLFSDrives extends AMapComponent<AString, AVector<ACell>, AHa
 	public static final MapLattice<AString, AVector<ACell>> LATTICE=
 		MapLattice.create(DLFSLattice.INSTANCE);
 
+	private final AString owner;
 	private final Persister persister;
 	private final Supplier<CVMLong> clock;
 	private final DLFSLattice files;
@@ -55,9 +56,10 @@ public final class DLFSDrives extends AMapComponent<AString, AVector<ACell>, AHa
 		return MapLattice.create(files);
 	}
 
-	DLFSDrives(AForkableCursor<AHashMap<AString, AVector<ACell>>> cursor,Persister persister,DLFSLocation location,
+	DLFSDrives(AForkableCursor<AHashMap<AString, AVector<ACell>>> cursor,Persister persister,DLFSLocation location,AString owner,
 			Supplier<CVMLong> clock,DLFSLattice files,ThreeWayMerge<AHashMap<AString,AVector<ACell>>> registryReconciler) {
 		super(cursor);
+		this.owner=owner;
 		this.persister=persister;
 		this.location=location;
 		this.clock=clock;
@@ -104,7 +106,7 @@ public final class DLFSDrives extends AMapComponent<AString, AVector<ACell>, AHa
 			Persister persister,Supplier<CVMLong> clock) {
 		if (cursor==null) throw new IllegalArgumentException("Drives cursor must not be null");
 		var files=DLFSLattice.withClock(clock,DLFSLattice.DEFAULT_MAX_FUTURE_TIMESTAMP_SKEW);
-		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,files,reconciliation(files));
+		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),null,clock,files,reconciliation(files));
 	}
 
 	/** Creates an isolated temporary multi-drive working component. */
@@ -124,7 +126,7 @@ public final class DLFSDrives extends AMapComponent<AString, AVector<ACell>, AHa
 				return null;
 			}
 			if (existing!=null && existing.isOpen()) return existing;
-			return new DLFSDrive(key,entry(key),persister,location.child(key),clock,files);
+			return new DLFSDrive(new RegistryDriveCursor(entry(key),owner,key),persister,location.child(key),clock,files);
 		});
 	}
 
@@ -321,7 +323,7 @@ public final class DLFSDrives extends AMapComponent<AString, AVector<ACell>, AHa
 	}
 	@Override
 	public DLFSDrives rebind(AForkableCursor<AHashMap<AString, AVector<ACell>>> cursor) {
-		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,files,registryReconciler);
+		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),owner,clock,files,registryReconciler);
 	}
 
 	/** Reconciles this component's draft using its domain merge rule. */
