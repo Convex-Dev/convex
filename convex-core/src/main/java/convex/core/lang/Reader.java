@@ -2,6 +2,7 @@ package convex.core.lang;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PushbackReader;
 
 import convex.core.cvm.Syntax;
 import convex.core.data.ACell;
@@ -50,6 +51,24 @@ public class Reader {
 	 */
 	public static AList<ACell> readAll(String source) {
 		return AntlrReader.readAll(source);
+	}
+
+	/**
+	 * Reads the next form from a stream, leaving everything after it unread. Call
+	 * repeatedly to read forms as they arrive, for example from a console or socket.
+	 *
+	 * <p>Whitespace, comments and forms discarded with {@code #_} are skipped. Blocks until
+	 * the form is complete, which takes one following character (such as a newline) or the
+	 * end of the stream. The parts of a path such as {@code foo/bar} must be adjacent. Line
+	 * numbers in parse errors are relative to the start of the form.</p>
+	 *
+	 * @param source Source to read from. Use the same instance for each call.
+	 * @return Form read (may be nil)
+	 * @throws java.io.EOFException If the stream ends with no more forms
+	 * @throws ParseException If the next form is invalid or incomplete
+	 */
+	public static ACell readOne(PushbackReader source) throws IOException {
+		return AntlrReader.readOne(source);
 	}
 
 	/**

@@ -1,7 +1,9 @@
 package convex.core.lang.reader;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PushbackReader;
 import java.util.ArrayList;
 import java.util.NoSuchElementException;
 
@@ -538,6 +540,17 @@ public class AntlrReader {
 		
 		ArrayList<ACell> top=listener.popList();
 		return Lists.create(top);
+	}
+
+	/**
+	 * Reads one form and leaves the rest of the source unread.
+	 * See {@link convex.core.lang.Reader#readOne(PushbackReader)}.
+	 */
+	public static ACell readOne(PushbackReader source) throws IOException {
+		AList<ACell> forms=readAll(FormScanner.scan(source));
+		if (forms.isEmpty()) throw new EOFException("No more forms to read");
+		if (forms.count()>1) throw new ParseException("Expected whitespace or a delimiter after form: "+truncate(RT.toString(forms.get(0))));
+		return forms.get(0);
 	}
 
 	static ParseTree getParseTree(String input) {

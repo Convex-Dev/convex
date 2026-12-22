@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Let applications on one host view a region another application merges, and use it in their own forks and transactions. ([Composition and sharing](convex-core/docs/LATTICE_APPLICATIONS.md#composition-and-sharing))
 - Add `ComponentChecks`, which tests a lattice component's merge and reconcile against the rules every component keeps. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
 - Let any lattice component save its working copy before publishing it, and release saved data from memory. ([Retention, durability and networking](convex-core/docs/LATTICE_APPLICATIONS.md#retention-durability-and-networking))
+- Read Convex Lisp from a stream one form at a time with `Reader.readOne`. ([#438](https://github.com/Convex-Dev/convex/issues/438))
 
 ### Changed
 
