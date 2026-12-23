@@ -22,9 +22,9 @@ a change must not reopen. Staking economics and operator concerns are in
 - **Two clocks, never conflated**: consensus time (state, advanced only by
   confirmed blocks) and the peer's wall clock (policy input only).
 - **Backdating is a validity rule, forward-dating is a confirmation policy.**
-  Blocks older than consensus time minus 15 minutes are invalid; blocks beyond
-  the peer's wall clock plus a small allowance are never invalid, but honest
-  peers refuse to confirm past them until their clocks catch up.
+  Blocks older than consensus time minus 15 minutes are invalid; blocks dated
+  ahead of the peer's wall clock are never invalid, but honest peers refuse to
+  confirm past them until their clocks catch up. There is no allowance.
 - **Belief merge ignores Orders dated beyond the peer's own clock**, so gossip
   timestamps cannot win tie-breaks.
 - **Front-running by the submitting peer is by design**; the mitigation is
@@ -114,7 +114,7 @@ once.
 **Stage (i), confirmation clamp (safety).** After `updateConsensus` computes the
 peer's consensus points, each level's point is clamped so it never exceeds the
 longest Block prefix whose timestamps all lie within the *horizon*, the wall
-clock plus `MAX_BLOCK_FORWARD` (a clock-skew allowance of tens of seconds),
+clock plus `MAX_BLOCK_FORWARD` (zero: there is no clock-skew allowance),
 floored at the previous point so nothing is ever retracted. The horizon is the
 first out-of-window Block scanned from the front; no timestamp ordering is
 assumed. Because each level needs 2/3 effective stake at the level below and
@@ -250,6 +250,7 @@ state is at risk:
 | Forward bound: validity or confirmation policy? | **Policy**, in belief merge. A wall-clock-dependent validity rule breaks replay determinism. |
 | Stage (ii): sort the tail, or partition it? | **Stable partition.** A timestamp sort makes claimed time the ordering key and enables timestamp-driven front-running within the backdate window. |
 | Symmetric with the backdate bound? | **No.** Backdate is state-time-relative and lenient; forward is wall-clock-relative and tight. Different questions, different sides of the boundary. |
+| How much forward allowance? | **None.** A Block is confirmed only once the confirming peer's clock has reached its timestamp. A proposer gains nothing by dating a Block later than the moment it reaches other peers, so the reward is for accurate time. A peer whose clock runs fast has its own Blocks held for the difference. |
 | Hard deterministic forward backstop? | **No.** It reintroduces the determinism hazard for no gain: the clamp already prevents early execution, and a backstop could invalidate a legitimately delayed Block on replay. |
 | Can the clamp stall consensus? | **Honestly, no**: it is monotone and floored at the current point. Under attack, stage (i) alone queues Blocks behind an out-of-window one; stage (ii) removes that wedge. |
 

@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Confirm a block only once a peer's own clock has reached its timestamp, with no allowance for blocks dated ahead. ([Consensus](convex-core/docs/CONSENSUS.md#forward-dating-two-stage-confirmation-policy))
 - `DLFSDrive.value()` now returns the whole drive record. Use `drive.root()` for the directory node. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
 - Let components reconcile concurrent edits in transactions and forks independently of incoming delivery, including for signed values. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md#ownership-and-authoring))
 - Avoid trial writes and redundant lookups when updating lattice paths, including resolved JSON paths. ([Cursor paths](convex-core/docs/LATTICE_CURSOR_DESIGN.md#atomic-operations-and-paths))
