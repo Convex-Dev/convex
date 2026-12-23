@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Persist the full tree in `MemoryStore` before replacing the root. An incomplete update leaves the previous root available. ([CAD048](https://docs.convex.world/docs/cad/stores#root))
 - Relay and receive [private point messages](convex-p2p/docs/POINTS_OF_PRESENCE.md#private-bodies) with ciphertexts larger than 4 KiB.
 - Preserve concurrent edits when a fork cannot sign the combined value during sync. ([Ownership and authoring](convex-core/docs/LATTICE_APPLICATIONS.md#ownership-and-authoring))
 - Prevent transaction commits and fork syncs from restoring deleted entries or turning removed regions into stored nil. ([Cursor publication](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))

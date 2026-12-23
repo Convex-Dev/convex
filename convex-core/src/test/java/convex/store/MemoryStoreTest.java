@@ -1,10 +1,13 @@
 package convex.store;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -20,6 +23,7 @@ import convex.core.data.ACell;
 import convex.core.data.AMap;
 import convex.core.data.AVector;
 import convex.core.data.Blob;
+import convex.core.data.BlobTree;
 import convex.core.data.Cells;
 import convex.core.data.Format;
 import convex.core.data.Hash;
@@ -31,6 +35,7 @@ import convex.core.data.Sets;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.exceptions.BadFormatException;
+import convex.core.exceptions.MissingDataException;
 import convex.core.store.MemoryStore;
 import convex.test.Samples;
 
@@ -248,6 +253,49 @@ public class MemoryStoreTest {
 
 			assertEquals(data, ms.getRootData());
 			assertEquals(data.getHash(), ms.getRootHash());
+			assertTrue(ms.getRootRef().isPersisted());
+
+			ms.setRootData(null);
+			assertEquals(Hash.NULL_HASH,ms.getRootHash());
+			assertNull(ms.getRootData());
+			assertTrue(ms.getRootRef().isPersisted());
+		}
+	}
+
+	@Test
+	public void testRootPersistsNestedBlobChunks() throws IOException {
+		try (MemoryStore ms=new MemoryStore()) {
+			Blob flat=Blob.createRandom(new Random(42),2*Blob.CHUNK_LENGTH);
+			var root=ms.setRootData(Vectors.of(flat));
+			assertTrue(root.isPersisted());
+			assertEquals(root,ms.getRootRef());
+			AVector<ACell> stored=ms.getRootData();
+			var tree=assertInstanceOf(BlobTree.class,stored.get(0));
+			assertArrayEquals(flat.getBytes(),tree.getBytes());
+			// The two-branch tree fits inside the root. Its chunks need their own entries.
+			assertTrue(tree.isEmbedded());
+			for (int i=0;i<2;i++) {
+				assertTrue(ms.refForHash(flat.getChunk(i).getHash()).isPersisted());
+			}
+		}
+	}
+
+	@Test
+	public void testIncompleteRootCanBeRetriedAfterAcquisition() throws Exception {
+		try (MemoryStore ms=new MemoryStore()) {
+			ms.setRootData(CVMLong.ONE);
+			Blob child=Blob.createRandom(new Random(123),256);
+			AVector<ACell> complete=Vectors.of(child);
+			// Decode only the root cell so the branch still needs to be fetched.
+			ACell partial=ms.decode(complete.getEncoding());
+			var failure=assertThrows(MissingDataException.class,() -> ms.setRootData(partial));
+			assertEquals(child.getHash(),failure.getMissingHash());
+			assertEquals(CVMLong.ONE,ms.getRootData());
+			assertFalse(ms.refForHash(complete.getHash()).isPersisted());
+
+			Cells.persist(child,ms);
+			assertTrue(ms.setRootData(partial).isPersisted());
+			assertEquals(complete,ms.getRootData());
 		}
 	}
 }
