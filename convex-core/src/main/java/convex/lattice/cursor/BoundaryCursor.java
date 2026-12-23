@@ -34,6 +34,8 @@ public final class BoundaryCursor<V extends ACell> extends AForkableCursor<V> {
 
 	private final AForkableCursor<V> source;
 
+	@Override public boolean isReadOnly() { return source.isReadOnly(); }
+
 	/** Writes through this boundary hold the read side; a claim holds the write side. */
 	private final ReentrantReadWriteLock lock;
 

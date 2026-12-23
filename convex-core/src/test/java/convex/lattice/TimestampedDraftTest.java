@@ -25,6 +25,7 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
 import convex.test.Persisters;
 
@@ -70,6 +71,8 @@ class TimestampedDraftTest {
 		for (int i=0;i<10_000;i++) child.put(NAME,CVMLong.create(i));
 		child.sync();
 		draft.persist(Persisters.UNCHANGED);
+		var frozen=draft.snapshot();
+		assertSame(child.value(),frozen.value());
 		assertEquals(0,ticks.get());
 		assertEquals(0,signs.get());
 		assertFalse(child.containsKey(TS));
@@ -88,6 +91,8 @@ class TimestampedDraftTest {
 		draft.sync();
 		assertEquals(2,ticks.get());
 		assertEquals(2,signs.get());
+		assertEquals(Maps.of(NAME,CVMLong.create(9999)),frozen.value());
+		assertThrows(ReadOnlyCursorException.class,() -> frozen.put(NAME,NAME));
 		assertTrue(owners.get(OWNER).checkSignature());
 	}
 

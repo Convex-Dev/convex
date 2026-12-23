@@ -2,6 +2,7 @@ package convex.lattice.fs;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.ClosedFileSystemException;
 import java.util.function.Function;
 
 import convex.core.data.ACell;
@@ -11,15 +12,33 @@ import convex.lattice.cursor.ATransformCursor;
 import convex.lattice.cursor.ReadOnlyCursorException;
 
 /**
- * A directory component mounted as a filesystem. V is the backing application's
+ * A mountable directory component. V is the backing application's
  * state. The entry describes what the mount exposes at that version.
  */
 public abstract class ADLFSDrive<V extends ACell> extends ADLFSMountedEntry<V> implements AutoCloseable {
+	private volatile DLFileSystem files;
+	private volatile boolean closed;
+
 	protected ADLFSDrive(AForkableCursor<V> storage,Function<V,? extends DLFSSnapshot> projection) {
 		super(storage,projection);
 	}
 
-	public abstract DLFileSystem fileSystem();
+	/** Construct this binding's NIO adapter on first use. */
+	protected abstract DLFileSystem createFileSystem();
+
+	/** Existing adapter, or null if no filesystem has been requested. */
+	protected final DLFileSystem mountedFileSystem() { return files; }
+
+	public final DLFileSystem fileSystem() {
+		var current=files;
+		return current==null?mount():current;
+	}
+
+	private synchronized DLFileSystem mount() {
+		if (closed) throw new ClosedFileSystemException();
+		if (files==null) files=createFileSystem();
+		return files;
+	}
 
 	@Override public final DLPath path() { return fileSystem().getRoot(); }
 	@Override protected final ADLFSDrive<V> drive() { return this; }
@@ -51,9 +70,15 @@ public abstract class ADLFSDrive<V extends ACell> extends ADLFSMountedEntry<V> i
 
 	@Override public abstract ADLFSDrive<V> rebind(AForkableCursor<V> cursor);
 
-	@Override public ADLFSDrive<V> snapshotComponent() { return rebind(storage.snapshot()); }
+	@Override public ADLFSDrive<V> snapshot() { return rebind(storage.snapshot()); }
 
-	public boolean isOpen() { return fileSystem().isOpen(); }
+	public boolean isOpen() {
+		var current=files;
+		return current==null?!closed:current.isOpen();
+	}
 
-	@Override public void close() throws IOException { fileSystem().close(); }
+	@Override public synchronized void close() throws IOException {
+		closed=true;
+		if (files!=null) files.close();
+	}
 }

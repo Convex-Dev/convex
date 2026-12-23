@@ -51,7 +51,7 @@ public class SignedComponentTest {
 		new SetComponent<>(second.cursor()).add(CVMLong.TWO);
 		assertNull(notebook.cursor().get());
 		first.sync();
-		var frozen=notebook.snapshotComponent();
+		var frozen=notebook.snapshot();
 		second.sync();
 		assertEquals(Sets.of(1),frozen.value());
 		assertEquals(Sets.of(1,2),notebook.cursor().get());

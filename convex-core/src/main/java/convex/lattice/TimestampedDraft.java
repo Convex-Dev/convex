@@ -57,10 +57,21 @@ public final class TimestampedDraft<R extends ACell,C extends ALatticeComponent<
 		super(storage);
 		this.publication=publication;
 		this.factory=factory;
-		var local=storage.workingView();
-		component=Objects.requireNonNull(factory.apply(local));
-		if (component.storage()!=local) throw new IllegalArgumentException("Bind the component directly to the supplied cursor");
+		component=bind(storage.workingView());
 	}
+
+	private C bind(AForkableCursor<R> local) {
+		C component=Objects.requireNonNull(factory.apply(local));
+		if (component.storage()!=local) throw new IllegalArgumentException("Bind the component directly to the supplied cursor");
+		return component;
+	}
+
+	/**
+	 * Capture the working component alone. The publication baseline, prepared
+	 * record and signing destination belong to the live draft. Rebinding the
+	 * draft itself would let subsequent syncs change the snapshot's record.
+	 */
+	@Override public C snapshot() { return bind(storage.snapshot()); }
 
 	/** Edits to the private record do not invoke the publication clock or signer. */
 	public C component() { return component; }

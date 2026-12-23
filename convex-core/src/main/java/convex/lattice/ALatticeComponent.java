@@ -66,7 +66,7 @@ public abstract class ALatticeComponent<V extends ACell> {
 	/**
 	 * Makes this component's counterpart over the supplied working storage: the same
 	 * domain operations and configuration on a different cursor. {@link #fork()},
-	 * {@link #snapshotComponent()} and each transaction attempt call it. Bind the
+	 * {@link #snapshot()} and each transaction attempt call it. Bind the
 	 * cursor directly, without forking it.
 	 *
 	 * <p>Only the cursor's value commits or publishes, so the counterpart keeps there
@@ -95,12 +95,15 @@ public abstract class ALatticeComponent<V extends ACell> {
 	 * <p>The default covers state derived from this one binding. If other
 	 * mutable sources contribute to the result, override this method to capture
 	 * them too or refuse the operation. Independent sources need their own
-	 * coordination if the caller requires a single point in time.</p>
+	 * coordination if the caller requires a single point in time. In particular,
+	 * lazy reads must derive from the captured state even after the original
+	 * component is edited, published or closed. A store-backed value still
+	 * needs its data retained and accessible.</p>
 	 *
 	 * @return The component bound to the captured state
 	 * @throws UnsupportedOperationException If rebinding is unsupported
 	 */
-	public ALatticeComponent<V> snapshotComponent() {
+	public ALatticeComponent<V> snapshot() {
 		return rebind(storage.snapshot());
 	}
 

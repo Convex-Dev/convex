@@ -11,16 +11,15 @@ import convex.lattice.cursor.AForkableCursor;
  * Share only the filesystem with readers allowed to see just the projection.
  */
 public final class DLFSView<V extends ACell> extends ADLFSDrive<V> {
-	private final DLFileSystem files;
-
 	public DLFSView(AForkableCursor<V> source,Function<V,? extends DLFSSnapshot> projection) {
 		super(source.readOnly(),projection);
-		files=DLFS.mount(this::snapshot);
 	}
 
-	@Override public DLFileSystem fileSystem() { return files; }
+	@Override protected DLFileSystem createFileSystem() { return DLFS.mount(this::entry); }
 
-	@Override public DLFSView<V> snapshotComponent() { return rebind(storage.snapshot()); }
+	@Override public boolean isReadOnly() { return true; }
+
+	@Override public DLFSView<V> snapshot() { return rebind(storage.snapshot()); }
 
 	@Override public DLFSView<V> rebind(AForkableCursor<V> cursor) {
 		return new DLFSView<>(cursor,projection);

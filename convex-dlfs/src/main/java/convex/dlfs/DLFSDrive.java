@@ -22,7 +22,6 @@ import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.ATransformCursor;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.ProjectionCursor;
-import convex.lattice.cursor.ReadOnlyCursor;
 import convex.lattice.fs.ADLFSDrive;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSEntry;
@@ -48,7 +47,8 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 	private final Persister persister;
 	private final DLFSLattice lattice;
 	private final DLFSLocation location;
-	private final HostedFileSystem fileSystem;
+	private final AForkableCursor<AVector<ACell>> directory;
+	private final Supplier<CVMLong> initialClock;
 
 	/** Creates an anonymous, in-memory drive. */
 	public static DLFSDrive create() {
@@ -88,16 +88,16 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 		// A live registry already stores the directory. Keep map construction off
 		// its file access path. A private record shares the filesystem operation's
 		// clock reading and updates both fields in the same atomic write.
-		AForkableCursor<AVector<ACell>> directory=cursor() instanceof RegistryDriveCursor slot?slot.directory:
+		this.directory=cursor() instanceof RegistryDriveCursor slot?slot.directory:
 			new DirectoryCursor(cursor());
-		this.fileSystem=new HostedFileSystem(this,directory,clock);
+		this.initialClock=Objects.requireNonNull(clock);
 	}
 
 	private static final class DirectoryCursor extends ATransformCursor<AVector<ACell>,AHashMap<Keyword,ACell>> {
 		DirectoryCursor(AForkableCursor<AHashMap<Keyword,ACell>> record) { super(record); }
 
 		@Override protected AVector<ACell> view(AHashMap<Keyword,ACell> record) {
-			return DLFSDriveRecord.root(record);
+			return record==null?null:DLFSDriveRecord.root(record);
 		}
 
 		@Override protected AHashMap<Keyword,ACell> write(AHashMap<Keyword,ACell> record,AVector<ACell> root) {
@@ -124,12 +124,12 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 			keys[2*i]=CVMLong.create(DLFSNode.POS_DIR);
 			keys[2*i+1]=path.getCVMName(i);
 		}
-		return fileSystem.getCursor().path(keys);
+		return directory.path(keys);
 	}
 
 	/** The immutable CAD028 directory node, independent of the drive's identity. */
 	public AVector<ACell> root() {
-		return fileSystem.getCursor().get();
+		return directory.get();
 	}
 
 	/** The claimed owner DID or null. */
@@ -173,13 +173,20 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 		return DLFSDriveRecord.withIdentity(record,owner,name).assoc(DLFSDriveRecord.TIMESTAMP,now());
 	}
 
-	private CVMLong now() { return Objects.requireNonNull(fileSystem.getClock().get()); }
+	private Supplier<CVMLong> clock() {
+		var mounted=(HostedFileSystem)mountedFileSystem();
+		return mounted==null?initialClock:mounted.getClock();
+	}
+
+	private CVMLong now() { return Objects.requireNonNull(clock().get()); }
 
 	/** This working root and its logical path. */
 	public DLFSLocation location() { return location; }
 
 	/** NIO view over this drive, retained across changes of identity. */
-	@Override public DLFileSystem fileSystem() { return fileSystem; }
+	@Override protected DLFileSystem createFileSystem() { return new HostedFileSystem(this,directory,initialClock); }
+
+	@Override public boolean isReadOnly() { return storage.isReadOnly(); }
 
 	/**
 	 * Mounts one live directory as a separate read-only filesystem. The view's
@@ -187,11 +194,12 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 	 * is removed or recreated. Mounts have independent lifetimes.
 	 */
 	public DLFSView<AVector<ACell>> subtree(String path) throws IOException {
+		var fileSystem=fileSystem();
 		var base=fileSystem.getPath(path).toAbsolutePath().normalize();
 		var node=fileSystem.getNode(base);
 		if (node==null) throw new NoSuchFileException(path);
 		if (!DLFSNode.isDirectory(node)) throw new NotDirectoryException(path);
-		var selected=ProjectionCursor.create(fileSystem.getCursor(),root -> {
+		var selected=ProjectionCursor.create(directory,root -> {
 			try {
 				var current=DLFSNode.resolveNode(root,base);
 				return DLFSNode.isDirectory(current)?current:null;
@@ -205,8 +213,8 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 	/** An independent writable copy sharing the immutable snapshot and persister, with no sync destination. */
 	public DLFSDrive copy() { return rebind(Cursors.root(value())); }
 
-	/** A detached read-only drive, including its identity and a separate NIO mount. */
-	@Override public DLFSDrive snapshotComponent() { return rebind(storage.snapshot()); }
+	/** Capture the whole record, including identity. NIO is mounted only on demand. */
+	@Override public DLFSDrive snapshot() { return rebind(storage.snapshot()); }
 
 	/** A private draft that reconciles with this drive on sync. */
 	@Override public DLFSDrive fork() { return rebind(storage.fork()); }
@@ -219,7 +227,7 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 			this.drive=drive;
 		}
 
-		@Override public boolean isReadOnly() { return drive.storage instanceof ReadOnlyCursor<?>; }
+		@Override public boolean isReadOnly() { return drive.isReadOnly(); }
 
 		@Override public void merge(AVector<ACell> incoming) {
 			checkOpen();
@@ -237,7 +245,7 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 
 		@Override public DLFSLocal clone() {
 			checkOpen();
-			return drive.copy().fileSystem;
+			return (DLFSLocal)drive.copy().fileSystem();
 		}
 
 		@Override public void sync() {
@@ -247,12 +255,12 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 
 		@Override public DLFSLocal fork() {
 			checkOpen();
-			return drive.fork().fileSystem;
+			return (DLFSLocal)drive.fork().fileSystem();
 		}
 	}
 
 	@Override public DLFSDrive rebind(AForkableCursor<AHashMap<Keyword,ACell>> cursor) {
-		return new DLFSDrive(cursor,persister,DLFSLocation.at(cursor),fileSystem.getClock(),lattice);
+		return new DLFSDrive(cursor,persister,DLFSLocation.at(cursor),clock(),lattice);
 	}
 
 	// Treat owner and name as a pair. Never manufacture an identity from two

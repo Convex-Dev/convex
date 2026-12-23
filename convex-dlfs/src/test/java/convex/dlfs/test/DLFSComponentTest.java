@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -51,6 +52,7 @@ import convex.lattice.LatticeHost;
 import convex.lattice.MapComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.LazyCursor;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLFileSystem;
 import convex.lattice.fs.DLPath;
@@ -140,10 +142,18 @@ public class DLFSComponentTest {
 			assertEquals(java.util.List.of(Keywords.FS,key.getAccountKey(),Strings.create("home")),first.location().path());
 			var source=first.fileSystem().getPath("/source");
 			Files.writeString(source,"same working drive");
+			var historical=app.snapshot();
 			assertTrue(Files.isSameFile(source,second.fileSystem().getPath("/source")));
 			Files.move(source,second.fileSystem().getPath("/target"),StandardCopyOption.ATOMIC_MOVE);
 			assertEquals("same working drive",Files.readString(first.fileSystem().getPath("/target")));
 			assertFalse(first.fileSystem().isSameDrive(first.fork().fileSystem()));
+			try (var old=historical.drives(key.getAccountKey()).drive("home")) {
+				assertTrue(old.fileSystem().isReadOnly());
+				assertTrue(old.resolve("source").isReadOnly());
+				assertFalse(old.resolve("target").exists());
+				assertThrows(ReadOnlyCursorException.class,() -> old.resolve("source").delete());
+				assertEquals("same working drive",Files.readString(old.resolve("source").path()));
+			}
 		}
 	}
 

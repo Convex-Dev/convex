@@ -513,7 +513,7 @@ Absence in a partial view is not evidence that the corresponding data was delete
 
 ## Component snapshots
 
-Use `component.snapshotComponent()` for a read-only component over its
+Use `component.snapshot()` for a read-only component over its
 current working state, including unpublished edits. The default calls
 `rebind(storage.snapshot())`. It captures one storage value without a
 transaction, child sync, signature or persistence. The component rebuilds
@@ -525,12 +525,38 @@ domain API.
 Read-only applies to the captured storage. Rebinding can retain configuration
 such as a signer. A signed component can still sign the frozen payload when
 explicitly asked. For just the data, share the immutable value.
+`TimestampedDraft.snapshot()` returns its working child on fixed storage.
+The publication baseline and signing destination stay with the draft.
+Use `record()` or `signedValue()` on the draft to prepare a publication.
 
 The default covers children derived from the binding, including different
 paths in one root. Independent mutable sources need an override that captures
 them too. An enclosing component can coordinate those captures when
 required. A cursor snapshot by itself gives no ordering across roots.
 See [fixed snapshots](LATTICE_CURSOR_DESIGN.md#fixed-snapshots).
+
+### Keeping history
+
+Capture at the boundary you want to revisit. A working snapshot can include
+edits that will never be published. For an exact publication, keep the
+published value including any signed envelope. A later signature over the
+same payload cannot tell you which envelope was present at capture.
+
+An application that keeps a timeline can store a vector of version records
+under its retained root. Include the actual immutable values as children so
+unchanged branches are shared. A timestamp can repeat and the same content
+can recur. Use the position in the timeline or an application version ID
+to distinguish events. A hash identifies content but a hash stored as bytes
+doesn't retain that content.
+
+Capture alone gives no durability or garbage collection guarantee. Checkpoint
+the root containing the versions you need. On reopening, read the retained
+value from the open store and bind the corresponding component to
+`Cursors.immutable(value)`. A virtual view also needs the matching projection
+and configuration. Keep its reads independent of live services and clocks,
+or save the rendered output if exact reproduction requires it.
+See [CAD048](https://docs.convex.world/docs/cad/stores) and
+[CAD049](https://docs.convex.world/docs/cad/etch_gc).
 
 ## Forks and transactions
 

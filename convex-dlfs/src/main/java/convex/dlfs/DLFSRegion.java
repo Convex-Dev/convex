@@ -115,6 +115,9 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 		return new DLFSDrives(drivesCursor,persister,location.child(owner),ownerDID(owner),clock,files,payloadReconciler);
 	}
 
+	/** Capture all owner envelopes together, without reopening or signing individual drives. */
+	@Override public DLFSRegion snapshot() { return rebind(storage.snapshot()); }
+
 	/**
 	 * Opens a private batch of edits to one owner's drives. File and registry
 	 * operations stay unsigned. The wrapper can sign a private snapshot on request

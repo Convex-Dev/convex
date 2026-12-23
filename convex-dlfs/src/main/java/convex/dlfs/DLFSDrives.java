@@ -109,6 +109,9 @@ public final class DLFSDrives extends AMapComponent<AString, AVector<ACell>, AHa
 		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),null,clock,files,reconciliation(files));
 	}
 
+	/** Capture one owner's entire drive map from one read. */
+	@Override public DLFSDrives snapshot() { return rebind(storage.snapshot()); }
+
 	/** Creates an isolated temporary multi-drive working component. */
 	public DLFSDrives fork() {
 		return rebind(storage.fork());

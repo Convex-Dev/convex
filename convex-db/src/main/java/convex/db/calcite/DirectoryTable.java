@@ -45,7 +45,7 @@ public final class DirectoryTable extends AbstractTable implements ProjectableFi
 
 	@Override public Enumerable<Object[]> scan(DataContext context,List<RexNode> filters,int[] projects) {
 		var source=directory.get();
-		var root=source==null?null:source.snapshot();
+		var root=source==null?null:source.entry();
 		if (root==null) return Linq4j.emptyEnumerable();
 		if (!root.isDirectory()) throw new IllegalArgumentException("Expected a directory");
 		int[] columns=projects==null?new int[]{0,1,2,3,4}:projects;

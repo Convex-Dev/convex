@@ -479,7 +479,7 @@ edits. Competing changes to the owner and name pair fail with
 
 Use `DLFSDrive.wrap(cursor)` for an existing record or
 `DLFSDrive.connect(cursor, persister, clock)` for explicit blob checkpointing and
-time. A read-only mount can use `DLFSDrive.wrap(Cursors.root(snapshot).readOnly())`.
+time. Use `DLFSDrive.wrap(Cursors.immutable(record))` to reopen a fixed version.
 To adopt an existing directory, call `DLFSDrive.fromRecord(DLFSDriveRecord.create(root))`.
 Record validation checks the directory header without traversing its descendants.
 
@@ -502,8 +502,10 @@ The registry signature covers the owner map as before.
 
 `DLFSEntry` is the common file and directory API. A drive is the root
 `ADLFSMountedEntry`. Resolve a path once to keep a live handle to that name,
-even before the file exists. Each `snapshot()` returns an immutable
-`DLFSSnapshot` for the current version, or null for a missing name.
+even before the file exists. Calling `snapshot()` on a component returns
+a component fixed at the observed version. A missing name gives a component
+whose `exists()` stays false. Use `entry()` for just the immutable filesystem
+projection (`DLFSSnapshot`), or null for a missing name.
 Moving a file leaves the handle at its old path. Reusing that name makes the
 new file visible through the same handle.
 
@@ -511,7 +513,7 @@ new file visible through the same handle.
 var drive = DLFSDrive.create();
 var docs = drive.createDirectory("docs");
 var file = docs.createFile("notes");
-DLFSSnapshot before = file.snapshot();
+var before = file.snapshot();
 drive.execute(draft -> {
     var edit = draft.resolve("docs/notes");
     edit.setData(Blob.fromHex("6869"));
@@ -523,27 +525,45 @@ String text = Files.readString(file.path()); // "hi", while before is still empt
 A snapshot keeps its descendants even if the original name is deleted or
 the mount closes. It needs no parent. Store-backed data still needs an open
 store. A live entry can be read-only and continue to change. A snapshot
-always rejects edits, and its own `snapshot()` returns itself.
+rejects edits. Capturing it again preserves the version.
 
 Capture is an immediate read. It does not start a transaction, take an
 exclusive claim, sign or publish. A native directory shares its immutable
 node. A database view can capture its table state now and render a row only
 when its bytes are requested. Use `toNode()` for explicit export to CAD028.
 
-Use `drive.snapshotComponent()` when you also need the complete drive record,
-its owner and name, or a separate read-only NIO mount. The mount has its own
-lifetime. The lighter `drive.snapshot()` captures just the directory entry.
-For a bound path use `entry.snapshot()`. A path cannot rebind independently
-of the drive. Resolve it on the captured drive if you need its NIO operations.
+Choose the scope before capture. A file or directory snapshot contains the
+selected subtree without the parent drive or name. A drive snapshot includes
+the whole drive record with its owner and name. A registry snapshot fixes
+all of one owner's drives together. A region snapshot also keeps the signed
+envelopes. Derive related reads from the same snapshot when they must agree.
+
+Capture creates no NIO filesystem. Path operations mount a drive on demand.
+An individual directory snapshot can also be mounted as its own root.
 
 ```java
-try (var frozen = drive.snapshotComponent()) {
-    String text = Files.readString(frozen.resolve("docs/notes").path());
+var directory = docs.snapshot();
+try (var fs = DLFS.mount(() -> directory)) {
+    String note = Files.readString(fs.getPath("/notes"));
+}
+```
+
+For [durable history](../../convex-core/docs/LATTICE_APPLICATIONS.md#keeping-history)
+keep each selected `drive.snapshot().value()` reachable from the retained
+application root. To work from a previous version, use `frozen.copy()` on
+the captured drive. It starts an independent writable branch. Merging an
+old record into the current drive applies normal reconciliation and can
+preserve later edits and deletions.
+
+```java
+try (var frozen = DLFSDrive.wrap(Cursors.immutable(previousRecord));
+     var branch = frozen.copy()) {
+    Files.writeString(branch.resolve("docs/notes").path(), "revised");
 }
 ```
 
 Fork or transact on the drive and resolve entries on that working copy.
-An entry captured outside the callback still edits its original drive.
+A live entry bound outside the callback still edits its original drive.
 Ordinary edits wrap IO failures in `UncheckedIOException`. Streaming methods
 report `IOException`. Use a private fork for one-shot input because an
 optimistic transaction may retry its callback.
@@ -587,8 +607,11 @@ for retention and recovery.
 
 ### Read-only filesystem views
 
-`ADLFSDrive<V>` exposes a directory snapshot through `snapshot()` (also
-available as `entry()`) and a Java NIO filesystem through `fileSystem()`.
+`ADLFSDrive<V>` exposes the directory projection through `entry()` and
+a Java NIO filesystem through `fileSystem()`. Custom drive implementations
+provide `createFileSystem()` for the first mount and `rebind(cursor)` for a
+fresh binding. Derive all reads from the supplied cursor, including any
+children resolved later.
 The standard writable `DLFSDrive` keeps its
 record and native update path. A `DLFSView<V>` renders a cursor over any
 application state as a live read-only drive. For a single file or directory
@@ -640,8 +663,14 @@ or grant authority to edit the source.
 
 When adapting an earlier immutable `DLFSEntry` implementation, implement
 `DLFSSnapshot` and return `DLFSSnapshot` from `child(name)`. Use
-`DLFSSnapshot.PathResolver` for bulk lookups. Replace calls that expected
-a vector from `snapshot()` with `toNode()`. The stored format is unchanged.
+`DLFSSnapshot.PathResolver` for bulk lookups. The stored format is unchanged.
+
+| Earlier call | Current API |
+|---|---|
+| `component.snapshotComponent()` | `component.snapshot()` |
+| `file.snapshot()` for a nullable filesystem projection | `file.entry()` |
+| `file.snapshot()` for a native vector | `file.toNode()` |
+| `file.snapshot() == null` to check absence | `!file.exists()` or `!frozen.exists()` for a captured version |
 
 `DLFSEntry.of(node)` wraps a native [CAD028](https://docs.convex.world/docs/cad/dlfs)
 node and `toNode()` returns that same node, including tombstones and any

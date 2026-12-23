@@ -43,7 +43,7 @@ public final class ViewFileSystem extends DLFileSystem {
 	private DLFSSnapshot capture() throws IOException {
 		try {
 			var current=source.get();
-			var entry=current==null?null:current.snapshot();
+			var entry=current==null?null:current.entry();
 			if (entry!=null && !entry.isDirectory()) throw new NotDirectoryException("/");
 			return entry;
 		} catch (UncheckedIOException e) {

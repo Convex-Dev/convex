@@ -50,7 +50,7 @@ public class LatticeComponent<V extends ACell> extends ALatticeComponent<V> {
 	}
 
 	@Override
-	public LatticeComponent<V> snapshotComponent() {
+	public LatticeComponent<V> snapshot() {
 		return rebind(storage.snapshot());
 	}
 

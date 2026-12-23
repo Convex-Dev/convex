@@ -27,6 +27,30 @@ class DLFSEntryTest {
 	private static final AString A=Strings.create("a"), B=Strings.create("b");
 	private static final CVMLong TIME=CVMLong.create(123);
 
+	@Test void captureAndCloseNeedNoMountOrRendering() throws Exception {
+		var state=Cursors.root(A);
+		var renders=new AtomicInteger();
+		try (var source=new DLFSView<>(state,text -> {
+			renders.incrementAndGet();
+			return DLFSEntry.directory(Map.of(A,DLFSEntry.file(text.toBlob(),TIME)));
+		})) {
+			var frozen=source.snapshot();
+			state.set(B);
+			assertSame(A,frozen.value());
+			assertTrue(frozen.isReadOnly());
+			assertTrue(frozen.isOpen());
+			assertEquals(0,renders.get());
+			assertNull(source.mountedFileSystem());
+			assertEquals(A.toBlob(),frozen.entry().child(A).data());
+			assertNull(frozen.mountedFileSystem());
+			frozen.close();
+			assertNull(frozen.mountedFileSystem());
+			assertFalse(frozen.isOpen());
+			assertThrows(java.nio.file.ClosedFileSystemException.class,frozen::fileSystem);
+			assertTrue(source.isOpen());
+		}
+	}
+
 	@Test void compositionCapturesLiveChildrenOnceWithoutRenderingThem() {
 		var state=Cursors.root(A);
 		var captures=new AtomicInteger();

@@ -38,6 +38,8 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 
 	protected final ACursor<S> base;
 
+	@Override public boolean isReadOnly() { return base.isReadOnly(); }
+
 	protected ATransformCursor(ACursor<S> base) {
 		this.base=Objects.requireNonNull(base);
 	}

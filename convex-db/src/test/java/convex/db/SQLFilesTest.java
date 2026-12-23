@@ -20,6 +20,7 @@ import convex.db.lattice.SQLSchema;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSEntry;
+import convex.lattice.fs.DLFSEntryComponent;
 import convex.lattice.fs.DLFSSnapshot;
 import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLFSView;
@@ -30,16 +31,23 @@ class SQLFilesTest {
 		var users=Strings.create("users");
 		tables.createTable("users",new String[]{"id","name"});
 		tables.insert("users",1,"Ada");
-		DLFSSnapshot frozen;
+		DLFSView<?> frozen;
+		DLFSEntryComponent<?> table;
 		try (var drive=tables.asDrive()) {
 			assertTrue(drive.isReadOnly());
 			assertNull(drive.resolve("users/1.cvx").child(users));
 			frozen=drive.snapshot();
+			table=drive.resolve("users").snapshot();
 			tables.dropTable("users");
 			assertNull(drive.child(users));
 		}
-		var row=frozen.child(users).child(Strings.create("1.cvx"));
-		assertEquals(Strings.create("[1 \"Ada\"]").toBlob(),row.data());
+		try (frozen) {
+			var key=Strings.create("1.cvx");
+			var row=frozen.child(users).child(key);
+			assertEquals(Strings.create("[1 \"Ada\"]").toBlob(),row.data());
+			assertEquals(row.data(),table.child(key).data());
+			assertEquals(row.value(),table.resolve(key).value());
+		}
 	}
 
 	@Test void tableAndRowViewsAreLiveButOpenReadersKeepTheirSnapshot() throws Exception {

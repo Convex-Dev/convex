@@ -31,15 +31,17 @@ import convex.lattice.NoSuchPathException;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.MissingValueException;
 import convex.lattice.cursor.ReadOnlyCursorException;
+import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSCondition;
 import convex.lattice.fs.DLFSEntry;
+import convex.lattice.fs.DLFSEntryComponent;
 import convex.lattice.fs.DLFSSnapshot;
 import convex.lattice.fs.DLFSView;
 
 class DLFSMountedEntryTest {
 	@Test void detachedSnapshotSharesNativeStateAndSurvivesClosingItsParent() throws Exception {
 		var name=Strings.create("note");
-		DLFSSnapshot snapshot;
+		DLFSEntry snapshot;
 		try (var drive=DLFSDrive.create()) {
 			DLFSEntry directory=drive.createDirectory("docs");
 			assertFalse(directory.isReadOnly());
@@ -52,9 +54,17 @@ class DLFSMountedEntryTest {
 			assertEquals(Blob.fromHex("02"),directory.child(name).data());
 			directory.child(name).delete();
 			directory.delete();
-			assertNull(directory.snapshot());
+			assertFalse(directory.snapshot().exists());
+			assertNull(directory.entry());
 		}
 		assertEquals(Blob.fromHex("01"),snapshot.child(name).data());
+		DLFSEntryComponent<?> component=assertInstanceOf(DLFSEntryComponent.class,snapshot);
+		assertSame(component.child(name).value(),component.resolve(name).value());
+		assertFalse(component.resolve(Strings.create("missing")).exists());
+		assertThrows(NoSuchPathException.class,() -> component.resolve(Strings.create("..")));
+		try (var mounted=DLFS.mount(() -> snapshot)) {
+			assertArrayEquals(new byte[]{1},Files.readAllBytes(mounted.getPath("/note")));
+		}
 		assertThrows(ReadOnlyFileSystemException.class,snapshot::delete);
 		assertThrows(ReadOnlyFileSystemException.class,() -> snapshot.createFile("other"));
 		assertThrows(ReadOnlyFileSystemException.class,() -> snapshot.child(name).setMetadata(CVMLong.ONE));
@@ -63,11 +73,14 @@ class DLFSMountedEntryTest {
 	@Test void bindingFollowsTheNameAcrossNioEditsAndReplacement() throws Exception {
 		var drive=DLFSDrive.create();
 		var file=drive.resolve("docs/notes");
-		assertNull(file.snapshot());
+		var absent=file.snapshot();
+		assertFalse(absent.exists());
+		assertThrows(MissingValueException.class,absent::value);
 		assertFalse(file.exists());
 		assertThrows(MissingValueException.class,file::value);
 		var docs=drive.createDirectory("docs");
 		docs.createFile("notes");
+		assertFalse(absent.exists());
 		var first=file.snapshot();
 		assertSame(first.toNode(),file.value());
 		Files.writeString(file.path(),"changed");
@@ -140,7 +153,6 @@ class DLFSMountedEntryTest {
 			};
 		});
 		var dir=view.resolve("dir");
-		assertThrows(UnsupportedOperationException.class,dir::snapshotComponent);
 		assertEquals(0,captures.get());
 		var frozen=dir.snapshot();
 		assertTrue(frozen.isDirectory());

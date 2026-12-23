@@ -2,12 +2,13 @@ package convex.lattice.cursor;
 
 import java.util.Objects;
 import java.util.function.BinaryOperator;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 
 /**
- * A live {@link AForkableCursor#readOnly()} view or a fixed {@link ImmutableCursor}.
+ * A read-only view, a computation, or a fixed {@link ImmutableCursor}.
  * Every write is refused with {@link ReadOnlyCursorException} before an edit
  * function runs, even for an unchanged value. Persisting is a write too.
  * Paths, defaults and transformed views over this cursor write through it, so they
@@ -20,9 +21,25 @@ import convex.core.data.ACell;
  * @param <V> Value type
  */
 public abstract sealed class ReadOnlyCursor<V extends ACell> extends AForkableCursor<V>
-		permits ReadOnlyCursor.Live, ImmutableCursor {
+		permits ReadOnlyCursor.Live, ReadOnlyCursor.Computed, ImmutableCursor {
 
 	ReadOnlyCursor() {}
+
+	/**
+	 * Read a present value on demand, e.g. an expensive export of an immutable
+	 * view. Each read calls the supplier. Only a supplier over fixed inputs
+	 * gives a stable value. Calling snapshot() evaluates it once.
+	 */
+	public static <V extends ACell> ReadOnlyCursor<V> computed(Supplier<V> read) {
+		return new Computed<>(read);
+	}
+
+	static final class Computed<V extends ACell> extends ReadOnlyCursor<V> {
+		private final Supplier<V> read;
+		Computed(Supplier<V> read) { this.read=Objects.requireNonNull(read); }
+		@Override public V get() { return read.get(); }
+		@Override protected Claim claim() { throw new ReadOnlyCursorException(); }
+	}
 
 	static final class Live<V extends ACell> extends ReadOnlyCursor<V> {
 		private final AForkableCursor<V> source;
@@ -36,6 +53,7 @@ public abstract sealed class ReadOnlyCursor<V extends ACell> extends AForkableCu
 		@Override protected Claim claim() { return source.claim(); }
 	}
 
+	@Override public final boolean isReadOnly() { return true; }
 	@Override public AForkableCursor<V> readOnly() { return this; }
 
 	@Override public V getAndSet(V newValue) { throw new ReadOnlyCursorException(); }

@@ -16,6 +16,8 @@ public abstract class AView<T extends ACell> extends ACursor<T> {
 
 	protected final ACursor<T> source;
 
+	@Override public boolean isReadOnly() { return true; }
+
 	protected AView(ACursor<T> source) {
 		super();
 		this.source=source;

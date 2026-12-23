@@ -48,6 +48,11 @@ public class Cursors {
 		return new ImmutableCursor<>(value);
 	}
 
+	/** A fixed absent location, distinct from a present nil. */
+	public static <V extends ACell> ImmutableCursor<V> absent() {
+		return new ImmutableCursor<>(ACursor.MISSING);
+	}
+
 	/**
 	 * Creates a cached transformation cursor that combines a TimeCache with a Transformer.
 	 *

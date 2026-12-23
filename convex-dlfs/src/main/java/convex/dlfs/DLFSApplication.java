@@ -116,6 +116,9 @@ public class DLFSApplication extends Regions {
 		return rebuild.apply(cursor);
 	}
 
+	/** Capture the application root once for a consistent view across owners and drives. */
+	@Override public DLFSApplication snapshot() { return rebind(storage.snapshot()); }
+
 	@Override
 	public DLFSApplication fork() {
 		return (DLFSApplication)super.fork();

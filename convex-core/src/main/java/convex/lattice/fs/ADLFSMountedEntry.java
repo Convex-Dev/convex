@@ -135,14 +135,13 @@ public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryCompon
 
 		// Virtual directories can be arbitrarily large. Neither lookup nor a
 		// presence test should ask the component cursor to materialise a node.
-		@Override public DLFSSnapshot snapshot() {
+		@Override public DLFSSnapshot entry() {
 			try { return path.getFileSystem().entry(path); }
 			catch (IOException e) { throw new UncheckedIOException(e); }
 		}
 
-		// Refuse before reading storage, which could materialise an entire virtual tree.
-		@Override public DLFSEntryComponent<AVector<ACell>> snapshotComponent() {
-			throw new UnsupportedOperationException("Use snapshot() for the entry or snapshotComponent() on the drive");
+		@Override public DLFSEntryComponent<AVector<ACell>> snapshot() {
+			return capture(entry());
 		}
 
 		// A node alone cannot reconstruct the parent edit policy or its clock.

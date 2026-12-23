@@ -113,11 +113,19 @@ reconciliation. Ordinary paths and transforms over it only read on sync.
 
 ### Fixed snapshots
 
+`cursor.isReadOnly()` reports a write restriction through paths, transformed
+views and transaction boundaries. A fork can be writable even when its
+destination refuses publication.
+
 `cursor.readOnly()` follows its source. `cursor.snapshot()` takes a single
 read and returns an `ImmutableCursor` holding that version. A missing location
 stays absent, and a stored nil stays present. The cursor retains no source,
 parent path or publication destination. Capturing a fixed cursor returns it
-unchanged. Use `Cursors.immutable(value)` for a value already in hand.
+unchanged. Use `Cursors.immutable(value)` for a value already in hand and
+`Cursors.absent()` for a known missing location. A
+`ReadOnlyCursor.computed(supplier)` evaluates on each read. It can defer
+an expensive export of an immutable view. Its own `snapshot()` evaluates
+the supplier once and holds the resulting cell.
 
 ```java
 var live = root.readOnly();

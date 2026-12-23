@@ -14,6 +14,7 @@ import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
+import convex.lattice.NoSuchPathException;
 
 /**
  * A file or directory, live or captured. Names belong to the parent. An entry
@@ -23,11 +24,15 @@ import convex.core.data.prim.CVMLong;
  */
 public interface DLFSEntry {
 	/**
-	 * Capture the current version, or null for an absent name. The result must
-	 * stay immutable, including its children. This is a read, with no sync,
+	 * Capture this entry. A component stays bound to the observed version,
+	 * including absence. The result and its descendants must remain
+	 * immutable. This is a read, with no sync,
 	 * signing or implicit transaction across independent components.
 	 */
-	DLFSSnapshot snapshot();
+	DLFSEntry snapshot();
+
+	/** Immutable filesystem projection at this version, or null for an absent name. */
+	DLFSSnapshot entry();
 
 	boolean exists();
 	boolean isDirectory();
@@ -89,7 +94,7 @@ public interface DLFSEntry {
 				captured.put(name,frozen);
 			} else {
 				if (seen==null) seen=new IdentityHashMap<>();
-				if (!seen.containsKey(child)) seen.put(child,child.snapshot());
+				if (!seen.containsKey(child)) seen.put(child,child.entry());
 				var version=seen.get(child);
 				if (version!=null) captured.put(name,version);
 			}
@@ -99,6 +104,14 @@ public interface DLFSEntry {
 			@Override public Iterable<AString> names() { return children.keySet(); }
 			@Override public DLFSSnapshot child(AString name) { return children.get(name); }
 		};
+	}
+
+	static void requireName(AString[] request,int index,int end) {
+		try {
+			requireName(Objects.requireNonNull(request[index]));
+		} catch (IllegalArgumentException e) {
+			throw new NoSuchPathException(request,index,end);
+		}
 	}
 
 	static void requireName(AString name) {

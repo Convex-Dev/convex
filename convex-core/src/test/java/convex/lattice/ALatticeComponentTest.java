@@ -92,7 +92,7 @@ public class ALatticeComponentTest {
 		var a=Blob.fromHex("aa");
 		var b=Blob.fromHex("bb");
 		draft.add(a);
-		var frozen=assertInstanceOf(TestComponent.class,draft.snapshotComponent());
+		var frozen=assertInstanceOf(TestComponent.class,draft.snapshot());
 		assertSame(draft.value(),frozen.value());
 		assertTrue(live.value().isEmpty());
 		draft.add(b);

@@ -14,12 +14,14 @@ import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 
 /**
- * One immutable version of an entry. Descendants must come from the captured
- * state, even when looked up or rendered later. A snapshot needs no parent,
+ * Immutable filesystem projection returned by {@link DLFSEntry#entry()}.
+ * Descendants must come from the captured state, even when looked up
+ * or rendered later. A projection needs no parent,
  * mount or transaction. Store-backed cells still need their store.
  */
 public interface DLFSSnapshot extends DLFSEntry {
 	@Override default DLFSSnapshot snapshot() { return this; }
+	@Override default DLFSSnapshot entry() { return this; }
 	@Override default boolean exists() { return true; }
 
 	/** File bytes, or null for a directory. */

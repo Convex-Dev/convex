@@ -9,8 +9,11 @@ import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.ALatticeComponent;
+import convex.lattice.NoSuchPathException;
 import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.MissingValueException;
+import convex.lattice.cursor.ReadOnlyCursor;
 
 /**
  * A file or directory backed by a component's native state. Bind once, then
@@ -25,20 +28,19 @@ public class DLFSEntryComponent<V extends ACell> extends ALatticeComponent<V> im
 		this.projection=Objects.requireNonNull(projection);
 	}
 
-	// One cursor read fixes the immutable source for all descendants. Taking
-	// a claim or syncing children here would change the semantics of a read.
-	@Override public DLFSSnapshot snapshot() { return projection.apply(cursor().getOrDefault(null)); }
+	@Override public DLFSEntryComponent<V> snapshot() { return rebind(storage.snapshot()); }
 
-	/** The immutable entry at the current version. */
-	public DLFSSnapshot entry() { return snapshot(); }
+	// One cursor read fixes the source for this operation and all its descendants.
+	// Keep component allocation off the ordinary read path.
+	@Override public DLFSSnapshot entry() { return projection.apply(cursor().getOrDefault(null)); }
 
 	private DLFSSnapshot requireSnapshot() {
-		var version=snapshot();
+		var version=entry();
 		if (version==null) throw new MissingValueException();
 		return version;
 	}
 
-	@Override public boolean exists() { return snapshot()!=null; }
+	@Override public boolean exists() { return entry()!=null; }
 	@Override public boolean isDirectory() { return requireSnapshot().isDirectory(); }
 	@Override public ABlob data() { return requireSnapshot().data(); }
 	@Override public long size() { return requireSnapshot().size(); }
@@ -47,10 +49,51 @@ public class DLFSEntryComponent<V extends ACell> extends ALatticeComponent<V> im
 	@Override public CVMLong modified() { return requireSnapshot().modified(); }
 	@Override public CVMLong updated() { return requireSnapshot().updated(); }
 	@Override public Iterable<AString> names() { return requireSnapshot().names(); }
-	@Override public DLFSEntry child(AString name) { return requireSnapshot().child(name); }
+	@Override public DLFSEntryComponent<?> child(AString name) {
+		var child=requireSnapshot().child(name);
+		return child==null?null:capture(child);
+	}
 	@Override public AVector<ACell> toNode() { return requireSnapshot().toNode(); }
 
 	@Override public DLFSEntryComponent<V> rebind(AForkableCursor<V> cursor) {
 		return new DLFSEntryComponent<>(cursor,projection);
+	}
+
+	/** Detach just the selected entry, without retaining a path or mount. */
+	static DLFSEntryComponent<AVector<ACell>> capture(DLFSSnapshot version) {
+		return new Captured(version);
+	}
+
+	private static final class Captured extends DLFSEntryComponent<AVector<ACell>> {
+		private final DLFSSnapshot version;
+
+		Captured(DLFSSnapshot version) {
+			super(binding(version),DLFSEntry::of);
+			this.version=version;
+		}
+
+		// A virtual directory may be huge or cyclic. Its immutable projection
+		// fixes the version. Only an explicit request for a CVM value exports it.
+		private static AForkableCursor<AVector<ACell>> binding(DLFSSnapshot version) {
+			if (version==null) return Cursors.absent();
+			if (version instanceof NodeEntry nativeEntry) return Cursors.immutable(nativeEntry.node());
+			return ReadOnlyCursor.computed(version::toNode);
+		}
+
+		@Override public DLFSSnapshot entry() { return version; }
+		@Override public DLFSEntryComponent<AVector<ACell>> snapshot() { return this; }
+
+		// Walk the fixed projection directly. No mount or intermediate component
+		// is needed, and a missing suffix stays missing for this version.
+		@Override public DLFSEntryComponent<?> resolve(AString[] segments,int start,int end) {
+			Objects.checkFromToIndex(start,end,segments.length);
+			if (start==end) return this;
+			var selected=version;
+			for (int i=start;i<end;i++) {
+				DLFSEntry.requireName(segments,i,end);
+				if (selected!=null) selected=selected.child(segments[i]);
+			}
+			return capture(selected);
+		}
 	}
 }

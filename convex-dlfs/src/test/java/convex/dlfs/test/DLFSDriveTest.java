@@ -2,6 +2,7 @@ package convex.dlfs.test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
@@ -13,13 +14,19 @@ import org.junit.jupiter.api.Test;
 import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Address;
+import convex.core.data.ACell;
+import convex.core.data.AHashMap;
 import convex.core.data.AString;
+import convex.core.data.AVector;
+import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
+import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.dlfs.DLFSDrive;
 import convex.dlfs.DLFSDriveRecord;
 import convex.dlfs.DLFSRegion;
+import convex.etch.EtchStore;
 import convex.lattice.MergeConflictException;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.ReadOnlyCursorException;
@@ -102,11 +109,59 @@ class DLFSDriveTest {
 		assertFalse(Files.exists(drive.fileSystem().getPath("/proposal")));
 	}
 
+	@Test void retainedVersionsSurviveCollectionAndReopenAndCanBranch() throws Exception {
+		File base;
+		String first="a".repeat(16384);
+		String second="b".repeat(16384);
+		// A timestamp alone cannot distinguish these versions.
+		try (var store=EtchStore.createTemp("dlfs-history"); var drive=DLFSDrive.create(() -> CVMLong.ONE)) {
+			base=store.getFile();
+			var file=drive.resolve("note");
+			Files.writeString(file.path(),first);
+			var a=drive.snapshot();
+			drive.setIdentity(OWNER,"project");
+			Files.writeString(file.path(),second);
+			var b=drive.snapshot();
+			file.delete();
+			var deleted=drive.snapshot();
+			Files.writeString(file.path(),"new");
+			assertEquals(a.timestamp(),b.timestamp());
+			assertNotEquals(a.value().getHash(),b.value().getHash());
+			// The history owns real references to the records, including deleted files.
+			store.setRootData(Vectors.of(a.value(),b.value(),deleted.value(),drive.value()));
+			store.startGC();
+			store.transferGC();
+			try (var collected=store.completeGC()) {
+				collected.flush();
+			}
+		}
+		// Resolve the old bytes through a new store, without any original handles.
+		try (var store=EtchStore.create(base)) {
+			AVector<AHashMap<Keyword,ACell>> history=store.getRootData();
+			try (var a=DLFSDrive.wrap(Cursors.immutable(history.get(0)));
+					var b=a.rebind(Cursors.immutable(history.get(1)));
+					var deleted=a.rebind(Cursors.immutable(history.get(2)));
+					var latest=a.rebind(Cursors.immutable(history.get(3)));
+					var branch=a.copy()) {
+				assertNull(a.owner());
+				assertEquals(OWNER,b.owner());
+				assertEquals("project",b.name());
+				assertEquals(second,Files.readString(b.resolve("note").path()));
+				assertFalse(deleted.resolve("note").exists());
+				Files.writeString(branch.resolve("note").path(),"branch");
+				branch.sync();
+				assertEquals("branch",Files.readString(branch.resolve("note").path()));
+				assertEquals(first,Files.readString(a.resolve("note").path()));
+				assertEquals("new",Files.readString(latest.resolve("note").path()));
+			}
+		}
+	}
+
 	@Test void componentSnapshotCapturesTheRecordAndRebuildsItsMount() throws Exception {
 		var drive=DLFSDrive.create();
 		drive.setIdentity(OWNER,"original");
 		Files.writeString(drive.resolve("note").path(),"first");
-		try (var frozen=drive.snapshotComponent()) {
+		try (var frozen=drive.snapshot()) {
 			assertSame(drive.value(),frozen.value());
 			assertSame(drive.root(),frozen.snapshot().toNode());
 			assertTrue(frozen.isReadOnly());
@@ -197,6 +252,9 @@ class DLFSDriveTest {
 		var owner=ALICE.getAccountKey();
 		var drive=region.drives(owner).createDrive("photos");
 		var held=region.get(owner);
+		var before=drive.snapshot();
+		var oldRegion=region.snapshot();
+		var oldDrives=region.drives(owner).snapshot();
 		assertEquals(OWNER,drive.owner());
 		assertEquals("photos",drive.name());
 		assertSame(held.getValue().get(Strings.create("photos")),drive.root());
@@ -219,6 +277,29 @@ class DLFSDriveTest {
 		draft.sync();
 		assertEquals(2,signs.get());
 		assertSame(drive.root(),region.get(owner).getValue().get(Strings.create("photos")));
+		assertFalse(before.resolve("draft").exists());
+		var after=drive.snapshot();
+		assertEquals(2,signs.get());
+		assertTrue(region.drives(owner).deleteDrive("photos"));
+		var deleted=drive.snapshot();
+		assertFalse(deleted.exists());
+		assertNull(deleted.root());
+		region.drives(owner).createDrive("photos");
+		assertFalse(deleted.exists());
+		assertEquals(OWNER,after.owner());
+		assertEquals("photos",after.name());
+		assertTrue(after.resolve("draft").exists());
+		int published=signs.get();
+		assertSame(held,oldRegion.get(owner));
+		for (var registry:java.util.List.of(oldRegion.drives(owner),oldDrives)) {
+			var old=registry.drive("photos");
+			assertTrue(old.isReadOnly());
+			assertTrue(old.fileSystem().isReadOnly());
+			assertFalse(old.resolve("draft").exists());
+			assertThrows(ReadOnlyCursorException.class,() -> old.createDirectory("edit"));
+			assertThrows(ReadOnlyCursorException.class,() -> registry.deleteDrive("photos"));
+		}
+		assertEquals(published,signs.get());
 	}
 
 	@Test void mountValidatesTheRecordAndRejectsDriveTombstones() {

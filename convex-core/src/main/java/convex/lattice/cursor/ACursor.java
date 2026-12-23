@@ -23,6 +23,13 @@ public abstract class ACursor<V extends ACell> {
 	protected static final Object MISSING=new Object();
 
 	/**
+	 * Whether this binding rules out writes. A live read-only view can still
+	 * change through its source. A false result does not guarantee that a
+	 * particular operation will succeed.
+	 */
+	public boolean isReadOnly() { return false; }
+
+	/**
 	 * Reads one snapshot, returning a cell (including nil) or {@link #MISSING}.
 	 * Roots and total views always hold a value. Partial views override this hook
 	 * and preserve source absence without throwing or allocating a result wrapper.
