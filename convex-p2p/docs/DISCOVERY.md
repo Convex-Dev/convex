@@ -18,6 +18,58 @@ exercises this with `P2PLattice.ROOT` and memory stores.
 | Recommend | A publisher can sign a reference to a node. Preserve the publisher's identity separately from the referenced key and the relay that supplied it. |
 | Grant access | The service decides which operations and data the caller may use. It must enforce that decision on each request. |
 
+## What replicates together
+
+[P2PLattice](../src/main/java/convex/p2p/P2PLattice.java) defines two independent
+owner maps. This example shows selected fields. Each letter stands for a
+public key and `Signed(K, value)` means that K signed the entire value.
+
+```text
+root
+├── :p2p
+│   └── :nodes
+│       ├── A → Signed(A, {:timestamp 10 :transports [] :pops [H]})
+│       └── B → Signed(B, {:timestamp 12 :transports ["tcp://b.example:18888"]})
+└── :id
+    ├── X → Signed(X, {:timestamp 20 :name "Ada" :nodes [A B]})
+    └── Y → Signed(Y, {:timestamp 21 :name "Ben" :nodes [A]})
+```
+
+* **How might I reach A?** Fetch `[:p2p :nodes A]`. A advertises H as a
+  point of presence. H may be offline or unwilling to forward a message.
+  A can change this hint without X or Y signing anything.
+* **Which nodes does X claim to operate?** Fetch `[:id X]`. X names A and B.
+  Both maps use direct public keys. Resolving a DID and checking authority
+  to act for its owner are separate operations.
+* **Who names A?** Validate the identity records held locally and scan them
+  or build a local index. Here the answer is X and Y. Neither signature comes
+  from A. A reader missing Y sees only X, and A may also serve principals
+  who publish nothing. A public listing issued by A would be a different
+  statement with its own disclosure decision.
+
+Each owner slot is a unit of verification and replacement. A newer timestamp
+wins within that slot. Equal timestamps keep the held value, so replicas
+can disagree on a tie. If X publishes `:nodes [B]` at time 22, a reader
+accepting that record drops X from its reverse lookup for A. Y's claim and
+A's advertisement survive. Concurrent edits to X's name and node list
+compete as whole records. X cannot share just the link to A as an
+independently signed claim using this layout.
+
+### What the standard node exchanges
+
+[P2PApplication](../src/main/java/convex/p2p/P2PApplication.java) requests
+the whole `:p2p` and `:id` regions on bootstrap. It requests selected
+`:social` owners individually. Retained node and identity records can be
+published onwards. A hub can therefore learn and pass on X's association
+with both nodes even if the reader only wanted a route to A.
+
+The node registry checks foreign NodeInfo fields and bounds record size
+and the number of unpinned records it retains. The identity map checks
+ownership and signatures but has no corresponding IdentityInfo field
+checks or retention limits. Limiting the node registry does not limit the
+number of identities naming a node. Filtering a display after merge also
+leaves acquisition, retention and onward publication unchanged.
+
 ## Reading and observing peers
 
 The **node registry** holds first-party signed descriptions of nodes. A
@@ -32,11 +84,9 @@ The identity is a user's claim. A user may operate several nodes, and names
 and aliases can collide. Matching display names or advertised aliases do not
 establish a binding to another identity.
 
-An application that serves many agents may expose a single node record.
-Discovering that node reveals no authoritative list of the agents it serves.
-An agent's signed statement that it uses the node is evidence of the agent's
-claim. The node still needs independent authority to act for that agent.
-See [nodes and identities](../README.md#nodes-and-identities).
+An agent naming a node gives the node no authority to act on its behalf.
+See [nodes and identities](../README.md#nodes-and-identities) for how a
+single node can serve many agents.
 
 On a live view, `setIdentity` writes signed data into the host's working state.
 On a draft, call `draft.sync()` to reconcile with its parent first. To publish
