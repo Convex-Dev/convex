@@ -17,6 +17,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import convex.api.Convex;
+import convex.auth.did.DID;
+import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
@@ -36,9 +38,11 @@ import convex.core.message.Message;
 import convex.core.message.MessageTag;
 import convex.core.message.MessageType;
 import convex.core.store.MemoryStore;
+import convex.lattice.ALocalComponent;
 import convex.lattice.ATimestampedComponent;
 import convex.lattice.IndexComponent;
-import convex.lattice.KeyOwnedIndex;
+import convex.lattice.LocalLattice;
+import convex.lattice.OwnedIndex;
 import convex.lattice.ProjectedComponent;
 import convex.lattice.TimestampOrder;
 import convex.lattice.cursor.Root;
@@ -123,21 +127,48 @@ public class P2PDiscoveryTest {
 		return record.get(Keywords.TIMESTAMP);
 	}
 
+	/** This example remembers one directory even when the node has no route or replica. */
+	private static final class Selection extends ALocalComponent {
+		Selection(P2PNode node,AKeyPair key) {
+			super(node.getCursor(),Keyword.intern("example"),key.getAccountKey(),key::signData,() -> CVMLong.ONE);
+		}
+
+		void select(AString publisher) {
+			cursor().update(record -> record.assoc(Keywords.OWNER,publisher));
+		}
+
+		AString publisher() {
+			return RT.ensureString(value().get(Keywords.OWNER));
+		}
+	}
+
 	/** A leaf can pull a publisher's signed slot without hosting the application itself. */
 	@Test
 	public void pullOneSignedSlotFromARelay() throws Exception {
 		var app=Keyword.intern("example");
+		// A fixed authority snapshot for this test. No web lookup or trust in the relay.
+		var publisher=Strings.create("did:web:publisher.example");
+		var publisherKey=peerKey.getAccountKey();
+		var authority=DIDKeyAuthorizer.CONVEX.or((did,key) -> publisher.equals(did) && publisherKey.equals(key));
 		var order=new TimestampOrder<>(P2PDiscoveryTest::directoryTimestamp);
-		var publications=new KeyOwnedIndex<>(new Root<>(),order);
+		var publications=new OwnedIndex<AString,AHashMap<Keyword,ACell>>(new Root<>(),order,authority::verifiesOwner);
 		var root=P2PLattice.ROOT.addLattice(Keywords.APP,KeyedLattice.create(app,publications.getLattice()));
 		hubStore=new MemoryStore();
 		leafStore=new MemoryStore();
 		hub=P2PNode.create(hubStore,NodeConfig.localNetwork(),hubKey,root).serveAllInbound();
 		leaf=P2PNode.create(leafStore,NodeConfig.port(-1),leafKey,P2PLattice.ROOT);
 
+		var selection=new Selection(leaf,leafKey);
+		selection.select(publisher);
+		selection.sync();
+		leaf.getNodeServer().getHost().sync();
+		var wanted=new Selection(leaf,leafKey).publisher();
+		assertEquals(publisher,wanted);
+		assertNull(leaf.getApplication().project(leaf.getApplication().value()).get(LocalLattice.KEY_LOCAL));
+
 		// Two publishers mention the same node. The hub has neither signing key.
-		var publisher=peerKey.getAccountKey();
 		var other=AKeyPair.generate();
+		var otherDid=DID.forKey(other.getAccountKey());
 		var target=AKeyPair.generate().getAccountKey();
 		var clock=new AtomicLong(1);
 		var stamp=ATimestampedComponent.stamping(order,() -> CVMLong.create(clock.get()),ATimestampedComponent::stamp);
@@ -155,22 +186,22 @@ public class P2PDiscoveryTest {
 		assertEquals(CVMLong.ONE,signed.getValue().get(Keywords.TIMESTAMP));
 		hub.getApplication().mergeAt(signed,Keywords.APP,app,publisher);
 		var second=other.signData(signed.getValue());
-		hub.getApplication().mergeAt(second,Keywords.APP,app,other.getAccountKey());
-		assertEquals(second,RT.getIn(hub.getApplication().value(),Keywords.APP,app,other.getAccountKey()));
+		hub.getApplication().mergeAt(second,Keywords.APP,app,otherDid);
+		assertEquals(second,RT.getIn(hub.getApplication().value(),Keywords.APP,app,otherDid));
 		hub.launch();
 		hub.propagationGroup().whenAnnounced(v -> signed.equals(RT.getIn(v,Keywords.APP,app,publisher)))
 			.get(5,TimeUnit.SECONDS);
 		leaf.launch();
 		var remote=leaf.connect(hubKey.getAccountKey(),hub.getHostAddress()).get(5,TimeUnit.SECONDS);
 		var group=leaf.propagationGroup();
-		var fetched=group.pullPath(remote,Keywords.APP,app,publisher).get(5,TimeUnit.SECONDS);
+		var fetched=group.pullPath(remote,Keywords.APP,app,wanted).get(5,TimeUnit.SECONDS);
 		assertEquals(signed,fetched);
 
 		// Validate against the requested publisher and keep the result off the served root.
-		var local=new KeyOwnedIndex<>(new Root<>(),order);
-		local.mergeAt(fetched,other.getAccountKey());
-		assertNull(local.get(other.getAccountKey()));
-		local.mergeAt(fetched,publisher);
+		var local=new OwnedIndex<AString,AHashMap<Keyword,ACell>>(new Root<>(),order,authority::verifiesOwner);
+		local.mergeAt(fetched,otherDid);
+		assertNull(local.get(otherDid));
+		local.mergeAt(fetched,wanted);
 		assertEquals(signed,local.get(publisher));
 		assertEquals(label,RT.getIn(local.get(publisher).getValue(),Keywords.NODES,target));
 		assertEquals(1,local.value().count());
@@ -188,7 +219,7 @@ public class P2PDiscoveryTest {
 		hub.getNodeServer().getHost().sync();
 		hub.propagationGroup().whenAnnounced(v -> empty.equals(RT.getIn(v,Keywords.APP,app,publisher)))
 			.get(5,TimeUnit.SECONDS);
-		local.mergeAt(group.pullPath(remote,Keywords.APP,app,publisher).get(5,TimeUnit.SECONDS),publisher);
+		local.mergeAt(group.pullPath(remote,Keywords.APP,app,wanted).get(5,TimeUnit.SECONDS),wanted);
 		local.mergeAt(fetched,publisher);
 		assertEquals(empty,local.get(publisher));
 		// A later signature cannot make an invalid directory displace the withdrawal.

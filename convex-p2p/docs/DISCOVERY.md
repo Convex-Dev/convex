@@ -126,15 +126,19 @@ The keys and fields below illustrate the composition and have no assigned
 P2P wire meaning.
 
 ```text
-KeyOwnedIndex
-└── publisher key → Signed(publisher, {
+OwnedIndex
+└── publisher DID → Signed(authorised key, {
         :timestamp 1
         :nodes     Index {node key → "example"}
     })
 ```
 
-* `KeyOwnedIndex` binds the publisher's key to the signature. For DID owners,
-  `OwnedIndex` takes an owner verifier.
+* `OwnedIndex` checks each signature and uses `DIDKeyAuthorizer` to check
+  the signing key against the publisher DID. The test uses a fixed local
+  authority snapshot for one `did:web` and direct verification for a
+  `did:key`. Resolve external authority data outside merge as described in
+  [CAD038](https://docs.convex.world/docs/cad/lattice_auth) and
+  [CAD043](https://docs.convex.world/docs/cad/did).
 * `ProjectedComponent` exposes the nested index through `IndexComponent`.
   Listing or withdrawing a node edits the private draft. Syncing the
   publisher's `timestampedDraft` stamps and signs the complete record.
@@ -147,14 +151,48 @@ KeyOwnedIndex
 See [timestamped publication](../../convex-core/docs/LATTICE_APPLICATIONS.md#timestamped-publication)
 and [CAD045](https://docs.convex.world/docs/cad/lattice_apps).
 
+### Local interests and subscriptions
+
+A node can keep a private directory of references. The example leaf records
+one publisher DID in `[:local <leaf key> :example]` through `ALocalComponent`
+before connecting. This is the leaf's choice. The publisher's signed directory
+lives separately and can change without changing that choice. The standard
+P2P application excludes `:local` from both publication and incoming merges,
+even when an incoming slot bears the node's own signature. See
+[local state](../README.md#local-state). A peer serving a pull can still see
+the requested path.
+
+An application can distinguish three decisions about the same reference.
+
+| Decision | Effect |
+| --- | --- |
+| Save the publisher DID | Remember where to look, even with no replica or route. |
+| Fetch the directory | Ask an available peer for the publisher's signed slot once. |
+| Subscribe to the directory | Keep requesting updates as routes become available. Only the directory is in scope. |
+
+The test exercises saving and explicit pulls. A general
+[subscription mechanism](../../convex-core/docs/LATTICE_APPLICATIONS.md#intended-lifecycle-interests-and-observation)
+is still proposed. A running application could derive active interests from
+saved subscriptions and temporary requests. Multiple consumers could share
+one acquisition. When the last consumer unsubscribes, refresh work can stop.
+Saved references survive, and local retention policy decides which copies stay.
+
+For example, a publisher lists nodes A and B. A reader can follow the
+directory, keep A's advertisement current and save just B's key. Removing A
+from the directory withdraws that publisher's listing. The reader's own
+interest in A survives. A relay may cache either record on a best-effort
+basis. No listing obliges the relay to keep a copy or the reader to dial a node.
+
 ### Fetching a publisher's data
 
 The hub serves both publishers' records. A leaf using only the infrastructure
 root can fetch one complete envelope into a separate local collection.
-Supply the application's validating `TimestampOrder` as `order`.
+Supply the application's validating `TimestampOrder` as `order` and its
+`DIDKeyAuthorizer` as `authority`.
 
 ```java
-var local = new KeyOwnedIndex<>(new Root<>(), order);
+var local = new OwnedIndex<AString, AHashMap<Keyword, ACell>>(
+    new Root<>(), order, authority::verifiesOwner);
 var fetched = group.pullPath(remote, Keywords.APP, appName, publisher);
 var accepted = fetched.thenApply(value -> local.mergeAt(value, publisher));
 ```

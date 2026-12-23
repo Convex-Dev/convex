@@ -30,9 +30,12 @@ to decisions about who controls state and how it travels.
    or offer connectivity. Participants can choose several sources, replace
    them or connect directly without relying on a compulsory registry.
 5. **Selective replication.** Let each participant decide what to acquire,
-   merge and retain, and what to serve to each audience. Bound the resources
-   each choice consumes. Make clear which data leaves the device and which
-   copies may remain elsewhere after sharing stops.
+   merge and retain, and what to serve to each audience. Preserve chosen
+   references even when their targets are unavailable or evicted. Keep the
+   data needed offline. Treat replication for others as best effort unless
+   the node has explicitly undertaken to retain it. Bound the resources each
+   choice consumes. Make clear which data leaves the device and which copies
+   may remain elsewhere after sharing stops.
 6. **Explicit authority.** Discovering a node, connecting to it, saving it
    privately, following it, recommending it and granting access are separate
    decisions. Check authority for the requested action independently of how
