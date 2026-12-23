@@ -198,6 +198,31 @@ public class P2PLatticeTest {
 		assertEquals(Vectors.empty(),P2PLattice.getIdentityNodes(relay.value(),KEY));
 	}
 
+	@Test
+	public void testTimestampOnlyTombstoneSuppressesReplayWhileRetained() {
+		var relay=new P2PIdentities(new Root<>());
+		var old=P2PLattice.createSignedIdentity(KP,
+			P2PLattice.createIdentity(Strings.create("old"),null,null,1L));
+		relay.merge(old);
+		var withdrawn=KP.signData(Maps.of(Keywords.TIMESTAMP,2L));
+		relay.mergeAt(withdrawn,KEY);
+		assertEquals(withdrawn,relay.get(KEY));
+		relay.merge(old);
+		relay.mergeAt(old.get(KEY),KEY);
+		assertEquals(withdrawn,relay.get(KEY));
+		assertNull(P2PLattice.getIdentity(relay.value(),KEY).get(P2PLattice.ID_NAME));
+
+		// A replica with no retained version cannot distinguish an old record from a first publication.
+		var fresh=new P2PIdentities(new Root<>());
+		fresh.merge(old);
+		assertEquals(old.get(KEY),fresh.get(KEY));
+
+		var next=P2PLattice.createSignedIdentity(KP,
+			P2PLattice.createIdentity(Strings.create("new"),null,null,3L));
+		relay.merge(next);
+		assertEquals(next.get(KEY),relay.get(KEY));
+	}
+
 	// ===== Reserved :kad region =====
 
 	/**
