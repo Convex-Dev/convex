@@ -13,7 +13,7 @@ exercises this with `P2PLattice.ROOT` and memory stores.
 | Action | What it establishes |
 | --- | --- |
 | Discover | A retained, signed node record describes the node. Supported transports may become automatic dial candidates. The record can be evicted. |
-| Connect | An authenticated route proves possession of a key on a live connection. Explicit `connect` also asks the node to keep the peer. |
+| Connect | A successful challenge admits a route for a key. Every message still needs [validation](../../convex-core/docs/LATTICE_APPLICATIONS.md#validation-on-receipt). Explicit `connect` also asks the node to keep the peer. |
 | Save privately | An application can retain a key, label and notes offline in its own private storage. Seeds and contact history affect dialing. |
 | Recommend | A publisher can sign a reference to a node. Preserve the publisher's identity separately from the referenced key and the relay that supplied it. |
 | Grant access | The service decides which operations and data the caller may use. It must enforce that decision on each request. |

@@ -278,8 +278,11 @@ Three capabilities remain separate:
 
 1. A physical socket exists.
 2. The application assigns an inbound socket to one publication group.
-3. A remote node proves possession of an expected key, permitting an
-   authenticated outbound route over that socket.
+3. A valid challenge response under the expected key permits an authenticated
+   outbound route over that socket.
+
+Even a compromised node can answer a challenge correctly. Route admission
+never substitutes for [validation on receipt](../../convex-core/docs/LATTICE_APPLICATIONS.md#validation-on-receipt).
 
 Inbound assignment does not authenticate the remote. It only selects which
 bounded endpoint may handle public protocol messages. An unverified connection
@@ -292,7 +295,7 @@ physical inbound socket
         |
         +-- application selector --> one propagator group
         |
-        +-- expected key proves possession for this challenge audience
+        +-- valid challenge response for the expected key and audience
                     |
                     v
           authenticated outbound route
@@ -309,15 +312,16 @@ Manager-owned outbound connections follow their own admission path:
 ```text
 bounded desired-peer intent
         -> dialed socket in limbo
-        -> expected key proves possession
+        -> valid challenge response for the expected key
         -> admitted manager-owned route
 ```
 
 A node known only by its endpoint, named with `connectPeer(URI)`, is challenged for
 no particular key, then again naming the key it proved. The key becomes explicit
-intent at that endpoint, so reconnections challenge for that key. This proves the node holds the key it names, not
-that it is the node the caller meant; over `tls://` the certificate vouches for the
-host name first. A node that cannot be reached or proves no key gets three attempts,
+intent at that endpoint, so reconnections challenge for that key. The caller still
+needs an independent reason to associate the key with the intended node. Over
+`tls://` the certificate vouches for the host name first.
+A node that cannot be reached or proves no key gets three attempts,
 with the usual retry backoff, then the caller's future fails, so a service that needs
 its peers in order to start fails promptly rather than waiting on one that is not
 there.
@@ -541,8 +545,9 @@ operations do not introduce runtime group creation or subscription negotiation.
   lasts and never redialled.
 - **pending**: a manager-owned socket exists but admission is incomplete.
 - **assigned**: application policy selected one group for an inbound socket.
-- **trusted**: a live challenge proved possession of the expected transport key, or of
-  the key a node known only by its endpoint named.
+- **trusted**: the route passed a live challenge for the expected transport key
+  or the key presented by a node known only by its endpoint. This term describes
+  [connection capabilities](#connection-capabilities) only.
 - **upgraded**: an assigned inbound socket is also installed as an authenticated
   outbound route.
 - **owner-authorised**: signed application data passed lattice validation; this

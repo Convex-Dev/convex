@@ -35,12 +35,16 @@ to decisions about who controls state and how it travels.
    copies may remain elsewhere after sharing stops.
 6. **Explicit authority.** Discovering a node, connecting to it, saving it
    privately, following it, recommending it and granting access are separate
-   decisions. Authenticating a route establishes which key the peer controls.
-   Check authority for the requested action separately.
+   decisions. Check authority for the requested action independently of how
+   the request arrived.
 7. **Verifiable provenance.** Preserve the evidence needed to verify each
    independently signed value against its owner, even through intermediaries.
    Distinguish who made a claim from who relayed it, whether it is current
    and whether the recipient accepts it.
+8. **Zero trust on receipt.** Treat every incoming message as untrusted.
+   Even a familiar peer that answers a challenge correctly may be compromised.
+   [Validate each message](#validation-on-receipt) before accepting its data
+   or acting on a request.
 
 ### Applying the principles
 
@@ -797,6 +801,24 @@ while a `StampedCursor` reads its clock on each attempt. Reusing a timestamp
 creates a tie rather than an implicit increment. This keeps time
 policy explicit and reproducible; applications needing ordered delete and
 recreate operations must supply timestamps that express that order.
+
+### Validation on receipt
+
+A connection tells us how a message arrived. A valid challenge response
+shows that a signing operation took place for that challenge. A compromised
+node can produce one. Neither the connection nor the response establishes
+who authored a subsequent message or whether its contents are valid.
+
+Apply resource limits and check the message format and protocol context.
+Verify required signatures over the relevant contents, check the signer's
+authority and validate the payload against the receiving application's rules.
+A valid signature can cover a malformed value or a request the signer has
+no right to make. Where replay matters, check freshness or duplication too.
+
+For example, a hub may relay another owner's signed update. The receiver can
+limit what it accepts from that hub, but the owner's update faces the same
+validation whether it arrives directly or through the hub. A trusted route
+never exempts an update from these checks.
 
 Merge is the acceptance boundary for incoming data. Recognising the shape of a
 candidate accepts neither its signature, its owner nor its contents, so each
