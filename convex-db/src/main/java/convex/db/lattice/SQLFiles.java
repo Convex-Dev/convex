@@ -15,6 +15,7 @@ import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSEntry;
+import convex.lattice.fs.DLFSSnapshot;
 
 /** Filesystem projections of immutable table snapshots. No SQL execution or database writes. */
 final class SQLFiles {
@@ -22,15 +23,15 @@ final class SQLFiles {
 
 	private SQLFiles() {}
 
-	static DLFSEntry directory(Index<AString,AVector<ACell>> tables) {
+	static DLFSSnapshot directory(Index<AString,AVector<ACell>> tables) {
 		if (tables==null) return DLFSEntry.directory(Map.of());
-		return new DLFSEntry() {
+		return new DLFSSnapshot() {
 			@Override public Iterable<AString> names() {
 				return () -> LongStream.range(0,tables.count()).mapToObj(tables::entryAt)
 					.filter(e -> SQLTable.isLiveState(e.getValue())).map(e -> tableName(e.getKey())).iterator();
 			}
 
-			@Override public DLFSEntry child(AString name) {
+			@Override public DLFSSnapshot child(AString name) {
 				AString key=name;
 				if (name.toString().startsWith("~")) {
 					key=null;
@@ -71,14 +72,14 @@ final class SQLFiles {
 		return Strings.create(stem+".cvx");
 	}
 
-	private static DLFSEntry rows(Index<ABlob,AVector<ACell>> rows) {
-		return new DLFSEntry() {
+	private static DLFSSnapshot rows(Index<ABlob,AVector<ACell>> rows) {
+		return new DLFSSnapshot() {
 			@Override public Iterable<AString> names() {
 				return () -> LongStream.range(0,rows.count()).mapToObj(rows::entryAt)
 					.filter(e -> SQLRow.isLive(e.getValue())).map(e -> rowName(e.getKey(),e.getValue())).iterator();
 			}
 
-			@Override public DLFSEntry child(AString name) {
+			@Override public DLFSSnapshot child(AString name) {
 				String s=name.toString();
 				if (!s.endsWith(".cvx")) return null;
 				String stem=s.substring(0,s.length()-4);
@@ -105,7 +106,7 @@ final class SQLFiles {
 				if (key==null) return null;
 				var row=rows.get(key);
 				if (!SQLRow.isLive(row) || !name.equals(rowName(key,row))) return null;
-				return new DLFSEntry() {
+				return new DLFSSnapshot() {
 					@Override public boolean isDirectory() { return false; }
 					@Override public CVMLong modified() { return RT.ensureLong(row.get(SQLRow.POS_UTIME)); }
 					@Override public ABlob data() {

@@ -38,7 +38,7 @@ import convex.lattice.fs.impl.DLFileChannel;
 
 /**
  * NIO adapter for a directory tree. The default read operations use one
- * {@link DLFSEntry} per lookup. Native implementations can use their stored
+ * {@link DLFSSnapshot} per lookup. Native implementations can use their stored
  * nodes directly, including for live channels and directory recovery.
  */
 public abstract class DLFileSystem extends FileSystem implements Cloneable {
@@ -291,16 +291,16 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 	}
 
 	/** Read a single version without materialising descendants of a virtual directory. */
-	public DLFSEntry entry(DLPath path) throws IOException {
+	public DLFSSnapshot entry(DLPath path) throws IOException {
 		return resolveEntry(lookupPath(path));
 	}
 
 	/** Receives an absolute, normalised path in this mount. Native drives already have a node. */
-	protected DLFSEntry resolveEntry(DLPath path) throws IOException {
+	protected DLFSSnapshot resolveEntry(DLPath path) throws IOException {
 		return DLFSEntry.of(getNode(path));
 	}
 
-	protected final DLFSEntry requireEntry(DLPath path) throws IOException {
+	protected final DLFSSnapshot requireEntry(DLPath path) throws IOException {
 		var entry=entry(path);
 		if (entry==null) throw new NoSuchFileException(path.toString());
 		return entry;
@@ -385,7 +385,7 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 
 	public Hash getRootHash() {
 		try {
-			return Cells.getHash(requireEntry(root).snapshot());
+			return Cells.getHash(requireEntry(root).toNode());
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}

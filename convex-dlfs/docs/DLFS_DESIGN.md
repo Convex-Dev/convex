@@ -87,7 +87,8 @@ the working state of a forked component (isolated working copy).
 | `DLFSLattice` | `convex-core/.../lattice/fs/DLFSLattice.java` | ALattice implementation |
 | `DLFSLocal` | `convex-core/.../lattice/fs/impl/DLFSLocal.java` | Mutable filesystem (Java NIO) |
 | `DLFileSystem` | `convex-core/.../lattice/fs/DLFileSystem.java` | Shared NIO adapter and entry lookup |
-| `DLFSEntry` | `convex-core/.../lattice/fs/DLFSEntry.java` | Immutable file or directory, with optional bulk path lookup |
+| `DLFSEntry` | `convex-core/.../lattice/fs/DLFSEntry.java` | Common operations for live and captured files and directories |
+| `DLFSSnapshot` | `convex-core/.../lattice/fs/DLFSSnapshot.java` | Immutable entry with optional bulk path lookup |
 | `DLFS` | `convex-core/.../lattice/fs/DLFS.java` | Factory methods |
 | `LatticeHost` | `convex-core/.../lattice/LatticeHost.java` | Generic store-backed application root and persistence policy |
 | `Regions` | `convex-core/.../lattice/Regions.java` | Component composing children at named region keys |
@@ -499,9 +500,10 @@ The registry signature covers the owner map as before.
 
 ### Live entries
 
-A drive is the root `ADLFSMountedEntry`. Resolve a path once to keep a live
-handle to that name, even before the file exists. Each `snapshot()` returns
-an immutable `DLFSEntry` for the current version, or null for a missing name.
+`DLFSEntry` is the common file and directory API. A drive is the root
+`ADLFSMountedEntry`. Resolve a path once to keep a live handle to that name,
+even before the file exists. Each `snapshot()` returns an immutable
+`DLFSSnapshot` for the current version, or null for a missing name.
 Moving a file leaves the handle at its old path. Reusing that name makes the
 new file visible through the same handle.
 
@@ -509,7 +511,7 @@ new file visible through the same handle.
 var drive = DLFSDrive.create();
 var docs = drive.createDirectory("docs");
 var file = docs.createFile("notes");
-var before = file.snapshot();
+DLFSSnapshot before = file.snapshot();
 drive.execute(draft -> {
     var edit = draft.resolve("docs/notes");
     edit.setData(Blob.fromHex("6869"));
@@ -517,6 +519,16 @@ drive.execute(draft -> {
 });
 String text = Files.readString(file.path()); // "hi", while before is still empty
 ```
+
+A snapshot keeps its descendants even if the original name is deleted or
+the mount closes. It needs no parent. Store-backed data still needs an open
+store. A live entry can be read-only and continue to change. A snapshot
+always rejects edits, and its own `snapshot()` returns itself.
+
+Capture is an immediate read. It does not start a transaction, take an
+exclusive claim, sign or publish. A native directory shares its immutable
+node. A database view can capture its table state now and render a row only
+when its bytes are requested. Use `toNode()` for explicit export to CAD028.
 
 Fork or transact on the drive and resolve entries on that working copy.
 An entry captured outside the callback still edits its original drive.
@@ -563,12 +575,13 @@ for retention and recovery.
 
 ### Read-only filesystem views
 
-`ADLFSDrive<V>` exposes a directory component through `entry()` and a Java NIO
-filesystem through `fileSystem()`. The standard writable `DLFSDrive` keeps its
+`ADLFSDrive<V>` exposes a directory snapshot through `snapshot()` (also
+available as `entry()`) and a Java NIO filesystem through `fileSystem()`.
+The standard writable `DLFSDrive` keeps its
 record and native update path. A `DLFSView<V>` renders a cursor over any
 application state as a live read-only drive. For a single file or directory
 without a mount, use `DLFSEntryComponent<V>` with a function from the captured
-value to a `DLFSEntry`.
+value to a `DLFSSnapshot`.
 
 Use `subtree` to give a directory its own root. The mount follows the path
 through changes, including deletion and recreation. Closing it leaves the
@@ -586,17 +599,22 @@ drive alongside a [SQL schema](../../convex-db/README.md#filesystem-views).
 ```java
 try (var database = schema.asDrive();
      var fs = DLFS.mount(() -> DLFSEntry.directory(Map.of(
-         Strings.create("files"), drive.entry(),
-         Strings.create("db"), database.entry())))) {
+         Strings.create("files"), drive,
+         Strings.create("db"), database)))) {
     String note = Files.readString(fs.getPath("/files/readme"));
     String row = Files.readString(fs.getPath("/db/users/1.cvx"));
 }
 ```
 
-Each lookup captures the root once. Each source in this example supplies its
-own snapshot. For a consistent version across sources, derive all children
-from one shared immutable value. A directory supplies distinct path segments
-through `names()` and resolves one segment through `child(name)`. A generated
+Each lookup captures the root once. `DLFSEntry.directory` captures each live
+child at construction, omits absent entries and reuses a single capture for
+repeated references to the same handle. Independent children may be sampled
+at different times. For one point in time, derive the children from a single
+immutable root. If coordinating edits requires exclusion, use an existing
+transaction boundary covering the participating writers.
+
+A directory supplies distinct path segments through `names()` and resolves
+one segment through `child(name)`. A generated
 file can defer computing `data()` by returning false from `isDirectory()`.
 Override `size()` as well if the byte length is available without rendering.
 An open channel on a read-only view retains the bytes it opened. A native
@@ -608,8 +626,13 @@ or grant authority to edit the source.
 
 ### Entry semantics
 
+When adapting an earlier immutable `DLFSEntry` implementation, implement
+`DLFSSnapshot` and return `DLFSSnapshot` from `child(name)`. Use
+`DLFSSnapshot.PathResolver` for bulk lookups. Replace calls that expected
+a vector from `snapshot()` with `toNode()`. The stored format is unchanged.
+
 `DLFSEntry.of(node)` wraps a native [CAD028](https://docs.convex.world/docs/cad/dlfs)
-node and `snapshot()` returns that same node, including tombstones and any
+node and `toNode()` returns that same node, including tombstones and any
 extension fields. Native children of virtual directories retain that property.
 For other children, the exporter reads the entry operations below. Return
 `DLFSEntry.of(node)` from `child(name)` when a subtree already has a native
@@ -632,7 +655,7 @@ in the key when composing independent datasets. Two native paths remain
 distinct even if they share an identical node and hash.
 
 Requesting a virtual node or hash can render the entire requested subtree.
-A directory snapshot takes the latest update time among itself and its
+An exported virtual directory takes the latest update time among itself and its
 children while preserving its own modification time. Cloning renders a
 detached, writable tree. Each alias becomes a separate path in the copy.
 Only finite trees can be exported. Cyclic views must return stable identities
@@ -650,7 +673,7 @@ reused across edits. Each operation reads the current tree.
 For a captured entry, `entry.resolve(path, start)` walks a normalised path
 from the given segment. An empty suffix returns that entry. Implementing
 `child(name)` is sufficient for ordinary directories. Implement
-`DLFSEntry.PathResolver` when the backing data can answer several segments
+`DLFSSnapshot.PathResolver` when the backing data can answer several segments
 in one operation.
 
 For example, a custom database resolver mounted under `/db` receives the full path

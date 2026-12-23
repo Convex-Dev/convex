@@ -33,9 +33,33 @@ import convex.lattice.cursor.MissingValueException;
 import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.fs.DLFSCondition;
 import convex.lattice.fs.DLFSEntry;
+import convex.lattice.fs.DLFSSnapshot;
 import convex.lattice.fs.DLFSView;
 
 class DLFSMountedEntryTest {
+	@Test void detachedSnapshotSharesNativeStateAndSurvivesClosingItsParent() throws Exception {
+		var name=Strings.create("note");
+		DLFSSnapshot snapshot;
+		try (var drive=DLFSDrive.create()) {
+			DLFSEntry directory=drive.createDirectory("docs");
+			assertFalse(directory.isReadOnly());
+			directory.createFile("note").setData(Blob.fromHex("01"));
+			snapshot=directory.snapshot();
+			assertSame(directory.toNode(),snapshot.toNode());
+			assertSame(snapshot,snapshot.snapshot());
+			assertTrue(snapshot.isReadOnly());
+			directory.child(name).setData(Blob.fromHex("02"));
+			assertEquals(Blob.fromHex("02"),directory.child(name).data());
+			directory.child(name).delete();
+			directory.delete();
+			assertNull(directory.snapshot());
+		}
+		assertEquals(Blob.fromHex("01"),snapshot.child(name).data());
+		assertThrows(ReadOnlyFileSystemException.class,snapshot::delete);
+		assertThrows(ReadOnlyFileSystemException.class,() -> snapshot.createFile("other"));
+		assertThrows(ReadOnlyFileSystemException.class,() -> snapshot.child(name).setMetadata(CVMLong.ONE));
+	}
+
 	@Test void bindingFollowsTheNameAcrossNioEditsAndReplacement() throws Exception {
 		var drive=DLFSDrive.create();
 		var file=drive.resolve("docs/notes");
@@ -45,7 +69,7 @@ class DLFSMountedEntryTest {
 		var docs=drive.createDirectory("docs");
 		docs.createFile("notes");
 		var first=file.snapshot();
-		assertSame(first.snapshot(),file.value());
+		assertSame(first.toNode(),file.value());
 		Files.writeString(file.path(),"changed");
 		assertEquals(0,first.size());
 		assertEquals(7,file.snapshot().size());
@@ -107,9 +131,9 @@ class DLFSMountedEntryTest {
 		var captures=new AtomicInteger();
 		var view=new DLFSView<>(Cursors.root(CVMLong.ONE),state -> {
 			captures.incrementAndGet();
-			return new DLFSEntry() {
-				@Override public DLFSEntry child(AString name) {
-					return new DLFSEntry() {
+			return new DLFSSnapshot() {
+				@Override public DLFSSnapshot child(AString name) {
+					return new DLFSSnapshot() {
 						@Override public Iterable<AString> names() { throw new AssertionError("materialised"); }
 					};
 				}
@@ -117,7 +141,9 @@ class DLFSMountedEntryTest {
 		});
 		var dir=view.resolve("dir");
 		assertEquals(0,captures.get());
-		assertTrue(dir.snapshot().isDirectory());
+		var frozen=dir.snapshot();
+		assertTrue(frozen.isDirectory());
+		assertSame(frozen,frozen.snapshot());
 		assertEquals(1,captures.get());
 		assertTrue(dir.exists());
 		assertThrows(ReadOnlyFileSystemException.class,() -> dir.setData(Blob.EMPTY));
@@ -194,6 +220,8 @@ class DLFSMountedEntryTest {
 			assertEquals(2*interval+1,data.count());
 			assertEquals(block[17],data.byteAt(interval+17));
 			assertEquals(42,data.byteAt(2*interval));
+			var captured=file.snapshot();
+			assertSame(data,captured.data());
 			file.persist(store);
 			assertNull(region.get(owner.getAccountKey()));
 			assertEquals(0,signatures.get());

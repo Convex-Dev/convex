@@ -25,8 +25,8 @@ class DLFSResolutionTest {
 		var calls=new AtomicInteger();
 		var seen=new AtomicReference<DLPath>();
 		var leaf=DLFSEntry.file(MOUNT.toBlob(),CVMLong.ONE);
-		var branch=new DLFSEntry.PathResolver() {
-			@Override public DLFSEntry resolveRemaining(DLPath path,int start) {
+		var branch=new DLFSSnapshot.PathResolver() {
+			@Override public DLFSSnapshot resolveRemaining(DLPath path,int start) {
 				calls.incrementAndGet();
 				seen.set(path);
 				assertEquals(2,start);
@@ -34,7 +34,7 @@ class DLFSResolutionTest {
 				assertEquals("key",path.getCVMName(start+1).toString());
 				return leaf;
 			}
-			@Override public DLFSEntry child(AString name) { throw new AssertionError("Walked a bulk path"); }
+			@Override public DLFSSnapshot child(AString name) { throw new AssertionError("Walked a bulk path"); }
 		};
 		var root=DLFSEntry.directory(Map.of(MOUNT,DLFSEntry.directory(Map.of(MOUNT,branch))));
 		try (var fs=DLFS.mount(() -> root)) {
@@ -50,8 +50,8 @@ class DLFSResolutionTest {
 	}
 
 	@Test void virtualWalkIsIterativeEvenForCyclicEntries() throws Exception {
-		var loop=new DLFSEntry() {
-			@Override public DLFSEntry child(AString name) { return MOUNT.equals(name)?this:null; }
+		var loop=new DLFSSnapshot() {
+			@Override public DLFSSnapshot child(AString name) { return MOUNT.equals(name)?this:null; }
 		};
 		try (var fs=DLFS.mount(() -> loop)) {
 			assertSame(loop,fs.entry(fs.getPath("/mount".repeat(10000))));
@@ -65,7 +65,7 @@ class DLFSResolutionTest {
 			var file=local.getPath("/a/b/c/note");
 			Files.writeString(file,"first");
 			var path=view.getPath("/mount/a/b/c/note");
-			assertSame(local.getNode(file),view.entry(path).snapshot());
+			assertSame(local.getNode(file),view.entry(path).toNode());
 			assertNull(view.entry(view.getPath("/mount/a/missing")));
 			assertThrows(NotDirectoryException.class,() -> view.entry(view.getPath("/mount/a/b/c/note/more")));
 			try (var live=Files.newInputStream(file);var snapshot=Files.newInputStream(path)) {

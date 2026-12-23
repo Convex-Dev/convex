@@ -13,9 +13,9 @@ import convex.lattice.cursor.AForkableCursor;
 public final class DLFSView<V extends ACell> extends ADLFSDrive<V> {
 	private final DLFileSystem files;
 
-	public DLFSView(AForkableCursor<V> source,Function<V,DLFSEntry> projection) {
+	public DLFSView(AForkableCursor<V> source,Function<V,? extends DLFSSnapshot> projection) {
 		super(source.readOnly(),projection);
-		files=DLFS.mount(this::entry);
+		files=DLFS.mount(this::snapshot);
 	}
 
 	@Override public DLFileSystem fileSystem() { return files; }

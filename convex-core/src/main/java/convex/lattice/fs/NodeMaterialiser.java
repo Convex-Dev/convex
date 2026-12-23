@@ -15,17 +15,17 @@ import convex.core.data.Index;
 import convex.core.data.prim.CVMLong;
 
 /** One unfinished directory in an iterative, depth-first conversion to CAD028. */
-final class EntrySnapshot {
-	private final EntrySnapshot parent;
-	private final DLFSEntry directory;
+final class NodeMaterialiser {
+	private final NodeMaterialiser parent;
+	private final DLFSSnapshot directory;
 	private final Object identity;
 	private final Iterator<AString> names;
 	private AString name;
 	private Index<AString,AVector<ACell>> children=Index.none();
 	private CVMLong latest;
 
-	private EntrySnapshot(EntrySnapshot parent,DLFSEntry directory,
-			IdentityHashMap<DLFSEntry,Boolean> objects,HashSet<Object> keys) {
+	private NodeMaterialiser(NodeMaterialiser parent,DLFSSnapshot directory,
+			IdentityHashMap<DLFSSnapshot,Boolean> objects,HashSet<Object> keys) {
 		this.parent=parent;
 		this.directory=directory;
 		this.identity=directory.identity();
@@ -35,14 +35,14 @@ final class EntrySnapshot {
 		this.latest=directory.updated();
 	}
 
-	static AVector<ACell> materialise(DLFSEntry root) {
+	static AVector<ACell> materialise(DLFSSnapshot root) {
 		ABlob bytes=root.data();
 		if (bytes!=null) return file(root,bytes);
 		// Only ancestors are active. Siblings can share an object, and equal
 		// contents say nothing about identity. Never hash an entry's contents.
-		var objects=new IdentityHashMap<DLFSEntry,Boolean>();
+		var objects=new IdentityHashMap<DLFSSnapshot,Boolean>();
 		var keys=new HashSet<Object>();
-		var frame=new EntrySnapshot(null,root,objects,keys);
+		var frame=new NodeMaterialiser(null,root,objects,keys);
 		while (true) {
 			if (!frame.names.hasNext()) {
 				var node=DLFSNode.createDirectory(frame.latest).assoc(DLFSNode.POS_DIR,frame.children);
@@ -63,7 +63,7 @@ final class EntrySnapshot {
 			}
 			bytes=child.data();
 			if (bytes!=null) frame.add(file(child,bytes));
-			else frame=new EntrySnapshot(frame,child,objects,keys);
+			else frame=new NodeMaterialiser(frame,child,objects,keys);
 		}
 	}
 
@@ -73,11 +73,11 @@ final class EntrySnapshot {
 		if (updated.longValue()>latest.longValue()) latest=updated;
 	}
 
-	private static AVector<ACell> file(DLFSEntry entry,ABlob bytes) {
+	private static AVector<ACell> file(DLFSSnapshot entry,ABlob bytes) {
 		return attributes(entry,DLFSNode.createEmptyFile(entry.updated()).assoc(DLFSNode.POS_DATA,bytes));
 	}
 
-	private static AVector<ACell> attributes(DLFSEntry entry,AVector<ACell> node) {
+	private static AVector<ACell> attributes(DLFSSnapshot entry,AVector<ACell> node) {
 		ACell metadata=entry.metadata();
 		if (metadata!=null) node=node.assoc(DLFSNode.POS_METADATA,metadata);
 		CVMLong modified=entry.modified();

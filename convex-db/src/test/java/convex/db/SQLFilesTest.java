@@ -20,10 +20,28 @@ import convex.db.lattice.SQLSchema;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSEntry;
+import convex.lattice.fs.DLFSSnapshot;
 import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLFSView;
 
 class SQLFilesTest {
+	@Test void aCapturedSchemaResolvesRowsAfterTheLiveTableAndMountAreGone() throws Exception {
+		var tables=SQLSchema.create();
+		var users=Strings.create("users");
+		tables.createTable("users",new String[]{"id","name"});
+		tables.insert("users",1,"Ada");
+		DLFSSnapshot frozen;
+		try (var drive=tables.asDrive()) {
+			assertTrue(drive.isReadOnly());
+			assertNull(drive.resolve("users/1.cvx").child(users));
+			frozen=drive.snapshot();
+			tables.dropTable("users");
+			assertNull(drive.child(users));
+		}
+		var row=frozen.child(users).child(Strings.create("1.cvx"));
+		assertEquals(Strings.create("[1 \"Ada\"]").toBlob(),row.data());
+	}
+
 	@Test void tableAndRowViewsAreLiveButOpenReadersKeepTheirSnapshot() throws Exception {
 		var tables=SQLSchema.create();
 		try (var drive=tables.asDrive()) {
@@ -101,7 +119,7 @@ class SQLFilesTest {
 			var schema=c.unwrap(CalciteConnection.class).getRootSchema();
 			var reads=new AtomicInteger();
 			schema.add("GENERATED",new DirectoryTable(() -> DLFSEntry.directory(Map.of(
-				Strings.create("hello"),new DLFSEntry() {
+				Strings.create("hello"),new DLFSSnapshot() {
 					@Override public boolean isDirectory() { return false; }
 					@Override public long size() { return 5; }
 					@Override public ABlob data() { reads.incrementAndGet(); return Strings.create("bytes").toBlob(); }
@@ -134,7 +152,7 @@ class SQLFilesTest {
 				Strings.create("sub"),DLFSEntry.directory(Map.of()))));
 				var connection=db.getConnection("test"); var stmt=connection.createStatement()) {
 			var calcite=connection.unwrap(CalciteConnection.class);
-			calcite.getRootSchema().add("FILES",new DirectoryTable(drive::entry));
+			calcite.getRootSchema().add("FILES",new DirectoryTable(() -> drive));
 			try (var rows=stmt.executeQuery("SELECT NAME, SIZE_BYTES, CONTENT FROM FILES WHERE NOT IS_DIRECTORY")) {
 				assertTrue(rows.next());
 				assertEquals("note",rows.getString(1));

@@ -6,6 +6,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.FileSystemLoopException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.ReadOnlyFileSystemException;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
 import java.util.Map;
@@ -20,15 +21,42 @@ import convex.core.data.Index;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
+import convex.lattice.cursor.Cursors;
 
 class DLFSEntryTest {
 	private static final AString A=Strings.create("a"), B=Strings.create("b");
 	private static final CVMLong TIME=CVMLong.create(123);
 
+	@Test void compositionCapturesLiveChildrenOnceWithoutRenderingThem() {
+		var state=Cursors.root(A);
+		var captures=new AtomicInteger();
+		var renders=new AtomicInteger();
+		DLFSEntry file=new DLFSEntryComponent<>(state,text -> {
+			captures.incrementAndGet();
+			return new DLFSSnapshot() {
+				@Override public boolean isDirectory() { return false; }
+				@Override public ABlob data() { renders.incrementAndGet(); return text.toBlob(); }
+			};
+		});
+		var absent=new DLFSEntryComponent<>(state,text -> null);
+		var missing=Strings.create("missing");
+		var directory=DLFSEntry.directory(Map.of(A,file,B,file,missing,absent));
+		assertEquals(1,captures.get());
+		assertSame(directory,directory.snapshot());
+		assertSame(directory.child(A),directory.child(B));
+		assertNull(directory.child(missing));
+		assertEquals(0,renders.get());
+		state.set(B);
+		assertEquals(A.toBlob(),directory.child(A).data());
+		assertEquals(1,captures.get());
+		assertEquals(B.toBlob(),file.data());
+		assertThrows(ReadOnlyFileSystemException.class,() -> directory.child(A).setData(B.toBlob()));
+	}
+
 	@Test void nativeEntriesRetainLegacyNodesTombstonesAndExtensions() {
 		var legacy=DLFSNode.createEmptyFile(CVMLong.ONE);
 		var file=DLFSEntry.of(legacy);
-		assertSame(legacy,file.snapshot());
+		assertSame(legacy,file.toNode());
 		assertEquals(CVMLong.ONE,file.modified());
 		assertEquals(file.updated(),file.modified());
 		assertNull(file.metadata());
@@ -46,25 +74,25 @@ class DLFSEntryTest {
 		assertSame(B,dir.metadata());
 		assertIterableEquals(List.of(A),dir.names());
 		assertNull(dir.child(B));
-		assertSame(legacy,dir.child(A).snapshot());
-		assertSame(node,dir.snapshot());
-		var mounted=DLFSEntry.directory(Map.of(A,dir)).snapshot();
+		assertSame(legacy,dir.child(A).toNode());
+		assertSame(node,dir.toNode());
+		var mounted=DLFSEntry.directory(Map.of(A,dir)).toNode();
 		assertSame(node,DLFSNode.getDirectoryEntries(mounted).get(A));
 	}
 
 	@Test void virtualEntriesPreserveSeparateClocksAndMetadata() {
-		var file=new DLFSEntry() {
+		var file=new DLFSSnapshot() {
 			@Override public ABlob data() { return A.toBlob(); }
 			@Override public ACell metadata() { return B; }
 			@Override public CVMLong updated() { return TIME; }
 			@Override public CVMLong modified() { return CVMLong.ONE; }
 		};
-		var dir=new DLFSEntry() {
+		var dir=new DLFSSnapshot() {
 			@Override public Iterable<AString> names() { return List.of(A); }
-			@Override public DLFSEntry child(AString name) { return A.equals(name)?file:null; }
+			@Override public DLFSSnapshot child(AString name) { return A.equals(name)?file:null; }
 			@Override public ACell metadata() { return A; }
 		};
-		var snapshot=dir.snapshot();
+		var snapshot=dir.toNode();
 		assertTrue(DLFSNode.isValidTree(snapshot));
 		assertEquals(A,DLFSNode.getMetadata(snapshot));
 		assertEquals(TIME,DLFSNode.getUTime(snapshot));
@@ -77,7 +105,7 @@ class DLFSEntryTest {
 	}
 
 	@Test void sizeAndAliasChecksNeedNoFileContents() throws Exception {
-		class Alias implements DLFSEntry {
+		class Alias implements DLFSSnapshot {
 			@Override public Object identity() { return A; }
 			@Override public long size() { return 42; }
 			@Override public boolean isDirectory() { return false; }
@@ -110,33 +138,34 @@ class DLFSEntryTest {
 		var leaf=DLFSEntry.file(A.toBlob(),TIME);
 		var branch=DLFSEntry.directory(Map.of(A,leaf));
 		var root=DLFSEntry.directory(Map.of(A,branch,B,branch));
-		var entries=DLFSNode.getDirectoryEntries(root.snapshot());
+		var entries=DLFSNode.getDirectoryEntries(root.toNode());
 		assertEquals(2,entries.count());
 		assertEquals(entries.get(A),entries.get(B));
 	}
 
 	@Test void cyclesCanBeNavigatedButCannotBeExported() throws Exception {
-		class Loop implements DLFSEntry {
+		class Loop implements DLFSSnapshot {
 			@Override public Object identity() { return A; }
 			@Override public Iterable<AString> names() { return List.of(B); }
-			@Override public DLFSEntry child(AString name) { return B.equals(name)?new Loop():null; }
+			@Override public DLFSSnapshot child(AString name) { return B.equals(name)?new Loop():null; }
 		}
 		try (var fs=DLFS.mount(Loop::new)) {
 			assertTrue(Files.isSameFile(fs.getRoot(),fs.getPath("/b/b")));
 			assertThrows(FileSystemLoopException.class,() -> fs.getNode(fs.getRoot()));
 			assertThrows(UncheckedIOException.class,fs::clone);
 		}
-		var self=new DLFSEntry() {
+		var self=new DLFSSnapshot() {
 			@Override public Iterable<AString> names() { return List.of(A); }
-			@Override public DLFSEntry child(AString name) { return this; }
+			@Override public DLFSSnapshot child(AString name) { return this; }
 		};
-		assertInstanceOf(FileSystemLoopException.class,assertThrows(UncheckedIOException.class,self::snapshot).getCause());
+		assertSame(self,self.snapshot());
+		assertInstanceOf(FileSystemLoopException.class,assertThrows(UncheckedIOException.class,self::toNode).getCause());
 	}
 
 	@Test void deepVirtualTreesDoNotUseTheJavaCallStack() {
-		DLFSEntry tree=DLFSEntry.file(A.toBlob(),TIME);
+		DLFSSnapshot tree=DLFSEntry.file(A.toBlob(),TIME);
 		for (int i=0;i<5000;i++) tree=DLFSEntry.directory(Map.of(A,tree));
-		var node=tree.snapshot();
+		var node=tree.toNode();
 		for (int i=0;i<5000;i++) node=DLFSNode.getDirectoryEntries(node).get(A);
 		assertEquals(A.toBlob(),DLFSNode.getData(node));
 	}

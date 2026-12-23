@@ -19,6 +19,7 @@ import org.apache.calcite.sql.type.SqlTypeName;
 import convex.core.data.ABlob;
 import convex.core.data.AString;
 import convex.lattice.fs.DLFSEntry;
+import convex.lattice.fs.DLFSSnapshot;
 
 /**
  * Read-only SQL table over the direct children of a directory. One immutable
@@ -26,9 +27,9 @@ import convex.lattice.fs.DLFSEntry;
  * columns are computed, so a listing need not read file contents.
  */
 public final class DirectoryTable extends AbstractTable implements ProjectableFilterableTable {
-	private final Supplier<DLFSEntry> directory;
+	private final Supplier<? extends DLFSEntry> directory;
 
-	public DirectoryTable(Supplier<DLFSEntry> directory) {
+	public DirectoryTable(Supplier<? extends DLFSEntry> directory) {
 		this.directory=Objects.requireNonNull(directory);
 	}
 
@@ -43,7 +44,8 @@ public final class DirectoryTable extends AbstractTable implements ProjectableFi
 	}
 
 	@Override public Enumerable<Object[]> scan(DataContext context,List<RexNode> filters,int[] projects) {
-		var root=directory.get();
+		var source=directory.get();
+		var root=source==null?null:source.snapshot();
 		if (root==null) return Linq4j.emptyEnumerable();
 		if (!root.isDirectory()) throw new IllegalArgumentException("Expected a directory");
 		int[] columns=projects==null?new int[]{0,1,2,3,4}:projects;
@@ -51,9 +53,9 @@ public final class DirectoryTable extends AbstractTable implements ProjectableFi
 		return Linq4j.asEnumerable(root.names()).select(name -> row(root,name,columns,content));
 	}
 
-	private static Object[] row(DLFSEntry root,AString name,int[] columns,boolean content) {
+	private static Object[] row(DLFSSnapshot root,AString name,int[] columns,boolean content) {
 		var result=new Object[columns.length];
-		DLFSEntry entry=null;
+		DLFSSnapshot entry=null;
 		ABlob bytes=null;
 		for (int i=0;i<columns.length;i++) {
 			int column=columns[i];

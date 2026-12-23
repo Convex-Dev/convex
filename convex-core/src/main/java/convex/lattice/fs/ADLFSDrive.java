@@ -15,7 +15,7 @@ import convex.lattice.cursor.ReadOnlyCursorException;
  * state. The entry describes what the mount exposes at that version.
  */
 public abstract class ADLFSDrive<V extends ACell> extends ADLFSMountedEntry<V> implements AutoCloseable {
-	protected ADLFSDrive(AForkableCursor<V> storage,Function<V,DLFSEntry> projection) {
+	protected ADLFSDrive(AForkableCursor<V> storage,Function<V,? extends DLFSSnapshot> projection) {
 		super(storage,projection);
 	}
 
@@ -36,7 +36,7 @@ public abstract class ADLFSDrive<V extends ACell> extends ADLFSMountedEntry<V> i
 				var root=projection.apply(state);
 				try {
 					var entry=root==null?null:root.resolve(path,0);
-					return entry==null?null:entry.snapshot();
+					return entry==null?null:entry.toNode();
 				} catch (IOException e) { throw new UncheckedIOException(e); }
 			}
 

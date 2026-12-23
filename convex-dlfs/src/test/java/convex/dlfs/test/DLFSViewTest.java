@@ -19,6 +19,7 @@ import convex.dlfs.DLFSDrive;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSEntry;
+import convex.lattice.fs.DLFSSnapshot;
 import convex.lattice.fs.DLFSEntryComponent;
 import convex.lattice.fs.DLFSNode;
 
@@ -33,7 +34,7 @@ class DLFSViewTest {
 			try (var view=drive.subtree("/docs")) {
 				var fs=view.fileSystem();
 				assertSame(source.getNode(source.getPath("/docs")),view.value());
-				assertSame(view.value(),view.entry().snapshot());
+				assertSame(view.value(),view.entry().toNode());
 				assertTrue(fs.isReadOnly());
 				assertFalse(Files.exists(fs.getPath("/../private")));
 				assertFalse(Files.exists(fs.getPath("../../private")));
@@ -62,7 +63,7 @@ class DLFSViewTest {
 	@Test void listingAndStatDoNotMaterialiseAnUnrelatedFile() throws Exception {
 		var reads=new AtomicInteger();
 		var state=Cursors.root(Strings.create("generated"));
-		var file=new DLFSEntryComponent<>(state,text -> new DLFSEntry() {
+		var file=new DLFSEntryComponent<>(state,text -> new DLFSSnapshot() {
 			@Override public boolean isDirectory() { return false; }
 			@Override public ABlob data() { reads.incrementAndGet(); return text.toBlob(); }
 		});
@@ -77,7 +78,7 @@ class DLFSViewTest {
 			var channel=Files.newByteChannel(fs.getPath("/message"));
 			assertEquals(9,channel.size());
 			assertEquals(1,reads.get());
-			var snapshot=fs.entry(fs.getRoot()).snapshot();
+			var snapshot=fs.entry(fs.getRoot()).toNode();
 			assertEquals(2,reads.get());
 			assertSame(drive.root(),DLFSNode.getDirectoryEntries(snapshot).get(Strings.create("mounted")));
 			state.set(Strings.create("changed"));
@@ -89,7 +90,7 @@ class DLFSViewTest {
 	}
 
 	@Test void malformedListingFailsBeforeResolvingTheName() throws Exception {
-		var directory=new DLFSEntry() {
+		var directory=new DLFSSnapshot() {
 			@Override public Iterable<AString> names() { return List.of(Strings.create("../private")); }
 		};
 		try (var fs=DLFS.mount(() -> directory);var stream=Files.newDirectoryStream(fs.getRoot())) {

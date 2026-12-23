@@ -42,7 +42,7 @@ public class DLFS {
 	 * Mounts a read-only tree. The supplier captures a directory once per lookup.
 	 * Closing the mount leaves its source components open.
 	 */
-	public static DLFileSystem mount(Supplier<DLFSEntry> directory) {
+	public static DLFileSystem mount(Supplier<? extends DLFSEntry> directory) {
 		return new ViewFileSystem(directory);
 	}
 

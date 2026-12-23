@@ -7,25 +7,25 @@ import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.Cells;
-import convex.lattice.fs.DLFSEntry;
+import convex.lattice.fs.DLFSSnapshot;
 import convex.lattice.fs.DLFSNode;
 
 public class DLFSFileAttributes implements BasicFileAttributes {
 
 	private final AVector<ACell> node;
-	private final DLFSEntry entry;
+	private final DLFSSnapshot entry;
 
 	public DLFSFileAttributes(AVector<ACell> node) {
 		this.node=node;
 		this.entry=null;
 	}
 
-	private DLFSFileAttributes(DLFSEntry entry) {
+	private DLFSFileAttributes(DLFSSnapshot entry) {
 		this.entry=entry;
 		this.node=null;
 	}
 
-	public static DLFSFileAttributes fromEntry(DLFSEntry entry) {
+	public static DLFSFileAttributes fromEntry(DLFSSnapshot entry) {
 		return new DLFSFileAttributes(entry);
 	}
 

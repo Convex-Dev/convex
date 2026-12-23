@@ -105,6 +105,8 @@ class DLFSDriveTest {
 	@Test void readOnlyMountAndWritableCopyAreIndependent() throws Exception {
 		var record=DLFSDrive.create().value();
 		var mounted=DLFSDrive.wrap(Cursors.root(record).readOnly());
+		assertTrue(mounted.isReadOnly());
+		assertTrue(mounted.resolve("file").isReadOnly());
 		assertThrows(ReadOnlyCursorException.class,() -> mounted.setName("private"));
 		assertThrows(ReadOnlyCursorException.class,() -> Files.createDirectory(mounted.fileSystem().getPath("/dir")));
 		var copy=mounted.copy();

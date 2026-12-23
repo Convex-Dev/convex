@@ -3,6 +3,7 @@ package convex.lattice.fs;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.nio.file.NotDirectoryException;
 import java.nio.file.ProviderMismatchException;
 import java.util.Objects;
 import java.util.function.Function;
@@ -25,12 +26,26 @@ import convex.lattice.cursor.AForkableCursor;
  * transaction callbacks.</p>
  */
 public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryComponent<V> {
-	protected ADLFSMountedEntry(AForkableCursor<V> storage,Function<V,DLFSEntry> projection) {
+	protected ADLFSMountedEntry(AForkableCursor<V> storage,Function<V,? extends DLFSSnapshot> projection) {
 		super(storage,projection);
 	}
 
 	public abstract DLPath path();
 	protected abstract ADLFSDrive<?> drive();
+
+	@Override public boolean isReadOnly() { return path().getFileSystem().isReadOnly(); }
+
+	/** Look up an existing live name. Use resolve to bind without a lookup. */
+	@Override public ADLFSMountedEntry<?> child(AString name) {
+		var child=resolve(name);
+		try {
+			return child.exists()?child:null;
+		} catch (UncheckedIOException e) {
+			// Bulk lookup through a virtual file reports the NIO traversal error.
+			if (e.getCause() instanceof NotDirectoryException) return null;
+			throw e;
+		}
+	}
 
 	/** Resolve a filesystem path, including relative navigation. */
 	public ADLFSMountedEntry<?> resolve(String name) {
@@ -60,46 +75,46 @@ public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryCompon
 	}
 
 	/** Create or replace one file atomically. For large inputs use write or newWriter. */
-	public void setData(ABlob data) {
+	@Override public void setData(ABlob data) {
 		try { path().getFileSystem().install(path(),Objects.requireNonNull(data),DLFSCondition.ANY); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 	}
 
 	/** Stream once and install on success. Keep one-shot input outside retryable callbacks. */
-	public void write(InputStream in) throws IOException {
+	@Override public void write(InputStream in) throws IOException {
 		path().getFileSystem().write(path(),in,DLFSCondition.ANY);
 	}
 
 	/** Use the drive's incremental persister. Commit explicitly to install the completed file. */
-	public DLFileWriter newWriter(DLFSCondition condition) {
+	@Override public DLFileWriter newWriter(DLFSCondition condition) {
 		return path().getFileSystem().newWriter(path(),condition);
 	}
 
-	public void setMetadata(ACell metadata) {
+	@Override public void setMetadata(ACell metadata) {
 		try { path().getFileSystem().setMetadata(path(),metadata); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 	}
 
-	public ADLFSMountedEntry<?> createFile(String name) {
+	@Override public ADLFSMountedEntry<?> createFile(String name) {
 		var child=resolve(name);
 		try { path().getFileSystem().createFile(child.path()); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 		return child;
 	}
 
-	public ADLFSMountedEntry<?> createDirectory(String name) {
+	@Override public ADLFSMountedEntry<?> createDirectory(String name) {
 		var child=resolve(name);
 		try { path().getFileSystem().createDirectory(child.path(),null); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 		return child;
 	}
 
-	public void delete() {
+	@Override public void delete() {
 		try { path().getFileSystem().delete(path()); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 	}
 
-	public void move(String from,String to) {
+	@Override public void move(String from,String to) {
 		var fs=path().getFileSystem();
 		try { fs.move((DLPath)path().resolve(from),(DLPath)path().resolve(to)); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
@@ -120,12 +135,10 @@ public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryCompon
 
 		// Virtual directories can be arbitrarily large. Neither lookup nor a
 		// presence test should ask the component cursor to materialise a node.
-		@Override public DLFSEntry snapshot() {
+		@Override public DLFSSnapshot snapshot() {
 			try { return path.getFileSystem().entry(path); }
 			catch (IOException e) { throw new UncheckedIOException(e); }
 		}
-
-		@Override public boolean exists() { return snapshot()!=null; }
 
 		// A node alone cannot reconstruct the parent edit policy or its clock.
 		@Override public ADLFSMountedEntry<AVector<ACell>> fork() {

@@ -22,6 +22,7 @@ import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.ATransformCursor;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.ProjectionCursor;
+import convex.lattice.cursor.ReadOnlyCursor;
 import convex.lattice.fs.ADLFSDrive;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSEntry;
@@ -214,6 +215,8 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 			super(DLFS.provider(),null,root,drive.persister,drive.location,clock);
 			this.drive=drive;
 		}
+
+		@Override public boolean isReadOnly() { return drive.storage instanceof ReadOnlyCursor<?>; }
 
 		@Override public void merge(AVector<ACell> incoming) {
 			checkOpen();

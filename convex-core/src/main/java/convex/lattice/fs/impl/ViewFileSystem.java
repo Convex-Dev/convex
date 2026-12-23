@@ -18,6 +18,7 @@ import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSCondition;
 import convex.lattice.fs.DLFSCorruptionException;
 import convex.lattice.fs.DLFSEntry;
+import convex.lattice.fs.DLFSSnapshot;
 import convex.lattice.fs.DLFileSystem;
 import convex.lattice.fs.DLPath;
 
@@ -26,22 +27,23 @@ import convex.lattice.fs.DLPath;
  * root. Only explicit node and hash requests materialise a virtual subtree.
  */
 public final class ViewFileSystem extends DLFileSystem {
-	private final Supplier<DLFSEntry> source;
+	private final Supplier<? extends DLFSEntry> source;
 
-	public ViewFileSystem(Supplier<DLFSEntry> source) {
+	public ViewFileSystem(Supplier<? extends DLFSEntry> source) {
 		super(DLFS.provider(),null);
 		this.source=Objects.requireNonNull(source);
 	}
 
 	@Override public boolean isReadOnly() { return true; }
 
-	@Override protected DLFSEntry resolveEntry(DLPath path) throws IOException {
+	@Override protected DLFSSnapshot resolveEntry(DLPath path) throws IOException {
 		return lookup(capture(),path);
 	}
 
-	private DLFSEntry capture() throws IOException {
+	private DLFSSnapshot capture() throws IOException {
 		try {
-			var entry=source.get();
+			var current=source.get();
+			var entry=current==null?null:current.snapshot();
 			if (entry!=null && !entry.isDirectory()) throw new NotDirectoryException("/");
 			return entry;
 		} catch (UncheckedIOException e) {
@@ -51,7 +53,7 @@ public final class ViewFileSystem extends DLFileSystem {
 		}
 	}
 
-	private DLFSEntry lookup(DLFSEntry entry,DLPath absolute) throws IOException {
+	private DLFSSnapshot lookup(DLFSSnapshot entry,DLPath absolute) throws IOException {
 		try {
 			return entry==null?null:entry.resolve(absolute,0);
 		} catch (UncheckedIOException e) {
@@ -78,16 +80,16 @@ public final class ViewFileSystem extends DLFileSystem {
 	@Override public AVector<ACell> getNode(DLPath path) throws IOException {
 		var entry=entry(path);
 		try {
-			return entry==null?null:entry.snapshot();
+			return entry==null?null:entry.toNode();
 		} catch (UncheckedIOException e) {
 			throw e.getCause();
 		}
 	}
 
-	/** A detached writable copy requires an explicit snapshot of the visible tree. */
+	/** A detached writable copy materialises the visible tree. */
 	@Override public DLFSLocal clone() {
 		try {
-			return new DLFSLocal(provider(),null,requireEntry(root).snapshot());
+			return new DLFSLocal(provider(),null,requireEntry(root).toNode());
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
