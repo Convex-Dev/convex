@@ -60,6 +60,8 @@ methods) live only in code comments. Each module also has a README.
 
 ## Design rules
 
+- Use the [lattice design principles](convex-core/docs/LATTICE_APPLICATIONS.md#design-principles)
+  when designing and reviewing lattice components, applications and networking.
 - Protocol version 1 is the target: write and test against v1 semantics. Before
   changing CVM behaviour, read the `protocol-versions` skill.
 - Changes to core data and encoding code (`Index`, `CAD3Encoder`, `Format`, `Ref`,

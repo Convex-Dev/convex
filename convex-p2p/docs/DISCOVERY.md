@@ -1,5 +1,8 @@
 # Discovery and interaction
 
+The [lattice design principles](../../convex-core/docs/LATTICE_APPLICATIONS.md#design-principles)
+guide how applications separate discovery, replication and authority.
+
 Two outbound-only nodes can learn about each other through a listening hub.
 Each calls `connect(hubKey, address)`. Each advertises an empty transport
 vector and has an authenticated route to the hub. A node can learn the other

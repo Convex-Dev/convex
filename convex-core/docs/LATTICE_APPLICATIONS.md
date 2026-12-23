@@ -1,12 +1,58 @@
 # Lattice application design
 
-A lattice application defines how shared data is edited, accepted and merged.
-It can run locally, retain state in a store, or replicate through a node. These
-choices should not change its domain operations.
+The Convex Data Lattice is an engine for **distributed, self-sovereign
+application state**. Participants can work independently, choose what to
+share and verify what they receive. A lattice application defines how that
+state is edited, accepted and merged.
 
 This document explains the design and its boundaries. Method contracts belong in
 source Javadocs; runnable assemblies belong in the [examples](#examples).
 [CAD045](https://docs.convex.world/docs/cad/lattice_apps) is the normative reference.
+
+## Design principles
+
+Use these principles when designing and reviewing lattice components,
+applications and networks. They apply the [Convex design principles](https://docs.convex.world/docs/cad/principles)
+and the [Data Lattice model](https://docs.convex.world/docs/cad/data_lattice)
+to decisions about who controls state and how it travels.
+
+1. **Sovereign identity.** Participants control who may act for them, what
+   they publish and which relationships they maintain. Changing a host or
+   relay should preserve the owner's identity and authority over their state.
+2. **Local-first operation.** Make local data and edits useful while offline.
+   Identify operations that require a live peer or an agreed order. Define
+   how independent edits reconcile when connectivity returns.
+3. **Composable components.** Keep domain operations consistent whether state
+   lives in memory, in a store or on a network. Let services assemble
+   discovery, transport, replication, messaging and authorisation independently.
+   Keep application policy with the component that understands the data.
+4. **Independent discovery.** Anyone can introduce peers, publish a directory
+   or offer connectivity. Participants can choose several sources, replace
+   them or connect directly without relying on a compulsory registry.
+5. **Selective replication.** Let each participant decide what to acquire,
+   merge and retain, and what to serve to each audience. Bound the resources
+   each choice consumes. Make clear which data leaves the device and which
+   copies may remain elsewhere after sharing stops.
+6. **Explicit authority.** Discovering a node, connecting to it, saving it
+   privately, following it, recommending it and granting access are separate
+   decisions. Authenticating a route establishes which key the peer controls.
+   Check authority for the requested action separately.
+7. **Verifiable provenance.** Preserve the evidence needed to verify each
+   independently signed value against its owner, even through intermediaries.
+   Distinguish who made a claim from who relayed it, whether it is current
+   and whether the recipient accepts it.
+
+### Applying the principles
+
+Suppose two publishers recommend the same node. A reader saves it with a
+private note, then stops following one publisher and changes hubs. The reader
+should still have the saved entry, the private note and the other publisher's
+recommendation. The note stays private, each recommendation remains attributable
+to its publisher, and none of these actions grants access to the reader's data.
+
+Use cases like this to test what survives a change of peer, a disconnection
+or a withdrawal. See [discovery and interaction](../../convex-p2p/docs/DISCOVERY.md)
+for what the current P2P implementation supports.
 
 ## The problem and the state model
 

@@ -79,6 +79,8 @@ external services.
 - **British English** spelling throughout (e.g. *decentralised*, *behaviour*).
 - **Immutable data** — work with the immutable lattice data structures (the `ACell`
   hierarchy). Avoid introducing mutable shared state.
+- **Lattice applications** — use the [design principles](convex-core/docs/LATTICE_APPLICATIONS.md#design-principles)
+  to review who controls state, what works offline and what peers can learn or change.
 - **Security mindset** — peer and REST API surfaces are public by default and must be
   robust against malicious input.
 - **Terminology** — use the canonical Convex vocabulary. Don't substitute blockchain
