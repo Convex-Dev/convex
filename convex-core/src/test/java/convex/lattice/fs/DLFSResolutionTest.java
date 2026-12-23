@@ -4,9 +4,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.NotDirectoryException;
+import java.nio.file.ReadOnlyFileSystemException;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -74,6 +78,47 @@ class DLFSResolutionTest {
 				assertArrayEquals("first".getBytes(StandardCharsets.UTF_8),snapshot.readAllBytes());
 			}
 			assertEquals("second",Files.readString(path));
+		}
+	}
+
+	@Test void copiesOutOfAReadOnlyViewButNeverIntoOne() throws Exception {
+		var virtual=new DLFSSnapshot() {
+			@Override public CVMLong modified() { return CVMLong.create(123); }
+		};
+		try (var local=DLFS.create();var target=DLFS.create();
+				var view=DLFS.mount(() -> DLFSEntry.directory(Map.of(
+					MOUNT,DLFSEntry.of(local.getCursor().get()),Strings.create("virtual"),virtual)))) {
+			Files.createDirectory(local.getPath("/d"));
+			var source=Files.writeString(local.getPath("/d/note"),"first");
+			Files.setLastModifiedTime(source,FileTime.fromMillis(123));
+			var note=view.getPath("/mount/d/note");
+			var copy=target.getPath("/copy");
+
+			Files.copy(note,copy);
+			assertEquals("first",Files.readString(copy));
+			assertThrows(FileAlreadyExistsException.class,() -> Files.copy(note,copy));
+			Files.writeString(source,"second");
+			Files.setLastModifiedTime(source,FileTime.fromMillis(123));
+			assertEquals("first",Files.readString(copy));
+			Files.copy(note,copy,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.COPY_ATTRIBUTES);
+			assertEquals("second",Files.readString(copy));
+			assertEquals(123,Files.getLastModifiedTime(copy).toMillis());
+
+			Files.copy(view.getPath("/mount/d"),target.getPath("/shallow"));
+			assertFalse(Files.exists(target.getPath("/shallow/note")));
+			Files.copy(view.getPath("/mount/d"),target.getPath("/deep"),DLFSOption.RECURSIVE);
+			assertEquals("second",Files.readString(target.getPath("/deep/note")));
+			Files.copy(view.getPath("/virtual"),target.getPath("/virtual"),StandardCopyOption.COPY_ATTRIBUTES);
+			assertTrue(Files.isDirectory(target.getPath("/virtual")));
+			assertEquals(123,Files.getLastModifiedTime(target.getPath("/virtual")).toMillis());
+
+			assertThrows(NoSuchFileException.class,() -> Files.copy(view.getPath("/missing"),target.getPath("/x")));
+			assertThrows(NoSuchFileException.class,() -> Files.copy(note,target.getPath("/none/x")));
+			assertThrows(ReadOnlyFileSystemException.class,() -> Files.copy(note,view.getPath("/mount/x")));
+			assertThrows(FileSystemException.class,() -> Files.copy(copy,view.getPath("/mount/x")));
+			assertThrows(ReadOnlyFileSystemException.class,() -> Files.move(note,target.getPath("/moved")));
+			assertFalse(Files.exists(local.getPath("/x")));
+			assertEquals("second",Files.readString(source));
 		}
 	}
 

@@ -444,27 +444,9 @@ public class DLFSLocal extends DLFileSystem {
 		AVector<ACell> snapshot=DLFSNode.resolveValidPath(rootCursor.get(),src);
 		if (snapshot==null) throw new NoSuchFileException(src.toString());
 		// Reject obvious target failures before copying any potentially large stored graph.
-		try { checkTransferTarget(destination.rootCursor.get(),dst,replaceExisting); }
-		catch (UncheckedIOException e) { throw e.getCause(); }
-		CVMLong destinationTime=destination.currentTimestamp();
-		AVector<ACell> copied=copyTimes(snapshot,destinationTime,copyAttributes);
-		if (DLFSNode.isDirectory(copied) && !recursive) {
-			copied=DLFSNode.withoutChildren(copied);
-		}
-		// Bind the copy to the destination's store before publication; cells already
-		// there are found, not written again. A heap-only destination needs direct refs,
-		// so closing the source's store cannot lose data.
-		if (destination.persister!=null) {
-			copied=destination.persister.persist(copied);
-		} else if (persister!=null) {
-			copied=new MemoryStore().persist(copied);
-		}
-		AVector<ACell> prepared=copied;
+		destination.checkReceive(dst,replaceExisting);
+		destination.receive(dst,snapshot,recursive,replaceExisting,copyAttributes,persister!=null);
 		try {
-			destination.rootCursor.updateAndGet(root->{
-				checkTransferTarget(root,dst,replaceExisting);
-				return DLFSNode.updateEntry(root,dst,prepared,destinationTime);
-			});
 			if (move) {
 				CVMLong deletionTime=currentTimestamp();
 				rootCursor.updateAndGet(root->{
@@ -475,6 +457,41 @@ public class DLFSLocal extends DLFileSystem {
 					return DLFSNode.deleteNode(root,src,deletionTime);
 				});
 			}
+		} catch (UncheckedIOException e) {
+			throw e.getCause();
+		}
+	}
+
+	/** Fails if the target cannot currently accept an entry. The install checks again. */
+	void checkReceive(DLPath dst,boolean replaceExisting) throws IOException {
+		checkOpen();
+		try { checkTransferTarget(rootCursor.get(),dst,replaceExisting); }
+		catch (UncheckedIOException e) { throw e.getCause(); }
+	}
+
+	/**
+	 * Installs a node read from another filesystem in one atomic update.
+	 * @param recursive False to install a directory without its children
+	 * @param storeBacked True if the node may hold cells from a store this drive does not own
+	 */
+	void receive(DLPath dst,AVector<ACell> node,boolean recursive,boolean replaceExisting,boolean copyAttributes,boolean storeBacked) throws IOException {
+		CVMLong time=currentTimestamp();
+		AVector<ACell> source=(recursive||!DLFSNode.isDirectory(node))?node:DLFSNode.withoutChildren(node);
+		AVector<ACell> copied=copyTimes(source,time,copyAttributes);
+		// Bind the copy to this drive's store before publication; cells already
+		// there are found, not written again. A heap-only drive needs direct refs,
+		// so closing the source's store cannot lose data.
+		if (persister!=null) {
+			copied=persister.persist(copied);
+		} else if (storeBacked) {
+			copied=new MemoryStore().persist(copied);
+		}
+		AVector<ACell> prepared=copied;
+		try {
+			rootCursor.updateAndGet(root->{
+				checkTransferTarget(root,dst,replaceExisting);
+				return DLFSNode.updateEntry(root,dst,prepared,time);
+			});
 		} catch (UncheckedIOException e) {
 			throw e.getCause();
 		}

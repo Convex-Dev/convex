@@ -2,6 +2,8 @@ package convex.lattice.fs.impl;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.ReadOnlyFileSystemException;
@@ -24,7 +26,7 @@ import convex.lattice.fs.DLPath;
 
 /**
  * Reads a projected directory tree. Each lookup takes one snapshot at the
- * root. Only explicit node and hash requests materialise a virtual subtree.
+ * root. Only node and hash requests and copies materialise a virtual subtree.
  */
 public final class ViewFileSystem extends DLFileSystem {
 	private final Supplier<? extends DLFSEntry> source;
@@ -106,7 +108,35 @@ public final class ViewFileSystem extends DLFileSystem {
 	@Override public void merge(AVector<ACell> other) { throw readOnly(); }
 	@Override public void delete(DLPath path) { throw readOnly(); }
 	@Override public void move(DLPath src,DLPath dst) { throw readOnly(); }
-	@Override public void copy(DLPath src,DLPath dst,boolean recursive) { throw readOnly(); }
+	@Override public void copy(DLPath src,DLPath dst,boolean recursive) throws IOException {
+		copy(src,dst,recursive,false);
+	}
+
+	@Override public void copy(DLPath src,DLPath dst,boolean recursive,boolean replaceExisting) throws IOException {
+		copy(src,dst,recursive,replaceExisting,false);
+	}
+
+	/** Copies out to a writable drive. The copy reads one version of this view. */
+	@Override public void copy(DLPath src,DLPath dst,boolean recursive,boolean replaceExisting,boolean copyAttributes) throws IOException {
+		if (dst.getFileSystem().isReadOnly()) throw readOnly();
+		var entry=requireEntry(src);
+		var target=dst.toAbsolutePath().normalize();
+		if (target.getNameCount()==0) throw new FileAlreadyExistsException(dst.toString());
+		if (!(target.getFileSystem() instanceof DLFSLocal destination)) {
+			throw new FileSystemException(src.toString(),dst.toString(),"Unsupported DLFS destination implementation");
+		}
+		// Before rendering, which can be expensive for a virtual entry
+		destination.checkReceive(target,replaceExisting);
+		AVector<ACell> node;
+		try {
+			node=entry.toNode();
+		} catch (UncheckedIOException e) {
+			throw e.getCause();
+		}
+		// A view does not know which stores its entries read from
+		destination.receive(target,node,recursive,replaceExisting,copyAttributes,true);
+	}
+
 	@Override public void setTimes(DLPath path,FileTime modified,FileTime accessed,FileTime created) { throw readOnly(); }
 	@Override public void setMetadata(DLPath path,ACell metadata) { throw readOnly(); }
 	@Override public AVector<ACell> createFile(DLPath path) { throw readOnly(); }
