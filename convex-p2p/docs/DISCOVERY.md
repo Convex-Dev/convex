@@ -116,17 +116,45 @@ even when their node record is missing, and show learned nodes without routes.
 For a particular condition, `group.whenAnnounced(predicate)` also checks the
 latest announcement. Keep the predicate short and non-blocking.
 
-## Fetching a publisher's data
+## Composing a publisher's directory
 
-The second experiment in `P2PDiscoveryTest` uses a test application at
-`[:app <name>]` with a signed slot per publisher. It leaves the directory
-format, audience and publication policy open. The hub serves two publishers'
-records. A leaf using only the infrastructure root can fetch one complete
-envelope into a separate local collection.
+In [P2PDiscoveryTest](../src/test/java/convex/p2p/P2PDiscoveryTest.java),
+two publishers independently list the same node. The registry indexes
+publishers. Each publisher signs a whole directory, including its labels
+for the listed nodes. The example uses a test application at `[:app :example]`.
+The keys and fields below illustrate the composition and have no assigned
+P2P wire meaning.
+
+```text
+KeyOwnedIndex
+└── publisher key → Signed(publisher, {
+        :timestamp 1
+        :nodes     Index {node key → "example"}
+    })
+```
+
+* `KeyOwnedIndex` binds the publisher's key to the signature. For DID owners,
+  `OwnedIndex` takes an owner verifier.
+* `ProjectedComponent` exposes the nested index through `IndexComponent`.
+  Listing or withdrawing a node edits the private draft. Syncing the
+  publisher's `timestampedDraft` stamps and signs the complete record.
+  Removing the last listing leaves an empty index inside that record.
+* The example's `directoryTimestamp` checks the index, node keys and labels.
+  It returns the timestamp for a well-formed directory and nil otherwise.
+  Core's `TimestampOrder` checks the timestamp and selects the newer valid
+  record. A malformed listing cannot displace a valid withdrawal.
+
+See [timestamped publication](../../convex-core/docs/LATTICE_APPLICATIONS.md#timestamped-publication)
+and [CAD045](https://docs.convex.world/docs/cad/lattice_apps).
+
+### Fetching a publisher's data
+
+The hub serves both publishers' records. A leaf using only the infrastructure
+root can fetch one complete envelope into a separate local collection.
+Supply the application's validating `TimestampOrder` as `order`.
 
 ```java
-var slots = OwnerMapLattice.create(LWWLattice.INSTANCE, (owner, key) -> key.equals(owner));
-var local = new OwnedMap<>(slots, new Root<>());
+var local = new KeyOwnedIndex<>(new Root<>(), order);
 var fetched = group.pullPath(remote, Keywords.APP, appName, publisher);
 var accepted = fetched.thenApply(value -> local.mergeAt(value, publisher));
 ```
@@ -134,7 +162,7 @@ var accepted = fetched.thenApply(value -> local.mergeAt(value, publisher));
 Here `remote` is the client returned by `connect`. The caller chooses the
 publisher before the pull. The merge verifies the signature against that
 publisher and preserves the winning envelope. Read the accepted slot from
-`local`. An application must also validate its payload and bound what it accepts.
+`local`. A production application must also bound what it accepts.
 Keep references out of `[:p2p :nodes]` to avoid feeding automatic discovery.
 
 * A newer signed whole list can withdraw an entry. Retaining that version

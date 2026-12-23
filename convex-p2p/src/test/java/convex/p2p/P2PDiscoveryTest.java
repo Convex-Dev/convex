@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +21,9 @@ import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.AString;
+import convex.core.data.AccountKey;
+import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
@@ -32,11 +36,13 @@ import convex.core.message.Message;
 import convex.core.message.MessageTag;
 import convex.core.message.MessageType;
 import convex.core.store.MemoryStore;
-import convex.lattice.OwnedMap;
+import convex.lattice.ATimestampedComponent;
+import convex.lattice.IndexComponent;
+import convex.lattice.KeyOwnedIndex;
+import convex.lattice.ProjectedComponent;
+import convex.lattice.TimestampOrder;
 import convex.lattice.cursor.Root;
 import convex.lattice.generic.KeyedLattice;
-import convex.lattice.generic.LWWLattice;
-import convex.lattice.generic.OwnerMapLattice;
 import convex.node.LatticePropagatorConfig;
 import convex.node.NodeConfig;
 
@@ -108,12 +114,22 @@ public class P2PDiscoveryTest {
 		}
 	}
 
+	/** The example publisher labels node keys. A signed empty index withdraws all listings. */
+	private static ACell directoryTimestamp(AHashMap<Keyword,ACell> record) {
+		if (!(record.get(Keywords.NODES) instanceof Index<?,?> nodes)) return null;
+		for (var entry:nodes.entrySet()) {
+			if (RT.ensureAccountKey(entry.getKey())==null || !(entry.getValue() instanceof AString)) return null;
+		}
+		return record.get(Keywords.TIMESTAMP);
+	}
+
 	/** A leaf can pull a publisher's signed slot without hosting the application itself. */
 	@Test
 	public void pullOneSignedSlotFromARelay() throws Exception {
 		var app=Keyword.intern("example");
-		var slots=OwnerMapLattice.create(LWWLattice.INSTANCE,(owner,key) -> key.equals(owner));
-		var root=P2PLattice.ROOT.addLattice(Keywords.APP,KeyedLattice.create(app,slots));
+		var order=new TimestampOrder<>(P2PDiscoveryTest::directoryTimestamp);
+		var publications=new KeyOwnedIndex<>(new Root<>(),order);
+		var root=P2PLattice.ROOT.addLattice(Keywords.APP,KeyedLattice.create(app,publications.getLattice()));
 		hubStore=new MemoryStore();
 		leafStore=new MemoryStore();
 		hub=P2PNode.create(hubStore,NodeConfig.localNetwork(),hubKey,root).serveAllInbound();
@@ -123,10 +139,24 @@ public class P2PDiscoveryTest {
 		var publisher=peerKey.getAccountKey();
 		var other=AKeyPair.generate();
 		var target=AKeyPair.generate().getAccountKey();
-		var payload=Maps.of(Keywords.TIMESTAMP,1L,Keywords.NODES,Vectors.of(target));
-		var signed=peerKey.signData(payload);
+		var clock=new AtomicLong(1);
+		var stamp=ATimestampedComponent.stamping(order,() -> CVMLong.create(clock.get()),ATimestampedComponent::stamp);
+		var draft=publications.timestampedDraft(publisher,peerKey::signData,stamp,
+			cursor -> new ProjectedComponent<>(cursor,
+				record -> record==null?null:RT.<AccountKey,AString>ensureIndex(record.get(Keywords.NODES)),
+				(record,nodes) -> record==null?Maps.of(Keywords.NODES,nodes):record.assoc(Keywords.NODES,nodes),
+				IndexComponent<AccountKey,AString>::new));
+		var listings=draft.component().component();
+		var label=Strings.create("example");
+		listings.put(target,label);
+		assertNull(publications.get(publisher));
+		draft.sync();
+		var signed=publications.get(publisher);
+		assertEquals(CVMLong.ONE,signed.getValue().get(Keywords.TIMESTAMP));
 		hub.getApplication().mergeAt(signed,Keywords.APP,app,publisher);
-		hub.getApplication().mergeAt(other.signData(payload),Keywords.APP,app,other.getAccountKey());
+		var second=other.signData(signed.getValue());
+		hub.getApplication().mergeAt(second,Keywords.APP,app,other.getAccountKey());
+		assertEquals(second,RT.getIn(hub.getApplication().value(),Keywords.APP,app,other.getAccountKey()));
 		hub.launch();
 		hub.propagationGroup().whenAnnounced(v -> signed.equals(RT.getIn(v,Keywords.APP,app,publisher)))
 			.get(5,TimeUnit.SECONDS);
@@ -137,23 +167,33 @@ public class P2PDiscoveryTest {
 		assertEquals(signed,fetched);
 
 		// Validate against the requested publisher and keep the result off the served root.
-		var local=new OwnedMap<>(slots,new Root<>());
+		var local=new KeyOwnedIndex<>(new Root<>(),order);
 		local.mergeAt(fetched,other.getAccountKey());
 		assertNull(local.get(other.getAccountKey()));
 		local.mergeAt(fetched,publisher);
 		assertEquals(signed,local.get(publisher));
+		assertEquals(label,RT.getIn(local.get(publisher).getValue(),Keywords.NODES,target));
 		assertEquals(1,local.value().count());
 		assertNull(leaf.getApplication().value().get(Keywords.APP));
 		assertNull(leaf.p2p(target).node().getNodeInfo());
 
 		// A newer complete empty selection survives replay while the leaf retains it.
-		var empty=peerKey.signData(Maps.of(Keywords.TIMESTAMP,2L,Keywords.NODES,Vectors.empty()));
+		listings.remove(target);
+		clock.set(2);
+		draft.sync();
+		var empty=publications.get(publisher);
+		assertEquals(Index.none(),empty.getValue().get(Keywords.NODES));
+		assertEquals(CVMLong.create(2),empty.getValue().get(Keywords.TIMESTAMP));
 		hub.getApplication().mergeAt(empty,Keywords.APP,app,publisher);
 		hub.getNodeServer().getHost().sync();
 		hub.propagationGroup().whenAnnounced(v -> empty.equals(RT.getIn(v,Keywords.APP,app,publisher)))
 			.get(5,TimeUnit.SECONDS);
 		local.mergeAt(group.pullPath(remote,Keywords.APP,app,publisher).get(5,TimeUnit.SECONDS),publisher);
 		local.mergeAt(fetched,publisher);
+		assertEquals(empty,local.get(publisher));
+		// A later signature cannot make an invalid directory displace the withdrawal.
+		var malformed=Maps.of(Keywords.TIMESTAMP,3L,Keywords.NODES,Index.of(target,CVMLong.ONE));
+		local.mergeAt(peerKey.signData(malformed),publisher);
 		assertEquals(empty,local.get(publisher));
 	}
 
