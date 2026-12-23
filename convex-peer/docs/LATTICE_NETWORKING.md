@@ -443,6 +443,35 @@ The correlated response to `LATTICE_VALUE` confirms delivery to the host and
 logical root publication. It does not wait for every propagator group to
 materialise or broadcast its view.
 
+## Replicating a root or a path
+
+[CAD036](https://docs.convex.world/docs/cad/lattice_node) uses the same
+path convention for pulls and pushes. The empty path `[]` addresses the
+root. A path such as `[:mail did]` addresses one subtree. Queries read the
+propagation group's announced view. The receiving application controls what
+it accepts at either scope.
+
+| Operation | How to use it |
+| --- | --- |
+| Pull once | `group.pullPath(peer, path)` acquires the announced value through the group. Use `node.pullPath(group, peer, path)` to also deliver it to the host, sync and read the local result. |
+| Push once | Send `[:LV path value]` for an optimistic push or `[:LV id path value]` for a result. Supply a complete mergeable value at that path. |
+| Keep a group view current | The propagator broadcasts changes to its projected root and can periodically reannounce it. |
+| Keep one path current | An application can send successive path updates and pull the current value after a gap. A single query does not register a remote subscription or narrow the group's broadcasts. |
+
+In [NodeServerTest](../src/test/java/convex/node/NodeServerTest.java),
+`testRepeatedPathPushAndCatchUpPull` sends two updates to one nested path.
+After the connection closes, the source advances again. The receiver pulls
+that path on a new connection and catches up while retaining its own sibling
+value. The application selects the updates explicitly. See also
+[UpgradedInboundRouteBroadcastTest](../src/test/java/convex/node/UpgradedInboundRouteBroadcastTest.java)
+for automatic group broadcasts back to the peer that dialled in.
+
+This replicates current state. Intermediate updates may coalesce. A consumer
+that needs every event requires a data structure that retains them. For
+signed state, replicate the complete signed slot even when the application
+only observes one field. See the proposed
+[interest and observation model](../../convex-core/docs/LATTICE_APPLICATIONS.md#intended-lifecycle-interests-and-observation).
+
 ## Publication pipeline
 
 Each group receives the host's published snapshots independently and merges

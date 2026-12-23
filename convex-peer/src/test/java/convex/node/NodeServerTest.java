@@ -2840,6 +2840,52 @@ public class NodeServerTest {
 		}
 	}
 
+	/** Explicit updates and catch-up use the same path, without a subscription or root broadcast. */
+	@Test
+	public void testRepeatedPathPushAndCatchUpPull() throws Exception {
+		var outer=Keyword.create("outer");
+		var wanted=Keyword.create("wanted");
+		var sibling=Keyword.create("sibling");
+		var path=Vectors.of(outer,wanted);
+		var lattice=KeyedLattice.create(outer,KeyedLattice.create(
+			wanted,MaxLattice.create(),sibling,MaxLattice.create()));
+		try (var sourceStore=new MemoryStore(); var targetStore=new MemoryStore();
+				var source=new TestNode<>(lattice,sourceStore);
+				var target=new TestNode<>(lattice,targetStore)) {
+			allowSingleGroupInbound(source);
+			allowSingleGroupInbound(target);
+			source.launch();
+			target.launch();
+			source.mergeAt(CVMLong.create(99),outer,sibling);
+			target.mergeAt(CVMLong.ONE,outer,sibling);
+
+			// The sender selects one path from each publication on the same connection.
+			try (var peer=ConvexRemote.connect(address(target))) {
+				for (long i=2;i<=3;i++) {
+					var value=CVMLong.create(i);
+					source.mergeAt(value,outer,wanted);
+					syncAndAwaitPropagator(source);
+					var update=propagator(source).getAnnouncedCursor().get(outer,wanted);
+					var payload=Vectors.create(MessageTag.LATTICE_VALUE,CVMLong.create(i),path,update);
+					var result=peer.message(Message.create(MessageType.LATTICE_VALUE,payload)).get(5,TimeUnit.SECONDS);
+					assertFalse(result.isError(),result.toString());
+					assertEquals(value,target.getCursor().get(outer,wanted));
+					assertEquals(CVMLong.ONE,target.getCursor().get(outer,sibling));
+				}
+			}
+
+			// The receiver missed an update. A new connection can recover the current value.
+			var latest=CVMLong.create(4);
+			source.mergeAt(latest,outer,wanted);
+			syncAndAwaitPropagator(source);
+			assertEquals(CVMLong.create(3),target.getCursor().get(outer,wanted));
+			try (var peer=ConvexRemote.connect(address(source))) {
+				assertEquals(latest,target.pullPath(propagator(target),peer,outer,wanted).get(5,TimeUnit.SECONDS));
+				assertEquals(CVMLong.ONE,target.getCursor().get(outer,sibling));
+			}
+		}
+	}
+
 	/** A pull from a peer that is not connected fails with a checked connection failure (#827). */
 	@Test
 	public void testPullFromDisconnectedPeerFailsChecked() throws Exception {
