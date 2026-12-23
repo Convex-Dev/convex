@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.ECIES;
 import convex.core.cvm.CVMEncoder;
+import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AString;
 import convex.core.data.AVector;
@@ -215,8 +216,10 @@ final class PointOfPresence {
 		if (issuedAt>now+MAX_CLOCK_SKEW || expiresAt<=now || expiresAt<=issuedAt
 				|| expiresAt-issuedAt>MAX_TTL || maxHops<1 || maxHops>MAX_HOPS) return null;
 		ACell body=value.get(8);
-		if (privateFlag.booleanValue()
-				&& (!(body instanceof Blob blob) || blob.count()<ECIES.OVERHEAD)) return null;
+		// CAD3 encodes ciphertexts over one chunk as blob trees. Bound the
+		// logical byte length too, since the wire encoding can share chunks.
+		if (privateFlag.booleanValue() && (!(body instanceof ABlob blob)
+				|| blob.count()<ECIES.OVERHEAD || blob.count()>MAX_MESSAGE_SIZE)) return null;
 
 		SignedData<AVector<ACell>> signed=(SignedData<AVector<ACell>>)rawSigned;
 		return new Envelope(signed,rawSigned.getAccountKey(),destination,issuedAt,expiresAt,
@@ -241,7 +244,9 @@ final class PointOfPresence {
 		ACell payload=envelope.body();
 		if (envelope.encrypted()) {
 			try {
-				Blob plaintext=ECIES.decrypt(keyPair,(Blob)payload);
+				ABlob ciphertext=(ABlob)payload;
+				ciphertext.validate();
+				Blob plaintext=ECIES.decrypt(keyPair,ciphertext.toFlatBlob());
 				payload=CVMEncoder.INSTANCE.decodeMultiCell(plaintext);
 			} catch (Exception e) {
 				log.debug("Unable to decrypt private point message from {}: {}",

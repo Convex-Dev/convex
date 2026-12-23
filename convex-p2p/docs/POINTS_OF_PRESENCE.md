@@ -95,6 +95,28 @@ source.sendMessage(destinationKey, Strings.create("public"));
 source.sendPrivateMessage(destinationKey, Strings.create("private"));
 ```
 
+## Request and reply through one hub
+
+Two outbound-only nodes can each start with just the same hub key and address.
+The hub must accept their lattice traffic and opt in to relaying. With only
+one connected relay, both leaves can use it even if neither declares `:pops`.
+Each leaf needs the hub's signed `:relay true` advertisement. The hub needs an
+authenticated return route to each leaf. In a local test the hub can await
+`whenInboundConnectionUpgraded(leafKey)` for each connection.
+
+[PointOfPresenceTest](../src/test/java/convex/p2p/PointOfPresenceTest.java)
+shows both directions. Each leaf [publishes](DISCOVERY.md#reading-and-observing-peers)
+a public offer in its own signed identity metadata. The example uses the
+signing key as the destination after checking that the offer names that node.
+The offer and request fields belong to the example. A private service can
+instead answer an encrypted query sent to a discovered node key.
+
+Install a non-blocking handler before sending. Check `encrypted()`, the
+application payload and the caller's authority before acting. Send a private
+reply to `message.sender()` carrying the application's request ID. Match both
+that ID and the expected node key at the caller. A timeout leaves the outcome
+unknown, so account for duplicate requests before retrying.
+
 ## Private bodies
 
 `sendPrivateMessage` completely CAD3-encodes the value and encrypts it to the
@@ -102,6 +124,13 @@ destination node key with the existing ECIES wrapper (HPKE Base mode over the
 Ed25519-to-X25519 conversion). The outer envelope, including sender,
 destination, expiry and ciphertext, is then signed. Relays can route the
 message but cannot read or alter the body.
+
+The [CAD052 envelope](https://docs.convex.world/docs/cad/encryption) adds
+48 bytes to the encoded value. Ciphertexts over 4 KiB travel as
+[CAD3 blob trees](https://docs.convex.world/docs/cad/encoding). Every relay
+and the destination must support these trees. Convex 0.8.20 drops private
+messages with ciphertexts over 4 KiB. The size limit below includes the
+signed envelope and the path, which grows at each relay.
 
 This protects a message to a node key. Application protocols that need
 user-level encryption should encrypt to a user-controlled key before handing

@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -20,16 +21,19 @@ import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Blob;
 import convex.core.data.Keyword;
+import convex.core.data.Maps;
 import convex.core.data.Ref;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.core.message.Message;
 import convex.core.message.MessageType;
 import convex.core.store.MemoryStore;
@@ -131,6 +135,99 @@ public class PointOfPresenceTest {
 		assertEquals(daveKey.getAccountKey(),privateMessage.sender());
 		assertEquals(privateValue,privateMessage.value());
 		assertTrue(privateMessage.encrypted());
+	}
+
+	// Application-specific example. Each leaf advertises one public offer under
+	// its own node key. The two display names deliberately collide.
+	private static final Keyword OFFER=Keyword.intern("offer");
+
+	private static void publish(P2PNode leaf,AString offer) {
+		var user=leaf.p2p();
+		user.setIdentity(P2PLattice.createIdentity(Strings.create("Agent"),
+			Vectors.of(user.getUserKey()),Maps.of(OFFER,offer),1L));
+		user.sync();
+		leaf.getNodeServer().getHost().sync();
+	}
+
+	private static AccountKey findOffer(ACell root,AString offer) {
+		if (!(RT.getIn(root,P2PLattice.KEY_ID) instanceof AHashMap<?,?> identities)) return null;
+		for (var entry:identities.entrySet()) {
+			if (!(entry.getValue() instanceof SignedData<?> signed)) continue;
+			AccountKey signer=signed.getAccountKey();
+			if (!signer.equals(entry.getKey()) || !signed.checkSignature()) continue;
+			if (Vectors.of(signer).equals(RT.getIn(signed.getValue(),P2PLattice.ID_NODES))
+					&& offer.equals(RT.getIn(signed.getValue(),P2PLattice.ID_METADATA,OFFER))) return signer;
+		}
+		return null;
+	}
+
+	private static AccountKey discover(P2PNode leaf,AString offer) throws Exception {
+		ACell announced=leaf.propagationGroup().whenAnnounced(root -> findOffer(root,offer)!=null)
+			.get(5,TimeUnit.SECONDS);
+		return findOffer(announced,offer);
+	}
+
+	/** Echo a request [id, body] in a private reply, or collect our own reply. */
+	private static CompletableFuture<ACell> respond(P2PNode leaf,AccountKey peer) {
+		var reply=new CompletableFuture<ACell>();
+		AccountKey self=leaf.p2p().getUserKey();
+		leaf.setMessageHandler(message -> {
+			if (!message.encrypted() || !peer.equals(message.sender())
+					|| !self.equals(message.destination())) {
+				reply.completeExceptionally(new AssertionError("Unexpected point message"));
+				return;
+			}
+			if (message.value() instanceof AVector<?> request && request.count()==2) {
+				var response=Maps.of(Keywords.ID,request.get(0),Keywords.RESULT,request.get(1));
+				if (!leaf.sendPrivateMessage(message.sender(),response)) {
+					reply.completeExceptionally(new AssertionError("No reply route"));
+				}
+			} else {
+				reply.complete(message.value());
+			}
+		});
+		return reply;
+	}
+
+	/** Only the hub is seeded. Neither leaf declares a PoP or knows the other's key. */
+	@Test
+	public void discoverOffersAndExchangePrivateReplies() throws Exception {
+		bobStore=new MemoryStore();
+		aliceStore=new MemoryStore();
+		daveStore=new MemoryStore();
+		bob=P2PNode.create(bobStore,NodeConfig.localNetwork(),bobKey,P2PLattice.ROOT)
+			.serveAllInbound().relayMessages();
+		alice=P2PNode.create(aliceStore,NodeConfig.port(-1),aliceKey,P2PLattice.ROOT);
+		dave=P2PNode.create(daveStore,NodeConfig.port(-1),daveKey,P2PLattice.ROOT);
+		bob.launch();
+		alice.launch();
+		dave.launch();
+		var first=Strings.create("first");
+		var second=Strings.create("second");
+		publish(alice,first);
+		publish(dave,second);
+		AccountKey hub=bobKey.getAccountKey();
+		for (P2PNode leaf:List.of(alice,dave)) {
+			leaf.connect(hub,bob.getHostAddress()).get(5,TimeUnit.SECONDS);
+			bob.whenInboundConnectionUpgraded(leaf.p2p().getUserKey()).get(5,TimeUnit.SECONDS);
+			assertEquals(CVMBool.TRUE,nodeInfo(leaf,hub).get(Keywords.RELAY));
+		}
+
+		AccountKey toDave=discover(alice,second);
+		AccountKey toAlice=discover(dave,first);
+		assertEquals(daveKey.getAccountKey(),toDave);
+		assertEquals(aliceKey.getAccountKey(),toAlice);
+		var atAlice=respond(alice,toDave);
+		var atDave=respond(dave,toAlice);
+		// Both requests and replies encrypt to more than a single CAD3 blob chunk.
+		var body=Strings.create("private".repeat(1024));
+		assertTrue(alice.sendPrivateMessage(toDave,Vectors.of(1L,body)));
+		assertTrue(dave.sendPrivateMessage(toAlice,Vectors.of(2L,body)));
+		assertEquals(Maps.of(Keywords.ID,1L,Keywords.RESULT,body),atAlice.get(5,TimeUnit.SECONDS));
+		assertEquals(Maps.of(Keywords.ID,2L,Keywords.RESULT,body),atDave.get(5,TimeUnit.SECONDS));
+		for (P2PNode leaf:List.of(alice,dave)) {
+			assertEquals(Set.of(hub),leaf.propagationGroup().getConnectionManager().getAuthenticatedRouteKeys());
+		}
 	}
 
 	private static AHashMap<Keyword,ACell> nodeInfo(P2PNode node,AccountKey key) {
