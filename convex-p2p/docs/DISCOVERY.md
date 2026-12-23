@@ -32,13 +32,15 @@ root
 │       └── B → Signed(B, {:timestamp 12 :transports ["tcp://b.example:18888"]})
 └── :id
     ├── X → Signed(X, {:timestamp 20 :name "Ada" :nodes [A B]})
-    └── Y → Signed(Y, {:timestamp 21 :name "Ben" :nodes [A]})
+    ├── Y → Signed(Y, {:timestamp 21 :name "Ben" :nodes [A]})
+    └── Z → Signed(Z, {:timestamp 22 :name "Survey agent" :nodes []})
 ```
 
 * **How might I reach A?** Fetch `[:p2p :nodes A]`. A advertises H as a
   point of presence. H may be offline or unwilling to forward a message.
   A can change this hint without X or Y signing anything.
-* **Which nodes does X claim to operate?** Fetch `[:id X]`. X names A and B.
+* **What does a principal publish about itself?** Fetch its `:id` slot.
+  X names A and B. Z publishes a name without advertising any node.
   Both maps use direct public keys. Resolving a DID and checking authority
   to act for its owner are separate operations.
 * **Who names A?** Validate the identity records held locally and scan them
@@ -80,9 +82,8 @@ relay point messages.
 
 For a known key, `node.p2p(key).node().getNodeInfo()` and
 `node.p2p(key).getIdentity()` read independent records. Either may be absent.
-The identity is a user's claim. A user may operate several nodes, and names
-and aliases can collide. Matching display names or advertised aliases do not
-establish a binding to another identity.
+The identity record describes the principal that owns it. Matching display
+names or advertised aliases do not establish a binding to another identity.
 
 An agent naming a node gives the node no authority to act on its behalf.
 See [nodes and identities](../README.md#nodes-and-identities) for how a

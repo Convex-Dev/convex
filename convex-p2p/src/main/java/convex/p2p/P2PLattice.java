@@ -59,7 +59,7 @@ import convex.social.Social;
  *   P2PLattice.ROOT (KeyedLattice)                 infrastructure floor
  *   ├── :p2p → KeyedLattice                        shared node registry
  *   │     └── :nodes → OwnerLattice(LWWLattice)      node key → Signed(NodeInfo)
- *   ├── :id  → OwnerLattice(LWWLattice)            user key → Signed(IdentityInfo)
+ *   ├── :id  → OwnerLattice(LWWLattice)            principal key → Signed(IdentityInfo)
  *   └── :kad → ReservedLattice                     reserved, nothing merges yet
  *
  *   P2PLattice.NODE_ROOT                           what a node serves by default
@@ -129,7 +129,7 @@ public class P2PLattice {
 	/** The {@code :nodes} sub-region of {@code :p2p}: node records signed by their node key. */
 	public static final Keyword KEY_NODES = Keywords.NODES;
 
-	/** Top-level {@code :id} region: P2P user identity records. */
+	/** Top-level {@code :id} region: principals' signed identity records. */
 	public static final Keyword KEY_ID = Keywords.ID;
 
 	/** Top-level {@code :kad} region: reserved for Kademlia routing. */
@@ -167,9 +167,9 @@ public class P2PLattice {
 		convex.lattice.p2p.P2PLattice.NODES_LATTICE;
 
 	/**
-	 * {@code :id} — each P2P user owns a signed, LWW identity record keyed by their
-	 * {@link AccountKey}. Separate from the node registry so one identity can advertise
-	 * several nodes, and so identity claims change independently of transport details.
+	 * {@code :id} — each principal owns a signed, LWW record about itself keyed by
+	 * its {@link AccountKey}. A principal may advertise zero or more nodes.
+	 * Its identity record is independent of any node advertisement.
 	 */
 	public static final OwnerMapLattice<ACell,ACell> ID_LATTICE =
 		OwnerMapLattice.create(LWWLattice.INSTANCE,(owner,key) -> key.equals(owner));

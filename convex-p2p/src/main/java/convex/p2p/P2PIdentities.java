@@ -11,11 +11,10 @@ import convex.lattice.OwnedMap;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
- * The component at {@code :id}: each P2P user's signed identity record, under the
- * user's key. Incoming records merge by the owner rule. Changes on both sides of a fork
- * or transaction reconcile user by user, so each side keeps what only it changed,
- * removals included, and a user's record changed on both sides merges by the owner
- * rule.
+ * The component at {@code :id} holds each principal's signed identity record
+ * under its own key. Incoming records merge by the owner rule. Forks and transactions
+ * reconcile per principal, preserving one-sided changes including removals.
+ * Concurrent changes to the same record merge by the owner rule.
  *
  * <p>The application that merges {@code :id} for a host creates this component; another
  * application on the host views it, for use within its own forks and transactions.</p>
@@ -32,11 +31,11 @@ public final class P2PIdentities extends OwnedMap<ACell,ACell> {
 	}
 
 	/**
-	 * Returns the component at one user's identity slot, wrapped in its signing boundary.
+	 * Returns the component at one principal's identity slot, wrapped in its signing boundary.
 	 *
-	 * @param owner User key
+	 * @param owner Principal's key
 	 * @param signer Owner-aware signer, which may serve several keys, or null for a read view
-	 * @return Identity component of that user
+	 * @return Identity component of that principal
 	 */
 	public P2PIdentity identity(AccountKey owner,BiFunction<ACell,ACell,SignedData<ACell>> signer) {
 		if (owner==null) throw new IllegalArgumentException("User key must not be null");

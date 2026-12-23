@@ -11,7 +11,7 @@ import convex.lattice.MergeConflictException;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 
-/** Component at one user's {@code [:id owner :value]} lattice path. */
+/** A principal's own identity record at {@code [:id owner :value]}, even if it advertises no nodes. */
 public final class P2PIdentity extends ALatticeComponent<ACell> implements TransactionalComponent<ACell,P2PIdentity> {
 
 	private final AccountKey owner;

@@ -27,7 +27,7 @@ none of the application regions from `Lattice.ROOT`:
 P2PLattice.ROOT (KeyedLattice)
 ├── :p2p → KeyedLattice                        shared node registry
 │     └── :nodes → OwnerLattice(LWWLattice)      node key → Signed(NodeInfo)
-├── :id  → OwnerLattice(LWWLattice)            user key → Signed(IdentityInfo)
+├── :id  → OwnerLattice(LWWLattice)            principal key → Signed(IdentityInfo)
 └── :kad → ReservedLattice                     reserved, nothing merges yet
 ```
 
@@ -42,8 +42,9 @@ plus a bounded sample of others ([retention](../convex-peer/docs/P2P_DESIGN.md#r
 An omitted `:pops` means no declared Point of Presence. When supplied, the vector
 holds up to 16 distinct remote node keys. Advertised regions exclude `:local`.
 
-**`:id`** — P2P user identity, separate from transport details, so one identity can
-advertise several nodes and change its claims without republishing node records.
+**`:id`** — each principal, such as a person, organisation or agent, can
+publish a signed record about itself. A principal may name zero or more
+nodes. Its identity can remain the same when it changes nodes or goes offline.
 
 **`:kad`** — reserved for Kademlia routing. Each node will keep its own signed routing
 view under its node key, shareable with others (`P2P_DESIGN.md` §4.3). The view's
