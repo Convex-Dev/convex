@@ -331,9 +331,8 @@ across its regions or a private copy of the whole root, extends
 registers either, since it takes any root component.
 
 A component's cursor and storage are its own, and protected. Code outside it reads
-its value with `value()` and changes it through its domain operations. The host is
-the one component that hands out a cursor: its root, the destination of the
-applications it hosts.
+its value with `value()` and changes it through its domain operations. The host
+exposes its writable root cursor as the destination of the applications it hosts.
 
 Building an application does not register it. The main class does both in one
 expression, `host.addApplication(new App(host, …))`. A component built over the
@@ -344,6 +343,38 @@ Components must tolerate their destination changing through another view,
 publication or incoming merge. Live views observe shared changes directly;
 staged views reconcile when they publish. Keeping a component open does not
 give it exclusive ownership of the value at its path.
+
+### Migrating component access from 0.8.20
+
+Recompile applications and their adapters together. A caller compiled against
+public `cursor()` or `storage()` can fail at runtime when those methods become
+protected. Choose the replacement according to what the caller needs.
+
+* **Optional read.** Give the component a domain getter that reads
+  `cursor().getOrDefault(null)` once. A separate `exists()` check followed by
+  `value()` can see two different states.
+* **Live read-only view.** If an embedding API requires a cursor, select the
+  authorised path inside the component and return a read-only view. For example,
+  a component already bound to a checked owner can return
+  `cursor().<ACell>path(USERS, owner).readOnly()`. An absent path stays absent
+  until populated. Keep any checks on the owner's continued access in the
+  underlying view so they still apply on later reads.
+* **Default for editing.** Replace `source.withDefault(empty)` with
+  `DefaultCursor.create(source, empty)` where the component binds its editing
+  view. Reading the default leaves storage untouched. See
+  [component-supplied construction](LATTICE_CURSOR_DESIGN.md#component-supplied-construction).
+* **Signed draft.** Replace `owners.draft(key, signer).storage()` with a
+  [typed draft](#wrapping-an-unsigned-component) if the wrapper will publish.
+  For a domain component that already owns publication, an `OwnedMap` subclass
+  can instead construct it over `authoringCursor(key, signer).fork()`. Edits
+  stay private until that component syncs. The fork puts signing at publication.
+* **Timestamped edits.** For the old `Timestamped` wrapper's stamp-on-edit
+  behaviour, extend `ATimestampedComponent` with a clock and use its editing
+  cursor for children. Use a [timestamped draft](#timestamped-publication)
+  when a batch should get one timestamp at publication.
+* **Persistence.** Move the persister from the component constructor to
+  [`persist(persister)`](#retention-durability-and-networking) at the point
+  where the application saves its working state.
 
 ## External component paths
 
@@ -432,7 +463,7 @@ made by writing its container.
 `value()` uses the strict cursor read contract from
 [CAD035](https://docs.convex.world/docs/cad/cursors): absent or unresolvable
 locations throw `MissingValueException`, while stored nil returns null.
-`exists()` is true for stored nil. For an optional read use
+`exists()` is true for stored nil. Inside the component an optional read can use
 `cursor().getOrDefault(fallback)`. Resolution does not grant signing authority or
 change the publication rules of
 [CAD045](https://docs.convex.world/docs/cad/lattice_apps).
