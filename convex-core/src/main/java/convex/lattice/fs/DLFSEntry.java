@@ -1,5 +1,7 @@
 package convex.lattice.fs;
 
+import java.io.IOException;
+import java.nio.file.NotDirectoryException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -49,6 +51,35 @@ public interface DLFSEntry {
 	/** Direct child, or null for a missing name or a file. */
 	default DLFSEntry child(AString name) { return null; }
 
+	/**
+	 * Resolve the names of a normalised path from this entry, starting at
+	 * {@code start}. An empty suffix selects this entry. Ordinary directories
+	 * need only implement child lookup. Implement {@link PathResolver} to
+	 * take over the rest of the same path at any depth.
+	 * @return The entry, or null if missing
+	 */
+	default DLFSEntry resolve(DLPath path,int start) throws IOException {
+		int end=path.getNameCount();
+		Objects.checkFromToIndex(start,end,end);
+		DLFSEntry entry=this;
+		for (int i=start;i<end && entry!=null;i++) {
+			if (entry instanceof PathResolver resolver) return resolver.resolveRemaining(path,i);
+			if (!entry.isDirectory()) throw new NotDirectoryException(path.toString());
+			entry=entry.child(path.getCVMName(i));
+		}
+		return entry;
+	}
+
+	/**
+	 * Optional bulk lookup for an entry that can consume a non-empty suffix
+	 * directly. Resolve from this snapshot. Return null for a missing name
+	 * and throw NotDirectoryException when traversing through a file.
+	 */
+	@FunctionalInterface
+	interface PathResolver extends DLFSEntry {
+		DLFSEntry resolveRemaining(DLPath path,int start) throws IOException;
+	}
+
 	/** Content modification time in milliseconds, or zero when unknown. */
 	default CVMLong modified() { return CVMLong.ZERO; }
 
@@ -68,7 +99,9 @@ public interface DLFSEntry {
 
 	/** Wraps one native node. No descendant is visited. */
 	static DLFSEntry of(AVector<ACell> node) {
-		return node==null?null:new NodeEntry(node);
+		if (node==null) return null;
+		if (!DLFSNode.isValidNodeShallow(node)) throw new IllegalArgumentException("Invalid DLFS node");
+		return new NodeEntry(node);
 	}
 
 	/** A file over an immutable blob. */
@@ -100,12 +133,8 @@ public interface DLFSEntry {
 	}
 }
 
-/** The only field is the original immutable node. */
-record NodeEntry(AVector<ACell> node) implements DLFSEntry {
-	NodeEntry {
-		if (!DLFSNode.isValidNodeShallow(node)) throw new IllegalArgumentException("Invalid DLFS node");
-	}
-
+/** The only field is the original, shallow-validated immutable node. */
+record NodeEntry(AVector<ACell> node) implements DLFSEntry.PathResolver {
 	@Override public boolean isDirectory() { return DLFSNode.isDirectory(node); }
 	@Override public ABlob data() { return DLFSNode.getData(node); }
 	@Override public ACell metadata() { return DLFSNode.getMetadata(node); }
@@ -113,12 +142,19 @@ record NodeEntry(AVector<ACell> node) implements DLFSEntry {
 	@Override public CVMLong modified() { return DLFSNode.getMTime(node); }
 	@Override public AVector<ACell> snapshot() { return node; }
 
+	@Override public DLFSEntry resolveRemaining(DLPath path,int start) throws IOException {
+		var result=DLFSNode.resolveEntry(node,path,start,path.getNameCount());
+		return result==null?null:new NodeEntry(result);
+	}
+
 	@Override public DLFSEntry child(AString name) {
 		var children=DLFSNode.getDirectoryEntries(node);
 		if (children==null) return null;
 		ACell value=DLFSNode.getRawEntry(children,name);
 		if (value==null) return null;
-		return new NodeEntry(RT.ensureVector(value));
+		AVector<ACell> child=RT.ensureVector(value);
+		if (child==null) throw new IllegalArgumentException("Invalid DLFS node");
+		return DLFSEntry.of(child);
 	}
 
 	@Override public Iterable<AString> names() {

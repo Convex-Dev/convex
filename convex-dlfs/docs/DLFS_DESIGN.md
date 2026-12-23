@@ -86,7 +86,8 @@ the working state of a forked component (isolated working copy).
 | `DLFSNode` | `convex-core/.../lattice/fs/DLFSNode.java` | Pure merge/navigate/update functions |
 | `DLFSLattice` | `convex-core/.../lattice/fs/DLFSLattice.java` | ALattice implementation |
 | `DLFSLocal` | `convex-core/.../lattice/fs/impl/DLFSLocal.java` | Mutable filesystem (Java NIO) |
-| `DLFileSystem` | `convex-core/.../lattice/fs/DLFileSystem.java` | Abstract base with timestamp |
+| `DLFileSystem` | `convex-core/.../lattice/fs/DLFileSystem.java` | Shared NIO adapter and entry lookup |
+| `DLFSEntry` | `convex-core/.../lattice/fs/DLFSEntry.java` | Immutable file or directory, with optional bulk path lookup |
 | `DLFS` | `convex-core/.../lattice/fs/DLFS.java` | Factory methods |
 | `LatticeHost` | `convex-core/.../lattice/LatticeHost.java` | Generic store-backed application root and persistence policy |
 | `Regions` | `convex-core/.../lattice/Regions.java` | Component composing children at named region keys |
@@ -534,7 +535,8 @@ from one shared immutable value. A directory supplies distinct path segments
 through `names()` and resolves one segment through `child(name)`. A generated
 file can defer computing `data()` by returning false from `isDirectory()`.
 Override `size()` as well if the byte length is available without rendering.
-An open channel retains the bytes it opened.
+An open channel on a read-only view retains the bytes it opened. A native
+channel continues to read the current contents at its path.
 
 The component's `value()` exposes its backing state. Give readers who should
 see only the projection the filesystem handle. Mounting does not sign, publish
@@ -573,6 +575,32 @@ Only finite trees can be exported. Cyclic views must return stable identities
 or reuse directory objects so export can detect a repeated ancestor and
 report `FileSystemLoopException`. Methods without checked exceptions wrap
 it in `UncheckedIOException`.
+
+### Path lookup
+
+Use `fs.entry(path)` to read a file or directory without exporting its
+descendants. Native and mounted filesystems resolve relative paths from the
+mount root and normalise `.` and `..` before lookup. The same `DLPath` can be
+reused across edits. Each operation reads the current tree.
+
+For a captured entry, `entry.resolve(path, start)` walks a normalised path
+from the given segment. An empty suffix returns that entry. Implementing
+`child(name)` is sufficient for ordinary directories. Implement
+`DLFSEntry.PathResolver` when the backing data can answer several segments
+in one operation.
+
+For example, a custom database resolver mounted under `/db` receives the full path
+`/db/users/1.cvx` and `start == 1` in `resolveRemaining`. Use
+`path.getCVMName(start)` for the table and `path.getCVMName(start + 1)`
+for the filename. A resolver can also delegate the remaining names to
+another captured entry via `child.resolve(path, start + 1)`. Return null
+for a missing entry and throw `NotDirectoryException` if a file blocks
+further traversal.
+
+Native subtrees support bulk lookup automatically. Their containing
+[cursor](https://docs.convex.world/docs/cad/cursors) supplies the working
+state. DLFS maintains the [node format](https://docs.convex.world/docs/cad/dlfs),
+including ancestor times and directory tombstones, during edits.
 
 ### Factory Methods
 

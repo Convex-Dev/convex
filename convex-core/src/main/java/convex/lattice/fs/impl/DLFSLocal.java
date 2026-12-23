@@ -21,7 +21,6 @@ import java.util.function.UnaryOperator;
 
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
-import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Cells;
 import convex.core.data.Hash;
@@ -36,7 +35,6 @@ import convex.lattice.cursor.ForkedCursor;
 import convex.lattice.fs.ConditionFailedException;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSCondition;
-import convex.lattice.fs.DLFSCorruptionException;
 import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFSLocation;
 import convex.lattice.fs.DLFSNode;
@@ -141,22 +139,21 @@ public class DLFSLocal extends DLFileSystem {
 
 	@Override
 	public AVector<ACell> getNode(DLPath path) throws IOException {
-		checkOpen();
-		AVector<ACell> rootNode=rootCursor.get();
-		return DLFSNode.resolveNode(rootNode,path);
+		DLPath target=lookupPath(path);
+		return DLFSNode.resolveNode(rootCursor.get(),target);
 	}
 
 	@Override public void setTimes(DLPath path,FileTime modified,FileTime accessed,FileTime created) throws IOException {
-		checkOpen();
+		DLPath target=lookupPath(path);
 		// Access and creation times are unsupported. Ignore them without a lattice write.
 		if (modified==null) return;
 		CVMLong operationTime=currentTimestamp();
 		try {
 			rootCursor.updateAndGet(root->{
-				AVector<ACell> node=resolveValidUnchecked(root,path);
+				AVector<ACell> node=resolveValidUnchecked(root,target);
 				if (node==null) throw new UncheckedIOException(new NoSuchFileException(path.toString()));
 				AVector<ACell> updated=DLFSNode.withMTime(node,CVMLong.create(modified.toMillis())).assoc(DLFSNode.POS_UTIME,operationTime);
-				return DLFSNode.updateNode(root,path,updated,operationTime);
+				return DLFSNode.updateNode(root,target,updated,operationTime);
 			});
 		} catch (UncheckedIOException e) { throw e.getCause(); }
 	}
@@ -178,17 +175,17 @@ public class DLFSLocal extends DLFileSystem {
 
 	@Override
 	protected DLDirectoryStream newDirectoryStream(DLPath dir, Filter<? super Path> filter) throws IOException {
-		checkOpen();
-		AVector<ACell> rootNode=rootCursor.get();
-		Index<?,?> entries=DLFSNode.resolveDirectoryEntries(rootNode,dir);
+		// A readable index remains listable even if its directory header is damaged.
+		DLPath target=lookupPath(dir);
+		var raw=DLFSNode.resolveRaw(rootCursor.get(),target);
+		if (raw==null) throw new NoSuchFileException(dir.toString());
+		Index<?,?> entries=DLFSNode.checkedDirectoryEntries(raw,target);
 		return DLDirectoryStream.create(dir,entries,filter);
 	}
 
 	@Override
 	public SeekableByteChannel newByteChannel(DLPath path, Set<? extends OpenOption> options, FileAttribute<?>[] attrs) throws IOException {
-		checkOpen();
-		path=path.normalize();
-		return DLFileChannel.create(this,options,path);
+		return DLFileChannel.create(this,options,lookupPath(path));
 	}
 
 	/**
@@ -253,11 +250,8 @@ public class DLFSLocal extends DLFileSystem {
 
 	@Override
 	public AVector<ACell> install(DLPath path, ABlob content, DLFSCondition condition) throws IOException {
-		checkOpen();
-		if (path.getFileSystem()!=this) throw new IllegalArgumentException("Path belongs to another filesystem");
-		DLPath target=path.toAbsolutePath().normalize();
-		DLPath parent=target.getParent();
-		if (parent==null) throw new FileSystemException(target.toString(),null,"Cannot install over the DLFS root");
+		DLPath target=lookupPath(path);
+		if (target.getNameCount()==0) throw new FileSystemException(target.toString(),null,"Cannot install over the DLFS root");
 
 		// Save before the update, so a retry under contention redoes only the install
 		ABlob data=checkpointBlob(content);
@@ -266,8 +260,8 @@ public class DLFSLocal extends DLFileSystem {
 		AtomicReference<AVector<ACell>> replaced=new AtomicReference<>();
 		try {
 			rootCursor.updateAndGet(root -> {
-				requireDirectory(root,parent);
-				AVector<ACell> existing=resolveValidUnchecked(root,target);
+				var parent=requireParent(root,target);
+				var existing=existingChild(parent,target);
 				if (!condition.test(existing)) throw new UncheckedIOException(new ConditionFailedException(target.toString()));
 				AVector<ACell> base;
 				if (existing==null) {
@@ -309,14 +303,12 @@ public class DLFSLocal extends DLFileSystem {
 	}
 
 	private void createNode(DLPath path, AVector<ACell> node, CVMLong operationTime) throws IOException {
-		checkOpen();
-		DLPath target=path.toAbsolutePath();
-		DLPath parent=target.getParent();
-		if (parent==null) throw new FileAlreadyExistsException(path.toString());
+		DLPath target=lookupPath(path);
+		if (target.getNameCount()==0) throw new FileAlreadyExistsException(path.toString());
 		try {
 			rootCursor.updateAndGet(root -> {
-				AVector<ACell> directory=requireDirectory(root,parent);
-				requireAbsentUnchecked(directory,target.getCVMFileName(),target);
+				AVector<ACell> directory=requireParent(root,target);
+				if (existingChild(directory,target)!=null) throw new UncheckedIOException(new FileAlreadyExistsException(target.toString()));
 				return DLFSNode.updateNode(root,target,node,operationTime);
 			});
 		} catch (UncheckedIOException e) {
@@ -327,8 +319,7 @@ public class DLFSLocal extends DLFileSystem {
 
 	@Override
 	public void delete(DLPath path) throws IOException {
-		checkOpen();
-		final DLPath p=path.toAbsolutePath();
+		final DLPath p=lookupPath(path);
 		if (p.getNameCount()==0) {
 			throw new IOException("Can't delete DLFS Root node");
 		}
@@ -336,8 +327,7 @@ public class DLFSLocal extends DLFileSystem {
 		CVMLong operationTime=currentTimestamp();
 		try {
 			rootCursor.updateAndGet(rootNode->{
-				AVector<ACell> parent=resolveValidUnchecked(rootNode,p.getParent());
-				if (parent==null) throw new UncheckedIOException(new NoSuchFileException(p.toString()));
+				AVector<ACell> parent=requireParent(rootNode,p);
 				ACell raw=DLFSNode.getRawEntry(DLFSNode.getDirectoryEntries(parent),p.getCVMFileName());
 				if (raw==null) throw new UncheckedIOException(new NoSuchFileException(p.toString()));
 				if (raw instanceof AVector<?> vector) {
@@ -371,8 +361,8 @@ public class DLFSLocal extends DLFileSystem {
 			transfer(source,target,recursive,replaceExisting,false,copyAttributes);
 			return;
 		}
-		DLPath src=source.toAbsolutePath().normalize();
-		DLPath dst=getPath(target.toString()).toAbsolutePath().normalize();
+		DLPath src=lookupPath(source);
+		DLPath dst=localPath(target);
 		if (src.getNameCount()==0) throw new FileSystemException(src.toString(),dst.toString(),"Cannot copy the DLFS root");
 		if (dst.getNameCount()==0) throw new FileAlreadyExistsException(dst.toString());
 
@@ -382,15 +372,7 @@ public class DLFSLocal extends DLFileSystem {
 				AVector<ACell> sourceNode=resolveNodeUnchecked(root,src);
 				if (sourceNode==null) throw new UncheckedIOException(new NoSuchFileException(src.toString()));
 				if (src.equals(dst)) return root;
-				AVector<ACell> targetParent=requireDirectory(root,dst.getParent());
-				AVector<ACell> targetNode=resolveNodeUnchecked(root,dst);
-				if (targetNode!=null) {
-					if (!replaceExisting) requireAbsentUnchecked(targetParent,dst.getCVMFileName(),dst);
-					if (DLFSNode.isDirectory(targetNode)&&!DLFSNode.isEmpty(targetNode)) {
-						throw new UncheckedIOException(new DirectoryNotEmptyException(dst.toString()));
-					}
-				}
-
+				checkTransferTarget(root,dst,replaceExisting);
 				AVector<ACell> copiedNode=copyTimes(sourceNode,utime,copyAttributes);
 				if (DLFSNode.isDirectory(sourceNode)&&!recursive) {
 					copiedNode=DLFSNode.withoutChildren(copiedNode);
@@ -415,8 +397,8 @@ public class DLFSLocal extends DLFileSystem {
 			transfer(source,target,true,replaceExisting,true,true);
 			return;
 		}
-		DLPath src=source.toAbsolutePath().normalize();
-		DLPath dst=getPath(target.toString()).toAbsolutePath().normalize();
+		DLPath src=lookupPath(source);
+		DLPath dst=localPath(target);
 		if (src.getNameCount()==0) throw new FileSystemException(src.toString(),dst.toString(),"Cannot move the DLFS root");
 		if (dst.getNameCount()==0) throw new FileAlreadyExistsException(dst.toString());
 
@@ -429,15 +411,7 @@ public class DLFSLocal extends DLFileSystem {
 				if (DLFSNode.isDirectory(sourceNode)&&dst.startsWith(src)) {
 					throw new UncheckedIOException(new FileSystemException(src.toString(),dst.toString(),"Cannot move a directory into itself"));
 				}
-				AVector<ACell> targetParent=requireDirectory(root,dst.getParent());
-				AString targetName=dst.getCVMFileName();
-				AVector<ACell> targetNode=resolveValidUnchecked(root,dst);
-				if (targetNode!=null) {
-					if (!replaceExisting) requireAbsentUnchecked(targetParent,targetName,dst);
-					if (DLFSNode.isDirectory(targetNode)&&!DLFSNode.isEmpty(targetNode)) {
-						throw new UncheckedIOException(new DirectoryNotEmptyException(dst.toString()));
-					}
-				}
+				checkTransferTarget(root,dst,replaceExisting);
 				AVector<ACell> movedNode=copyTimes(sourceNode,operationTime,true);
 
 				AVector<ACell> updated=DLFSNode.deleteNode(root,src,operationTime);
@@ -450,7 +424,7 @@ public class DLFSLocal extends DLFileSystem {
 
 	/** Copies one immutable snapshot, then conditionally removes precisely that source. */
 	private void transfer(DLPath source,DLPath target,boolean recursive,boolean replaceExisting,boolean move,boolean copyAttributes) throws IOException {
-		DLPath src=source.toAbsolutePath().normalize();
+		DLPath src=lookupPath(source);
 		DLPath dst=target.toAbsolutePath().normalize();
 		if (src.getNameCount()==0) throw new FileSystemException(src.toString(),dst.toString(),"Cannot transfer the DLFS root");
 		if (dst.getNameCount()==0) throw new FileAlreadyExistsException(dst.toString());
@@ -497,10 +471,10 @@ public class DLFSLocal extends DLFileSystem {
 	}
 
 	private static void checkTransferTarget(AVector<ACell> root,DLPath dst,boolean replaceExisting) {
-		AVector<ACell> parent=requireDirectory(root,dst.getParent());
-		AVector<ACell> existing=resolveValidUnchecked(root,dst);
+		AVector<ACell> parent=requireParent(root,dst);
+		AVector<ACell> existing=existingChild(parent,dst);
 		if (existing==null) return;
-		if (!replaceExisting) requireAbsentUnchecked(parent,dst.getCVMFileName(),dst);
+		if (!replaceExisting) throw new UncheckedIOException(new FileAlreadyExistsException(dst.toString()));
 		if (DLFSNode.isDirectory(existing) && !DLFSNode.isEmpty(existing)) {
 			throw new UncheckedIOException(new DirectoryNotEmptyException(dst.toString()));
 		}
@@ -510,11 +484,15 @@ public class DLFSLocal extends DLFileSystem {
 		return DLFSNode.withMTime(node,preserve?DLFSNode.getMTime(node):time).assoc(DLFSNode.POS_UTIME,time);
 	}
 
-	private static AVector<ACell> requireDirectory(AVector<ACell> rootNode, DLPath path) {
-		AVector<ACell> node=resolveValidUnchecked(rootNode,path);
-		if (node==null) throw new UncheckedIOException(new NoSuchFileException(path.toString()));
-		if (!DLFSNode.isDirectory(node)) throw new UncheckedIOException(new NotDirectoryException(path.toString()));
-		return node;
+	private static AVector<ACell> requireParent(AVector<ACell> rootNode,DLPath path) {
+		try {
+			var node=DLFSNode.resolveValidPath(rootNode,path,path.getNameCount()-1);
+			if (node==null) throw new NoSuchFileException(path.getParent().toString());
+			if (!DLFSNode.isDirectory(node)) throw new NotDirectoryException(path.getParent().toString());
+			return node;
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
 	}
 
 	@Override
@@ -525,17 +503,12 @@ public class DLFSLocal extends DLFileSystem {
 	/** Updates a node using one timestamp already resolved for the logical operation. */
 	AVector<ACell> updateNode(DLPath dir, AVector<ACell> newNode,
 			CVMLong operationTime) throws IOException {
-		checkOpen();
+		DLPath target=lookupPath(dir);
 		if (newNode!=null && !DLFSNode.isValidNodeShallow(newNode)) throw new IllegalArgumentException("Invalid replacement DLFS node");
 		try {
 			rootCursor.updateAndGet(rootNode->{
-				DLPath parent=dir.toAbsolutePath().normalize().getParent();
-				if (parent!=null) {
-					AVector<ACell> parentNode=resolveValidUnchecked(rootNode,parent);
-					if (parentNode==null) throw new UncheckedIOException(new NoSuchFileException(parent.toString()));
-					if (!DLFSNode.isDirectory(parentNode)) throw new UncheckedIOException(new NotDirectoryException(parent.toString()));
-				}
-				return DLFSNode.updateNode(rootNode,dir,newNode,operationTime);
+				if (target.getNameCount()!=0) requireParent(rootNode,target);
+				return DLFSNode.updateNode(rootNode,target,newNode,operationTime);
 			});
 		} catch (UncheckedIOException e) {
 			throw e.getCause();
@@ -545,12 +518,18 @@ public class DLFSLocal extends DLFileSystem {
 
 	@Override
 	protected void checkAccess(DLPath path) throws IOException {
-		checkOpen();
-		AVector<ACell> rootNode=rootCursor.get();
-		AVector<ACell> node=DLFSNode.resolveNode(rootNode,path);
-		if (node==null) {
-			throw new NoSuchFileException(path.toString());
-		}
+		requireNode(path);
+	}
+
+	// Keep native access checks allocation-free and native stat at one result object.
+	private AVector<ACell> requireNode(DLPath path) throws IOException {
+		var node=getNode(path);
+		if (node==null) throw new NoSuchFileException(path.toString());
+		return node;
+	}
+
+	@Override public DLFSFileAttributes getFileAttributes(DLPath path) throws IOException {
+		return DLFSFileAttributes.create(requireNode(path));
 	}
 
 	@Override
@@ -606,19 +585,11 @@ public class DLFSLocal extends DLFileSystem {
 		return new DLFSLocal(provider(),uriPath,cursor,persister,DLFSLocation.at(cursor),clock);
 	}
 
-	private static void requireAbsent(AVector<ACell> parent, AString name, DLPath path) throws IOException {
-		ACell existing=DLFSNode.getRawEntry(DLFSNode.getDirectoryEntries(parent),name);
-		if (existing==null) return;
-		if (!(existing instanceof AVector<?> vector)) throw new DLFSCorruptionException(path.toString(),"Stored value is not a DLFS node");
-		@SuppressWarnings("unchecked")
-		AVector<ACell> node=(AVector<ACell>)vector;
-		if (!DLFSNode.isValidNodeShallow(node)) throw new DLFSCorruptionException(path.toString(),"Malformed existing DLFS node");
-		throw new FileAlreadyExistsException(path.toString());
-	}
-
-	private static void requireAbsentUnchecked(AVector<ACell> parent, AString name, DLPath path) {
+	/** The parent was validated in this same atomic update. Only the final name remains. */
+	private static AVector<ACell> existingChild(AVector<ACell> parent,DLPath path) {
+		ACell value=DLFSNode.getRawEntry(DLFSNode.getDirectoryEntries(parent),path.getCVMFileName());
 		try {
-			requireAbsent(parent,name,path);
+			return DLFSNode.checkedNode(value,path);
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}

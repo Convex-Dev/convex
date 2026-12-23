@@ -31,6 +31,9 @@ public final class DLPath implements Path {
 	protected final int count;
 	
 	private String pathString=null;
+	// Paths are immutable. Cache only their normalised names within the mount,
+	// never a resolved entry (which would pin an old version of the drive).
+	private DLPath absoluteNormal;
 	
 	static final StringShort DOT=StringShort.create(".");
 	static final StringShort SLASHDOT=StringShort.create("/.");
@@ -80,13 +83,17 @@ public final class DLPath implements Path {
 		String[] names=path.isEmpty()?Utils.EMPTY_STRINGS:path.split(sep);
 		int n=names.length;
 		AString[] ns=new AString[n];
+		boolean normal=absolute;
 		for (int i=0; i<n; i++) {
 			String name=names[i];
+			if (name.equals(".") || name.equals("..")) normal=false;
 			AString cname=DLFS.checkName(name);
 			if (cname==null) throw new InvalidPathException(fullPath,"Invalid path name at position "+i);
 			ns[i]=cname;
 		}
-		return new DLPath(fs,ns,absolute);
+		DLPath result=new DLPath(fs,ns,absolute);
+		if (normal) result.absoluteNormal=result;
+		return result;
 	}
 	
 	@Override
@@ -282,6 +289,22 @@ public final class DLPath implements Path {
 	public DLPath toAbsolutePath() {
 		if (absolute) return this;
 		return new DLPath(fileSystem,names,true);
+	}
+
+	/** Absolute, normalised lookup path. A repeated lookup needs no segment scan. */
+	DLPath absoluteNormal() {
+		DLPath p=absoluteNormal;
+		if (p==null) {
+			p=toAbsolutePath().normalize();
+			p.absoluteNormal=p;
+			absoluteNormal=p;
+		}
+		return p;
+	}
+
+	/** Reuse the immutable name array when crossing handles on the same drive. */
+	DLPath on(DLFileSystem fs) {
+		return fileSystem==fs?this:new DLPath(fs,names,absolute);
 	}
 
 	@Override

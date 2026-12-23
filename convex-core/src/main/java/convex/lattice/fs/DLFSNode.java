@@ -1,5 +1,6 @@
 package convex.lattice.fs;
 
+import java.nio.file.NotDirectoryException;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
@@ -205,7 +206,11 @@ public class DLFSNode {
 	 * @return valid node, or null for genuine absence
 	 */
 	public static AVector<ACell> resolveNode(ACell rootNode, DLPath path) throws DLFSCorruptionException {
-		ACell value=resolveRaw(rootNode,path);
+		return checkedNode(resolveRaw(rootNode,path),path);
+	}
+
+	/** Validates a raw lookup result, distinguishing a malformed entry from absence. */
+	public static AVector<ACell> checkedNode(ACell value,DLPath path) throws DLFSCorruptionException {
 		if (value==null) return null;
 		if (!(value instanceof AVector<?> vector)) throw corruption(path,"Stored value is not a DLFS node");
 		@SuppressWarnings("unchecked")
@@ -222,7 +227,11 @@ public class DLFSNode {
 	 * @return raw directory Index, or null if the path is absent or a valid file
 	 */
 	public static Index<?,?> resolveDirectoryEntries(ACell rootNode, DLPath path) throws DLFSCorruptionException {
-		ACell value=resolveRaw(rootNode,path);
+		return checkedDirectoryEntries(resolveRaw(rootNode,path),path);
+	}
+
+	/** Extracts a readable directory index from an already resolved raw value. */
+	public static Index<?,?> checkedDirectoryEntries(ACell value,DLPath path) throws DLFSCorruptionException {
 		if (value==null) return null;
 		if (!(value instanceof AVector<?> vector)) throw corruption(path,"Stored value is not a DLFS node");
 		if (vector.count()>POS_DIR) {
@@ -242,17 +251,31 @@ public class DLFSNode {
 	 * @return valid node, or null for genuine absence
 	 */
 	public static AVector<ACell> resolveValidPath(ACell rootNode, DLPath path) throws DLFSCorruptionException {
-		if (path==null || rootNode==null) return null;
+		return path==null?null:resolveValidPath(rootNode,path,path.getNameCount());
+	}
+
+	/** Validates the first {@code end} names, so a parent lookup need not construct a subpath. */
+	public static AVector<ACell> resolveValidPath(ACell rootNode,DLPath path,int end) throws DLFSCorruptionException {
+		java.util.Objects.checkFromToIndex(0,end,path.getNameCount());
+		if (rootNode==null) return null;
+		try {
+			return resolveEntry(rootNode,path,0,end);
+		} catch (NotDirectoryException e) {
+			return null;
+		}
+	}
+
+	/** Strict traversal used by mounted entries. Keep the original path for error reporting. */
+	static AVector<ACell> resolveEntry(ACell rootNode,DLPath path,int start,int end) throws DLFSCorruptionException,NotDirectoryException {
 		ACell current=rootNode;
-		int n=path.getNameCount();
-		for (int i=0;i<=n;i++) {
+		for (int i=start;i<=end;i++) {
 			if (!(current instanceof AVector<?> vector)) throw corruption(path,"Stored value is not a DLFS node");
 			@SuppressWarnings("unchecked")
 			AVector<ACell> node=(AVector<ACell>)vector;
-			if (!isValidNodeShallow(node)) throw corruption(path,"Malformed node on mutation path at position "+i);
-			if (i==n) return node;
+			if (!isValidNodeShallow(node)) throw corruption(path,"Malformed node at position "+i);
+			if (i==end) return node;
 			Index<AString,AVector<ACell>> entries=getDirectoryEntries(node);
-			if (entries==null) return null;
+			if (entries==null) throw new NotDirectoryException(path.toString());
 			current=getRawEntry(entries,path.getCVMName(i));
 			if (current==null) return null;
 		}
@@ -315,21 +338,21 @@ public class DLFSNode {
  	 * @return Updated root node, or null if update failed (parent(s) not a directory)
 	 */
 	public static AVector<ACell> updateNode(AVector<ACell> rootNode, DLPath path,AVector<ACell> newNode, CVMLong utime) {
-		return updateNode(rootNode,path,newNode,utime,false);
+		return updateNode(rootNode,path,0,newNode,utime,false);
 	}
 
 	/** Inserts or replaces a directory entry, updating its parent's modification time. */
 	public static AVector<ACell> updateEntry(AVector<ACell> rootNode,DLPath path,AVector<ACell> newNode,CVMLong utime) {
-		return updateNode(rootNode,path,newNode,utime,true);
+		return updateNode(rootNode,path,0,newNode,utime,true);
 	}
 
-	private static AVector<ACell> updateNode(AVector<ACell> rootNode,DLPath path,AVector<ACell> newNode,CVMLong utime,boolean replaceEntry) {
-		int n=path.getNameCount();
+	private static AVector<ACell> updateNode(AVector<ACell> rootNode,DLPath path,int start,AVector<ACell> newNode,CVMLong utime,boolean replaceEntry) {
+		int n=path.getNameCount()-start;
 		if (n==0) return newNode;
 
 		if (!isDirectory(rootNode)) return null;
 
-		AString name=path.getCVMName(0);
+		AString name=path.getCVMName(start);
 		Index<AString, AVector<ACell>> entries = getDirectoryEntries(rootNode);
 		if (n==1) {
 			boolean membershipChanged=(entries.get(name)==null)!=(newNode==null);
@@ -347,7 +370,7 @@ public class DLFSNode {
 		}
 
 		AVector<ACell> childNode=entries.get(name);
-		childNode=updateNode(childNode,path.subpath(1),newNode,utime,replaceEntry);
+		childNode=updateNode(childNode,path,start+1,newNode,utime,replaceEntry);
 		if (childNode==null) return null; // failed: an ancestor on the path was not a directory
 		entries=entries.assoc(name, childNode);
 		return withDir(withMTime(rootNode,getMTime(rootNode)), entries, getTombstones(rootNode), utime);
@@ -363,10 +386,14 @@ public class DLFSNode {
 	 * @return Updated root node, or the original node unchanged if the path was not a live node
 	 */
 	public static AVector<ACell> deleteNode(AVector<ACell> rootNode, DLPath path, CVMLong utime) {
-		int n=path.getNameCount();
+		return deleteNode(rootNode,path,0,utime);
+	}
+
+	private static AVector<ACell> deleteNode(AVector<ACell> rootNode, DLPath path,int start,CVMLong utime) {
+		int n=path.getNameCount()-start;
 		if (n==0) return rootNode; // cannot tombstone the root itself
 		if (!isDirectory(rootNode)) return rootNode;
-		AString name=path.getCVMName(0);
+		AString name=path.getCVMName(start);
 		Index<AString, AVector<ACell>> entries = getDirectoryEntries(rootNode);
 		if (n==1) {
 			if (entries.get(name)==null) return rootNode; // not a live child
@@ -377,7 +404,7 @@ public class DLFSNode {
 		}
 		AVector<ACell> childNode=entries.get(name);
 		if (childNode==null) return rootNode; // path does not exist
-		AVector<ACell> newChild=deleteNode(childNode, path.subpath(1), utime);
+		AVector<ACell> newChild=deleteNode(childNode,path,start+1,utime);
 		if (newChild==childNode) return rootNode; // nothing changed
 		entries=entries.assoc(name, newChild);
 		return withDir(withMTime(rootNode,getMTime(rootNode)), entries, getTombstones(rootNode), utime);

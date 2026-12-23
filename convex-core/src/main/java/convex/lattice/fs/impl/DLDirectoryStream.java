@@ -109,7 +109,7 @@ public class DLDirectoryStream implements DirectoryStream<Path> {
 	}
 
 	/** Lists a captured directory without rendering child nodes or file contents. */
-	static DLDirectoryStream listing(DLPath base,Iterable<AString> names,Filter<? super Path> filter) {
+	public static DLDirectoryStream listing(DLPath base,Iterable<AString> names,Filter<? super Path> filter) {
 		var result=new DLDirectoryStream(base,null,filter);
 		result.names=names.iterator();
 		return result;

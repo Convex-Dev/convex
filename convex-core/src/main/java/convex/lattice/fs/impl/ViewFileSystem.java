@@ -2,27 +2,17 @@ package convex.lattice.fs.impl;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.channels.SeekableByteChannel;
-import java.nio.file.DirectoryStream.Filter;
-import java.nio.file.FileSystemException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.NotDirectoryException;
-import java.nio.file.OpenOption;
-import java.nio.file.Path;
-import java.nio.file.ProviderMismatchException;
 import java.nio.file.ReadOnlyFileSystemException;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
 import java.util.Objects;
-import java.util.Set;
 import java.util.function.Supplier;
 
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
-import convex.core.data.Cells;
-import convex.core.data.Hash;
 import convex.core.store.Persister;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSCondition;
@@ -45,10 +35,8 @@ public final class ViewFileSystem extends DLFileSystem {
 
 	@Override public boolean isReadOnly() { return true; }
 
-	@Override public DLFSEntry entry(DLPath path) throws IOException {
-		checkOpen();
-		if (path.getFileSystem()!=this) throw new ProviderMismatchException();
-		return lookup(capture(),path.toAbsolutePath().normalize());
+	@Override protected DLFSEntry resolveEntry(DLPath path) throws IOException {
+		return lookup(capture(),path);
 	}
 
 	private DLFSEntry capture() throws IOException {
@@ -65,11 +53,7 @@ public final class ViewFileSystem extends DLFileSystem {
 
 	private DLFSEntry lookup(DLFSEntry entry,DLPath absolute) throws IOException {
 		try {
-			for (int i=0;entry!=null && i<absolute.getNameCount();i++) {
-				if (!entry.isDirectory()) throw new NotDirectoryException(absolute.toString());
-				entry=entry.child(absolute.getCVMName(i));
-			}
-			return entry;
+			return entry==null?null:entry.resolve(absolute,0);
 		} catch (UncheckedIOException e) {
 			throw e.getCause();
 		} catch (IllegalArgumentException e) {
@@ -80,8 +64,8 @@ public final class ViewFileSystem extends DLFileSystem {
 	@Override protected boolean isSameFile(DLPath first,DLPath second) throws IOException {
 		if (second.getFileSystem()!=this) return super.isSameFile(first,second);
 		var root=capture();
-		var a=first.toAbsolutePath().normalize();
-		var b=second.toAbsolutePath().normalize();
+		var a=lookupPath(first);
+		var b=lookupPath(second);
 		var left=lookup(root,a);
 		if (left==null) throw new NoSuchFileException(first.toString());
 		if (a.equals(b)) return true;
@@ -89,12 +73,6 @@ public final class ViewFileSystem extends DLFileSystem {
 		if (right==null) throw new NoSuchFileException(second.toString());
 		Object key=left.identity();
 		return key!=null && key.equals(right.identity());
-	}
-
-	private DLFSEntry require(DLPath path) throws IOException {
-		var entry=entry(path);
-		if (entry==null) throw new NoSuchFileException(path.toString());
-		return entry;
 	}
 
 	@Override public AVector<ACell> getNode(DLPath path) throws IOException {
@@ -106,41 +84,10 @@ public final class ViewFileSystem extends DLFileSystem {
 		}
 	}
 
-	@Override public Hash getRootHash() {
-		try {
-			return Cells.getHash(require(root).snapshot());
-		} catch (IOException e) {
-			throw new UncheckedIOException(e);
-		}
-	}
-
-	@Override public DLFSFileAttributes getFileAttributes(DLPath path) throws IOException {
-		return new DLFSFileAttributes(require(path));
-	}
-
-	@Override protected void checkAccess(DLPath path) throws IOException { require(path); }
-
-	@Override protected DLDirectoryStream newDirectoryStream(DLPath path,Filter<? super Path> filter) throws IOException {
-		var entry=require(path);
-		if (!entry.isDirectory()) throw new NotDirectoryException(path.toString());
-		return DLDirectoryStream.listing(path,entry.names(),filter);
-	}
-
-	@Override public SeekableByteChannel newByteChannel(DLPath path,Set<? extends OpenOption> options,
-			FileAttribute<?>[] attrs) throws IOException {
-		checkOpen();
-		for (OpenOption option:options) {
-			if (option!=StandardOpenOption.READ && option!=java.nio.file.LinkOption.NOFOLLOW_LINKS) throw readOnly();
-		}
-		ABlob data=require(path).data();
-		if (data==null) throw new FileSystemException(path.toString(),null,"Is a directory");
-		return DLFileChannel.snapshot(path,data);
-	}
-
 	/** A detached writable copy requires an explicit snapshot of the visible tree. */
 	@Override public DLFSLocal clone() {
 		try {
-			return new DLFSLocal(provider(),null,require(root).snapshot());
+			return new DLFSLocal(provider(),null,requireEntry(root).snapshot());
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}

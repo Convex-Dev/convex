@@ -20,9 +20,13 @@ public class DLFSFileAttributes implements BasicFileAttributes {
 		this.entry=null;
 	}
 
-	DLFSFileAttributes(DLFSEntry entry) {
+	private DLFSFileAttributes(DLFSEntry entry) {
 		this.entry=entry;
 		this.node=null;
+	}
+
+	public static DLFSFileAttributes fromEntry(DLFSEntry entry) {
+		return new DLFSFileAttributes(entry);
 	}
 
 	public static DLFSFileAttributes create(AVector<ACell> node) {

@@ -3,13 +3,21 @@ package convex.lattice.fs;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.DirectoryStream.Filter;
 import java.nio.file.FileStore;
 import java.nio.file.FileSystem;
+import java.nio.file.FileSystemException;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.NotDirectoryException;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
+import java.nio.file.ProviderMismatchException;
+import java.nio.file.ReadOnlyFileSystemException;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.WatchService;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
@@ -26,14 +34,12 @@ import convex.core.data.util.BlobOutputStream;
 import convex.core.store.Persister;
 import convex.lattice.fs.impl.DLDirectoryStream;
 import convex.lattice.fs.impl.DLFSFileAttributes;
+import convex.lattice.fs.impl.DLFileChannel;
 
 /**
- * Base class for Data Lattice FileSystems.
- * 
- * A Data Lattice FileSystem has:
- * - A single root directory
- * - A method of snapshotting any path on the tree
- * - An efficient method of cloning the Drive with an immutable snapshot
+ * NIO adapter for a directory tree. The default read operations use one
+ * {@link DLFSEntry} per lookup. Native implementations can use their stored
+ * nodes directly, including for live channels and directory recovery.
  */
 public abstract class DLFileSystem extends FileSystem implements Cloneable {
 
@@ -72,8 +78,19 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 	protected boolean isSameFile(DLPath first,DLPath second) throws IOException {
 		checkAccess(first);
 		second.getFileSystem().checkAccess(second);
-		return isSameDrive(second.getFileSystem())
-			&& first.toAbsolutePath().normalize().toString().equals(second.toAbsolutePath().normalize().toString());
+		return isSameDrive(second.getFileSystem()) && first.absoluteNormal().equals(localPath(second));
+	}
+
+	/** Resolve a path in this mount, reusing the parsed names and normalised path. */
+	protected final DLPath lookupPath(DLPath path) {
+		checkOpen();
+		if (path.getFileSystem()!=this) throw new ProviderMismatchException();
+		return path.absoluteNormal();
+	}
+
+	/** The caller has established that the other handle addresses the same drive. */
+	protected final DLPath localPath(DLPath path) {
+		return path.absoluteNormal().on(this);
 	}
 
 	/** Closes this view and its I/O handles without publishing or closing the store. */
@@ -167,7 +184,15 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 	 * @return ByteChannel instance
 	 * @throws IOException In case of IO Error
 	 */
-	public abstract SeekableByteChannel newByteChannel(DLPath path, Set<? extends OpenOption> options, FileAttribute<?>[] attrs) throws IOException;
+	public SeekableByteChannel newByteChannel(DLPath path, Set<? extends OpenOption> options, FileAttribute<?>[] attrs) throws IOException {
+		checkOpen();
+		for (OpenOption option:options) {
+			if (option!=StandardOpenOption.READ && option!=LinkOption.NOFOLLOW_LINKS) throw new ReadOnlyFileSystemException();
+		}
+		ABlob data=requireEntry(path).data();
+		if (data==null) throw new FileSystemException(path.toString(),null,"Is a directory");
+		return DLFileChannel.snapshot(path,data);
+	}
 
 	/**
 	 * Installs content as a file in one atomic update of the drive, if the
@@ -242,14 +267,14 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 	 * Implementation for delegation by DLFSProvider
 	 * @return Directory stream
 	 */
-	protected abstract DLDirectoryStream newDirectoryStream(DLPath dir, Filter<? super Path> filter) throws IOException;
+	protected DLDirectoryStream newDirectoryStream(DLPath dir, Filter<? super Path> filter) throws IOException {
+		var entry=requireEntry(dir);
+		if (!entry.isDirectory()) throw new NotDirectoryException(dir.toString());
+		return DLDirectoryStream.listing(dir,entry.names(),filter);
+	}
 
 	public DLFSFileAttributes getFileAttributes(DLPath path) throws IOException {
-		AVector<ACell> node=getNode(path);
-		if (node==null) {
-			throw new java.nio.file.NoSuchFileException(path.toString());
-		}
-		return DLFSFileAttributes.create(node);
+		return DLFSFileAttributes.fromEntry(requireEntry(path));
 	}
 
 	/** Sets independent NIO file times using the filesystem's mutation policy. */
@@ -259,7 +284,18 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 
 	/** Read a single version without materialising descendants of a virtual directory. */
 	public DLFSEntry entry(DLPath path) throws IOException {
+		return resolveEntry(lookupPath(path));
+	}
+
+	/** Receives an absolute, normalised path in this mount. Native drives already have a node. */
+	protected DLFSEntry resolveEntry(DLPath path) throws IOException {
 		return DLFSEntry.of(getNode(path));
+	}
+
+	protected final DLFSEntry requireEntry(DLPath path) throws IOException {
+		var entry=entry(path);
+		if (entry==null) throw new NoSuchFileException(path.toString());
+		return entry;
 	}
 
 	/**
@@ -281,7 +317,9 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 	 * @param path
 	 * @throws IOException 
 	 */
-	protected abstract void checkAccess(DLPath path) throws IOException;
+	protected void checkAccess(DLPath path) throws IOException {
+		requireEntry(path);
+	}
 
 	public abstract void delete(DLPath dlp) throws IOException;
 
@@ -337,7 +375,13 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 		move(source,target);
 	}
 
-	public abstract Hash getRootHash();
+	public Hash getRootHash() {
+		try {
+			return Cells.getHash(requireEntry(root).snapshot());
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
+	}
 
 	public Hash getNodeHash(DLPath p) throws IOException {
 		AVector<ACell> node=getNode(p);

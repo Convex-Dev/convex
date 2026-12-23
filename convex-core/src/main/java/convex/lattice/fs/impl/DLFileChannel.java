@@ -34,9 +34,9 @@ public class DLFileChannel implements SeekableByteChannel {
 	private ABlob snapshot;
 
 	/** A read-only channel over one immutable file version, tied to its mount. */
-	static DLFileChannel snapshot(DLPath path,ABlob data) {
+	public static DLFileChannel snapshot(DLPath path,ABlob data) {
 		var channel=new DLFileChannel(null,path);
-		channel.snapshot=data;
+		channel.snapshot=java.util.Objects.requireNonNull(data);
 		return channel;
 	}
 	

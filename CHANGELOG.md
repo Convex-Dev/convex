@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Normalise DLFS paths consistently and avoid per-directory wrappers when reading mounted native trees. ([Path lookup](convex-dlfs/docs/DLFS_DESIGN.md#path-lookup))
 - Confirm a block only once a peer's own clock has reached its timestamp, with no allowance for blocks dated ahead. ([Consensus](convex-core/docs/CONSENSUS.md#forward-dating-two-stage-confirmation-policy))
 - `DLFSDrive.value()` now returns the whole drive record. Use `drive.root()` for the directory node. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
 - Let components reconcile concurrent edits in transactions and forks independently of incoming delivery, including for signed values. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md#ownership-and-authoring))

@@ -203,7 +203,7 @@ public class DLFSProvider extends FileSystemProvider {
 
 	@Override
 	public <V extends FileAttributeView> V getFileAttributeView(Path path, Class<V> type, LinkOption... options) {
-		DLPath file=checkProviderPath(path).toAbsolutePath().normalize();
+		DLPath file=checkProviderPath(path).absoluteNormal();
 		checkLinkOptions(options);
 		Objects.requireNonNull(type);
 		if (type==BasicFileAttributeView.class) return type.cast(new BasicFileAttributeView() {
@@ -229,7 +229,7 @@ public class DLFSProvider extends FileSystemProvider {
 		Objects.requireNonNull(type);
 		checkLinkOptions(options);
 		if (type==BasicFileAttributes.class) {
-			DLPath dlp=checkProviderPath(path).toAbsolutePath().normalize();
+			DLPath dlp=checkProviderPath(path).absoluteNormal();
 			return (A) dlp.getFileSystem().getFileAttributes(dlp);
 		} else {
 			throw new UnsupportedOperationException("No support of attributes type: "+type);
