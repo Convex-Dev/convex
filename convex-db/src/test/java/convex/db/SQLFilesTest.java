@@ -102,11 +102,17 @@ class SQLFilesTest {
 			var reads=new AtomicInteger();
 			schema.add("GENERATED",new DirectoryTable(() -> DLFSEntry.directory(Map.of(
 				Strings.create("hello"),new DLFSEntry() {
+					@Override public boolean isDirectory() { return false; }
+					@Override public long size() { return 5; }
 					@Override public ABlob data() { reads.incrementAndGet(); return Strings.create("bytes").toBlob(); }
 				}))));
 			try (var rows=stmt.executeQuery("SELECT NAME FROM GENERATED")) {
 				assertTrue(rows.next());
 				assertEquals("hello",rows.getString(1));
+			}
+			try (var rows=stmt.executeQuery("SELECT SIZE_BYTES FROM GENERATED")) {
+				assertTrue(rows.next());
+				assertEquals(5,rows.getLong(1));
 			}
 			assertEquals(0,reads.get());
 

@@ -68,6 +68,14 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 		return this==other;
 	}
 
+	/** Native drives identify a file by location. A mount may also recognise aliases. */
+	protected boolean isSameFile(DLPath first,DLPath second) throws IOException {
+		checkAccess(first);
+		second.getFileSystem().checkAccess(second);
+		return isSameDrive(second.getFileSystem())
+			&& first.toAbsolutePath().normalize().toString().equals(second.toAbsolutePath().normalize().toString());
+	}
+
 	/** Closes this view and its I/O handles without publishing or closing the store. */
 	@Override
 	public void close() throws IOException {

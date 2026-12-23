@@ -70,14 +70,16 @@ public class DLFSFileAttributes implements BasicFileAttributes {
 
 	@Override
 	public long size() {
-		ABlob blob=entry==null?DLFSNode.getData(node):entry.data();
+		if (entry!=null) return entry.size();
+		ABlob blob=DLFSNode.getData(node);
 		if (blob!=null) return blob.count();
 		return 0;
 	}
 
 	@Override
 	public Object fileKey() {
-		return entry==null?Cells.getHash(node):null;
+		// The legacy native file key identifies a version, not an inode.
+		return entry==null?Cells.getHash(node):entry.identity();
 	}
 
 }

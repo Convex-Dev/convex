@@ -48,20 +48,47 @@ public final class ViewFileSystem extends DLFileSystem {
 	@Override public DLFSEntry entry(DLPath path) throws IOException {
 		checkOpen();
 		if (path.getFileSystem()!=this) throw new ProviderMismatchException();
-		var absolute=path.toAbsolutePath().normalize();
+		return lookup(capture(),path.toAbsolutePath().normalize());
+	}
+
+	private DLFSEntry capture() throws IOException {
 		try {
 			var entry=source.get();
 			if (entry!=null && !entry.isDirectory()) throw new NotDirectoryException("/");
+			return entry;
+		} catch (UncheckedIOException e) {
+			throw e.getCause();
+		} catch (IllegalArgumentException e) {
+			throw new DLFSCorruptionException("/",e.getMessage());
+		}
+	}
+
+	private DLFSEntry lookup(DLFSEntry entry,DLPath absolute) throws IOException {
+		try {
 			for (int i=0;entry!=null && i<absolute.getNameCount();i++) {
-				if (!entry.isDirectory()) throw new NotDirectoryException(path.toString());
+				if (!entry.isDirectory()) throw new NotDirectoryException(absolute.toString());
 				entry=entry.child(absolute.getCVMName(i));
 			}
 			return entry;
 		} catch (UncheckedIOException e) {
 			throw e.getCause();
 		} catch (IllegalArgumentException e) {
-			throw new DLFSCorruptionException(path.toString(),e.getMessage());
+			throw new DLFSCorruptionException(absolute.toString(),e.getMessage());
 		}
+	}
+
+	@Override protected boolean isSameFile(DLPath first,DLPath second) throws IOException {
+		if (second.getFileSystem()!=this) return super.isSameFile(first,second);
+		var root=capture();
+		var a=first.toAbsolutePath().normalize();
+		var b=second.toAbsolutePath().normalize();
+		var left=lookup(root,a);
+		if (left==null) throw new NoSuchFileException(first.toString());
+		if (a.equals(b)) return true;
+		var right=lookup(root,b);
+		if (right==null) throw new NoSuchFileException(second.toString());
+		Object key=left.identity();
+		return key!=null && key.equals(right.identity());
 	}
 
 	private DLFSEntry require(DLPath path) throws IOException {
@@ -72,7 +99,11 @@ public final class ViewFileSystem extends DLFileSystem {
 
 	@Override public AVector<ACell> getNode(DLPath path) throws IOException {
 		var entry=entry(path);
-		return entry==null?null:entry.snapshot();
+		try {
+			return entry==null?null:entry.snapshot();
+		} catch (UncheckedIOException e) {
+			throw e.getCause();
+		}
 	}
 
 	@Override public Hash getRootHash() {

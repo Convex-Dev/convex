@@ -1,5 +1,6 @@
 package convex.db.calcite;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -46,22 +47,28 @@ public final class DirectoryTable extends AbstractTable implements ProjectableFi
 		if (root==null) return Linq4j.emptyEnumerable();
 		if (!root.isDirectory()) throw new IllegalArgumentException("Expected a directory");
 		int[] columns=projects==null?new int[]{0,1,2,3,4}:projects;
-		return Linq4j.asEnumerable(root.names()).select(name -> row(root,name,columns));
+		boolean content=Arrays.stream(columns).anyMatch(column -> column==4);
+		return Linq4j.asEnumerable(root.names()).select(name -> row(root,name,columns,content));
 	}
 
-	private static Object[] row(DLFSEntry root,AString name,int[] columns) {
+	private static Object[] row(DLFSEntry root,AString name,int[] columns,boolean content) {
 		var result=new Object[columns.length];
 		DLFSEntry entry=null;
 		ABlob bytes=null;
 		for (int i=0;i<columns.length;i++) {
 			int column=columns[i];
-			if (column!=0 && entry==null) entry=Objects.requireNonNull(root.child(name));
-			if (column>=3 && bytes==null) bytes=entry.data();
+			if (column!=0 && entry==null) {
+				entry=Objects.requireNonNull(root.child(name));
+				if (content) bytes=entry.data();
+			}
 			result[i]=switch (column) {
 				case 0 -> name.toString();
-				case 1 -> entry.isDirectory();
+				case 1 -> content?bytes==null:entry.isDirectory();
 				case 2 -> entry.modified().longValue();
-				case 3 -> bytes==null?null:bytes.count();
+				case 3 -> {
+					if (content) yield bytes==null?null:bytes.count();
+					yield entry.isDirectory()?null:entry.size();
+				}
 				case 4 -> bytes==null?null:new ByteString(bytes.getBytes());
 				default -> throw new IllegalArgumentException("Unknown column "+column);
 			};

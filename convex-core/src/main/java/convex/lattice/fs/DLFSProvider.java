@@ -176,10 +176,7 @@ public class DLFSProvider extends FileSystemProvider {
 		if (!(path2 instanceof DLPath second) || second.getFileSystem().provider()!=this) return false;
 		second.getFileSystem().checkOpen();
 		if (first.equals(second)) return true;
-		first.getFileSystem().checkAccess(first);
-		second.getFileSystem().checkAccess(second);
-		return first.getFileSystem().isSameDrive(second.getFileSystem())
-			&& first.toAbsolutePath().normalize().toString().equals(second.toAbsolutePath().normalize().toString());
+		return first.getFileSystem().isSameFile(first,second);
 	}
 
 	@Override

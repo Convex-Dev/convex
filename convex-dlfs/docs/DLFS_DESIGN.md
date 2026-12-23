@@ -533,16 +533,46 @@ own snapshot. For a consistent version across sources, derive all children
 from one shared immutable value. A directory supplies distinct path segments
 through `names()` and resolves one segment through `child(name)`. A generated
 file can defer computing `data()` by returning false from `isDirectory()`.
+Override `size()` as well if the byte length is available without rendering.
 An open channel retains the bytes it opened.
-
-`DLFSEntry.of(node)` wraps a native [CAD028](https://docs.convex.world/docs/cad/dlfs)
-node and `snapshot()` returns that same node. For virtual entries, requesting a
-node or hash can render the entire requested subtree. Cloning a view renders
-the whole mount as a detached, writable local filesystem.
 
 The component's `value()` exposes its backing state. Give readers who should
 see only the projection the filesystem handle. Mounting does not sign, publish
 or grant authority to edit the source.
+
+### Entry semantics
+
+`DLFSEntry.of(node)` wraps a native [CAD028](https://docs.convex.world/docs/cad/dlfs)
+node and `snapshot()` returns that same node, including tombstones and any
+extension fields. Native children of virtual directories retain that property.
+For other children, the exporter reads the entry operations below. Return
+`DLFSEntry.of(node)` from `child(name)` when a subtree already has a native
+representation that must survive export intact.
+
+| Entry operation | Native meaning | Default for a virtual entry |
+|---|---|---|
+| `data()` | File bytes, null for a directory | Null |
+| `size()` | Byte count, zero for a directory | Derived from `data()` |
+| `metadata()` | Opaque application value | Null |
+| `modified()` | Effective content modification time | Zero |
+| `updated()` | Update time used for merge ordering | `modified()` |
+| `identity()` | Null | Null |
+
+For example, a graph view can expose the same person at both
+`/people/alice` and `/teams/research/lead`. Return the same stable key from
+`identity()` at both paths. Within that mount, `Files.isSameFile` recognises
+the alias and NIO exposes the key through `fileKey()`. Include the source
+in the key when composing independent datasets. Two native paths remain
+distinct even if they share an identical node and hash.
+
+Requesting a virtual node or hash can render the entire requested subtree.
+A directory snapshot takes the latest update time among itself and its
+children while preserving its own modification time. Cloning renders a
+detached, writable tree. Each alias becomes a separate path in the copy.
+Only finite trees can be exported. Cyclic views must return stable identities
+or reuse directory objects so export can detect a repeated ancestor and
+report `FileSystemLoopException`. Methods without checked exceptions wrap
+it in `UncheckedIOException`.
 
 ### Factory Methods
 

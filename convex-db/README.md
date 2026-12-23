@@ -363,8 +363,9 @@ try (var c = db.getConnection("test"); var stmt = c.createStatement()) {
 Each scan captures one directory independently of the SQL transaction.
 The read-only columns are `NAME`, `IS_DIRECTORY`, `MODIFIED_MS` (zero if
 unknown), `SIZE_BYTES` and `CONTENT` (binary). The last two are null for
-directories. Selecting only names skips file reads. Size can require
-generating file bytes, and selecting content loads the full file into memory.
+directories. Selecting only names skips file reads. A generated file can
+answer size queries without rendering bytes by overriding `isDirectory()`
+and `size()`. Selecting content loads the full file into memory.
 
 ## Replication
 
