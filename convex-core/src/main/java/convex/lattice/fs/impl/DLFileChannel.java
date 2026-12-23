@@ -31,6 +31,14 @@ public class DLFileChannel implements SeekableByteChannel {
 	private int bytesUntilPersist=DLFileSystem.BLOB_PERSIST_INTERVAL;
 	private DLPath path;
 	private DLFSLocal fileSystem;
+	private ABlob snapshot;
+
+	/** A read-only channel over one immutable file version, tied to its mount. */
+	static DLFileChannel snapshot(DLPath path,ABlob data) {
+		var channel=new DLFileChannel(null,path);
+		channel.snapshot=data;
+		return channel;
+	}
 	
 	private DLFileChannel(DLFSLocal fs, DLPath path) {
 		this.fileSystem=fs;
@@ -76,7 +84,7 @@ public class DLFileChannel implements SeekableByteChannel {
 
 	@Override
 	public boolean isOpen() {
-		return isOpen && fileSystem.isOpen();
+		return isOpen && path.getFileSystem().isOpen();
 	}
 
 	@Override
@@ -173,6 +181,7 @@ public class DLFileChannel implements SeekableByteChannel {
 	 * @throws NoSuchFileException
 	 */
 	private ABlob getData() throws IOException {
+		if (snapshot!=null) return snapshot;
 		AVector<ACell> node=getNode();
 		return DLFSNode.getData(node);
 	}

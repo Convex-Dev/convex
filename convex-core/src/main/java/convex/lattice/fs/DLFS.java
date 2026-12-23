@@ -2,11 +2,13 @@ package convex.lattice.fs;
 
 import java.nio.file.Path;
 import java.nio.file.ProviderMismatchException;
+import java.util.function.Supplier;
 
 import convex.core.data.AString;
 import convex.core.data.Strings;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.fs.impl.DLFSLocal;
+import convex.lattice.fs.impl.ViewFileSystem;
 
 /**
  * Static API for DLFS
@@ -34,6 +36,14 @@ public class DLFS {
 	 */
 	public static DLFSLocal create() {
 		return new DLFSLocal(PROVIDER,null,Cursors.root(DLFSLattice.INSTANCE.zero()));
+	}
+
+	/**
+	 * Mounts a read-only tree. The supplier captures a directory once per lookup.
+	 * Closing the mount leaves its source components open.
+	 */
+	public static DLFileSystem mount(Supplier<DLFSEntry> directory) {
+		return new ViewFileSystem(directory);
 	}
 
 	public static DLFSLocal createLocal() {

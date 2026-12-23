@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Browse SQL tables as files, query directories with SQL, and combine both in a [read-only DLFS view](convex-db/README.md#filesystem-views).
 - Create anonymous DLFS drives, assign an owner and name later, and edit independent copies. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
 - Publish signed snapshots using an application's existing timestamp and record layout. ([Timestamped publication](convex-core/docs/LATTICE_APPLICATIONS.md#timestamped-publication))
 - Merge concurrent edits to hash maps and Indexes with `mergeThreeWay`, preserving stored keys and explicit nils. ([Cursor reconciliation](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))

@@ -196,7 +196,12 @@ public class DLFSProvider extends FileSystemProvider {
 	@Override
 	public void checkAccess(Path path, AccessMode... modes) throws IOException {
 		DLPath dlp=DLFS.checkPath(path);
-        dlp.getFileSystem().checkAccess(dlp);
+		dlp.getFileSystem().checkAccess(dlp);
+		if (dlp.getFileSystem().isReadOnly()) {
+			for (AccessMode mode:modes) {
+				if (mode==AccessMode.WRITE) throw new java.nio.file.AccessDeniedException(path.toString());
+			}
+		}
 	}
 
 	@Override

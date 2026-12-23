@@ -1,6 +1,10 @@
 package convex.dlfs;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.NotDirectoryException;
+import java.nio.file.ReadOnlyFileSystemException;
 import java.util.Objects;
 import java.util.function.Supplier;
 
@@ -12,13 +16,15 @@ import convex.core.data.Keyword;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
-import convex.lattice.ALatticeComponent;
 import convex.lattice.MergeConflictException;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.ProjectionCursor;
+import convex.lattice.fs.ADLFSDrive;
 import convex.lattice.fs.DLFS;
+import convex.lattice.fs.DLFSEntry;
+import convex.lattice.fs.DLFSView;
 import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFSLocation;
 import convex.lattice.fs.DLFSNode;
@@ -34,8 +40,8 @@ import convex.lattice.fs.impl.DLFSLocal;
  * its existing CAD028 slot directly. Its name and any owner DID are derived
  * from the registry. Use {@link #copy()} for independent edits to that identity.</p>
  */
-public final class DLFSDrive extends ALatticeComponent<AHashMap<Keyword,ACell>>
-		implements AutoCloseable,TransactionalComponent<AHashMap<Keyword,ACell>,DLFSDrive> {
+public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
+		implements TransactionalComponent<AHashMap<Keyword,ACell>,DLFSDrive> {
 	private final Persister persister;
 	private final DLFSLattice lattice;
 	private final DLFSLocation location;
@@ -72,7 +78,7 @@ public final class DLFSDrive extends ALatticeComponent<AHashMap<Keyword,ACell>>
 
 	DLFSDrive(AForkableCursor<AHashMap<Keyword,ACell>> storage,Persister persister,DLFSLocation location,
 			Supplier<CVMLong> clock,DLFSLattice lattice) {
-		super(storage);
+		super(storage,record -> record==null?null:DLFSEntry.of(DLFSDriveRecord.root(record)));
 		this.persister=persister;
 		this.location=location;
 		this.lattice=lattice;
@@ -137,17 +143,34 @@ public final class DLFSDrive extends ALatticeComponent<AHashMap<Keyword,ACell>>
 	public DLFSLocation location() { return location; }
 
 	/** NIO view over this drive, retained across changes of identity. */
-	public DLFileSystem fileSystem() { return fileSystem; }
+	@Override public DLFileSystem fileSystem() { return fileSystem; }
 
-	public boolean isOpen() { return fileSystem.isOpen(); }
+	/**
+	 * Mounts one live directory as a separate read-only filesystem. The view's
+	 * value is the selected directory alone. The path stays fixed if the name
+	 * is removed or recreated. Mounts have independent lifetimes.
+	 */
+	public DLFSView<AVector<ACell>> subtree(String path) throws IOException {
+		var base=fileSystem.getPath(path).toAbsolutePath().normalize();
+		var node=fileSystem.getNode(base);
+		if (node==null) throw new NoSuchFileException(path);
+		if (!DLFSNode.isDirectory(node)) throw new NotDirectoryException(path);
+		var selected=ProjectionCursor.create(fileSystem.getCursor(),root -> {
+			try {
+				var current=DLFSNode.resolveNode(root,base);
+				return DLFSNode.isDirectory(current)?current:null;
+			} catch (IOException e) {
+				throw new UncheckedIOException(e);
+			}
+		},(root,value) -> { throw new ReadOnlyFileSystemException(); });
+		return new DLFSView<>(selected,DLFSEntry::of);
+	}
 
 	/** An independent writable copy sharing the immutable snapshot and persister, with no sync destination. */
 	public DLFSDrive copy() { return rebind(Cursors.root(value())); }
 
 	/** A private draft that reconciles with this drive on sync. */
 	@Override public DLFSDrive fork() { return rebind(storage.fork()); }
-
-	@Override public void close() throws IOException { fileSystem.close(); }
 
 	private static final class HostedFileSystem extends DLFSLocal {
 		private final DLFSDrive drive;

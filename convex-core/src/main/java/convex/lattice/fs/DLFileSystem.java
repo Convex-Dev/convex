@@ -249,6 +249,11 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 		throw new UnsupportedOperationException("File timestamps cannot be edited by this implementation");
 	}
 
+	/** Read a single version without materialising descendants of a virtual directory. */
+	public DLFSEntry entry(DLPath path) throws IOException {
+		return DLFSEntry.of(getNode(path));
+	}
+
 	/**
 	 * Gets DLFS node for the given path
 	 * @param path Path for which to obtain DLFSNode

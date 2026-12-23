@@ -20,6 +20,7 @@ import convex.db.calcite.ConvexType;
 import convex.lattice.AMapComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.fs.DLFSView;
 
 /**
  * A SQL-like table store built on Convex lattice technology.
@@ -99,6 +100,11 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 	/** Returns the clock that stamps writes to this store and its tables. */
 	public Supplier<CVMLong> getClock() {
 		return clock;
+	}
+
+	/** Live read-only filesystem with one directory per table and one CVX file per live row. */
+	public DLFSView<Index<AString,AVector<ACell>>> asDrive() {
+		return new DLFSView<>(storage,SQLFiles::directory);
 	}
 
 	// ========== Tables ==========
@@ -181,7 +187,7 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 	 * @param key The key to convert
 	 * @return ABlob representation, or null if the value has no key encoding
 	 */
-	private static ABlob toKey(ACell key) {
+	static ABlob toKey(ACell key) {
 		if (key instanceof ABlob blob) return blob;
 		if (key instanceof AInteger n && n.isLong()) {
 			// Encode as 8-byte big-endian

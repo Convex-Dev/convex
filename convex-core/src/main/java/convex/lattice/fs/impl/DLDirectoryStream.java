@@ -9,8 +9,8 @@ import java.util.NoSuchElementException;
 
 import convex.core.data.AString;
 import convex.core.data.Index;
-import convex.core.data.MapEntry;
 import convex.lattice.fs.DLFSCorruptionException;
+import convex.lattice.fs.DLFSEntry;
 import convex.lattice.fs.DLPath;
 
 public class DLDirectoryStream implements DirectoryStream<Path> {
@@ -32,11 +32,18 @@ public class DLDirectoryStream implements DirectoryStream<Path> {
 				return;
 			}
 			if (prepared) return;
-			while (pos<dirs.count()) {
-				MapEntry<?,?> entry=dirs.entryAt(pos++);
-				if (!(entry.getKey() instanceof AString name)) {
+			while (names==null?pos<dirs.count():names.hasNext()) {
+				Object key=names==null?dirs.entryAt(pos++).getKey():names.next();
+				if (!(key instanceof AString name)) {
 					throw new DirectoryIteratorException(new DLFSCorruptionException(base.toString(),
 						"Directory contains a non-string name"));
+				}
+				if (names!=null) {
+					try {
+						DLFSEntry.requireName(name);
+					} catch (IllegalArgumentException e) {
+						throw new DirectoryIteratorException(new DLFSCorruptionException(base.toString(),e.getMessage()));
+					}
 				}
 				DLPath candidate=base.resolve(name);
 				try {
@@ -71,6 +78,7 @@ public class DLDirectoryStream implements DirectoryStream<Path> {
 
 	}
 
+	private Iterator<AString> names;
 	private Index<?,?> dirs;
 	private DLPath base;
 	private Filter<? super Path> filter;
@@ -98,6 +106,13 @@ public class DLDirectoryStream implements DirectoryStream<Path> {
 		if (iterated) throw new IllegalStateException("Directory stream iterator already obtained");
 		iterated=true;
 		return new DIterator();
+	}
+
+	/** Lists a captured directory without rendering child nodes or file contents. */
+	static DLDirectoryStream listing(DLPath base,Iterable<AString> names,Filter<? super Path> filter) {
+		var result=new DLDirectoryStream(base,null,filter);
+		result.names=names.iterator();
+		return result;
 	}
 
 	public static DLDirectoryStream create(DLPath base, Index<?,?> dirs, Filter<? super Path> filter) {

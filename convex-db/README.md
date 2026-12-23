@@ -318,6 +318,54 @@ String[] columns = schema.getColumnNames("users");
 int count = schema.getColumnCount("users");
 ```
 
+## Filesystem views
+
+### Read a database through Java NIO
+
+`SQLSchema.asDrive()` exposes live tables as directories and live rows as
+UTF-8 files containing a printed CVX vector in column order. The view is
+read-only. It leaves the [CAD039](https://docs.convex.world/docs/cad/convex_sql)
+table format and transaction policy unchanged.
+
+```java
+var schema = SQLSchema.create();
+schema.createTable("users", new String[]{"id", "name"});
+schema.insert("users", 1, "Ada");
+try (var drive = schema.asDrive()) {
+    var path = drive.fileSystem().getPath("/users/1.cvx");
+    System.out.println(Files.readString(path)); // [1 "Ada"]
+}
+```
+
+Integer keys use decimal filenames. Other keys use `0x` followed by the hex
+bytes of the index key and the `.cvx` suffix. A key too long for that format
+uses `~<key hash>.cvx`. Table names that start with `~` or cannot form one
+DLFS path segment use `~<name hash>`. Resolving a hashed name can require a
+scan. Listing names does not render row contents. A new lookup sees changes
+to the schema while an open file retains its original contents.
+
+### Query a directory through JDBC
+
+Register `convex.db.calcite.DirectoryTable` on a connection to query the
+direct children of a [native or virtual drive](../convex-dlfs/docs/DLFS_DESIGN.md#read-only-filesystem-views).
+The example assumes an existing `drive` and a `ConvexDB` named `db`.
+
+```java
+try (var c = db.getConnection("test"); var stmt = c.createStatement()) {
+    var root = c.unwrap(org.apache.calcite.jdbc.CalciteConnection.class).getRootSchema();
+    root.add("FILES", new DirectoryTable(drive::entry));
+    try (var rows = stmt.executeQuery("SELECT NAME, SIZE_BYTES FROM FILES WHERE NOT IS_DIRECTORY")) {
+        while (rows.next()) System.out.println(rows.getString(1) + " " + rows.getLong(2));
+    }
+}
+```
+
+Each scan captures one directory independently of the SQL transaction.
+The read-only columns are `NAME`, `IS_DIRECTORY`, `MODIFIED_MS` (zero if
+unknown), `SIZE_BYTES` and `CONTENT` (binary). The last two are null for
+directories. Selecting only names skips file reads. Size can require
+generating file bytes, and selecting content loads the full file into memory.
+
 ## Replication
 
 Databases replicate by lattice merge. How two copies of a database merge is a policy

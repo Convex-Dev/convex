@@ -496,6 +496,54 @@ canonical DIDs pass through. Other local owner keys leave the DID absent.
 Rename through the registry or take a detached copy to change identity freely.
 The registry signature covers the owner map as before.
 
+### Read-only filesystem views
+
+`ADLFSDrive<V>` exposes a directory component through `entry()` and a Java NIO
+filesystem through `fileSystem()`. The standard writable `DLFSDrive` keeps its
+record and native update path. A `DLFSView<V>` renders a cursor over any
+application state as a live read-only drive. For a single file or directory
+without a mount, use `DLFSEntryComponent<V>` with a function from the captured
+value to a `DLFSEntry`.
+
+Use `subtree` to give a directory its own root. The mount follows the path
+through changes, including deletion and recreation. Closing it leaves the
+source drive open.
+
+```java
+try (var docs = drive.subtree("/docs")) {
+    String text = Files.readString(docs.fileSystem().getPath("/readme"));
+}
+```
+
+Entries can come from different implementations. For example, mount a native
+drive alongside a [SQL schema](../../convex-db/README.md#filesystem-views).
+
+```java
+try (var database = schema.asDrive();
+     var fs = DLFS.mount(() -> DLFSEntry.directory(Map.of(
+         Strings.create("files"), drive.entry(),
+         Strings.create("db"), database.entry())))) {
+    String note = Files.readString(fs.getPath("/files/readme"));
+    String row = Files.readString(fs.getPath("/db/users/1.cvx"));
+}
+```
+
+Each lookup captures the root once. Each source in this example supplies its
+own snapshot. For a consistent version across sources, derive all children
+from one shared immutable value. A directory supplies distinct path segments
+through `names()` and resolves one segment through `child(name)`. A generated
+file can defer computing `data()` by returning false from `isDirectory()`.
+An open channel retains the bytes it opened.
+
+`DLFSEntry.of(node)` wraps a native [CAD028](https://docs.convex.world/docs/cad/dlfs)
+node and `snapshot()` returns that same node. For virtual entries, requesting a
+node or hash can render the entire requested subtree. Cloning a view renders
+the whole mount as a detached, writable local filesystem.
+
+The component's `value()` exposes its backing state. Give readers who should
+see only the projection the filesystem handle. Mounting does not sign, publish
+or grant authority to edit the source.
+
 ### Factory Methods
 
 ```java
