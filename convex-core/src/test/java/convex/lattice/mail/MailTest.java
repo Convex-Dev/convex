@@ -2,6 +2,7 @@ package convex.lattice.mail;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -22,10 +23,14 @@ import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.ECIES;
 import convex.core.crypto.Ed25519Signature;
+import convex.core.cvm.CVMEncoder;
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
+import convex.core.data.Blob;
+import convex.core.data.BlobTree;
+import convex.core.data.Format;
 import convex.core.data.Hash;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
@@ -371,6 +376,19 @@ public class MailTest {
 		fresh.merge(attack);
 		assertTrue(fresh.mailbox(BOB_DID).deposited().isEmpty());
 		assertTrue(fresh.mailbox(BOB_DID).receipts().isEmpty());
+	}
+
+	/** The encoded message is a flat buffer, but its ciphertext is a CAD3 value. */
+	@Test
+	public void testEncryptedMailAcrossBlobChunks() throws BadFormatException {
+		String text="x".repeat(Blob.CHUNK_LENGTH+1);
+		MailEnvelope original=aliceToBob(1000,text);
+		Blob wire=Format.encodeMultiCell(original.signed(),true);
+		MailEnvelope received=MailEnvelope.parse(CVMEncoder.INSTANCE.decodeMultiCell(wire));
+		assertNotNull(received);
+		assertInstanceOf(BlobTree.class,received.body());
+		assertTrue(received.signed().checkSignature());
+		assertEquals(original.open(BOB_READS),received.open(BOB_READS));
 	}
 
 	@Test

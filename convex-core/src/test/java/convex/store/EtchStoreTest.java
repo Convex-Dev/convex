@@ -1,7 +1,9 @@
 package convex.store;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -28,9 +30,11 @@ import convex.core.cvm.Symbols;
 import convex.core.cvm.transactions.ATransaction;
 import convex.core.cvm.transactions.Invoke;
 import convex.core.cvm.transactions.Transfer;
+import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.Blob;
+import convex.core.data.BlobTree;
 import convex.core.data.Blobs;
 import convex.core.data.Cells;
 import convex.core.data.Format;
@@ -260,6 +264,28 @@ public class EtchStoreTest {
 		ACell cell2=store.decode(a1.getEncoding());
 		assertSame(cell,cell2);
 		assertSame(r,cell.getRef());
+	}
+
+	/** A flat input must persist all canonical branches, including a second level of chunks. */
+	@Test
+	public void testReopenFlatBlob(@TempDir File dir) throws IOException {
+		int chunk=Blob.CHUNK_LENGTH;
+		Random random=new Random(1234);
+		for (int size:new int[] {chunk,chunk+1,16*chunk+1}) {
+			File file=new File(dir,"blob-"+size+".etch");
+			Blob flat=Blob.createRandom(random,size);
+			try (EtchStore writer=EtchStore.create(file)) {
+				writer.setRootData(flat);
+			}
+			try (EtchStore reader=EtchStore.create(file)) {
+				ABlob restored=reader.getRootData();
+				if (size>chunk) assertInstanceOf(BlobTree.class,restored);
+				else assertInstanceOf(Blob.class,restored);
+				assertEquals(flat.getHash(),restored.getHash());
+				// Comparing hashes alone would miss a branch absent from the store.
+				assertArrayEquals(flat.getBytes(),restored.getBytes());
+			}
+		}
 	}
 
 	@Test
