@@ -179,6 +179,25 @@ public class P2PLatticeTest {
 			P2PLattice.getIdentity(merged, KEY).get(P2PLattice.ID_NAME));
 	}
 
+	/** A relay cannot carry the old node association into the principal's new publication. */
+	@Test
+	public void testIdentityMergePreservesWholeSignedPublication() {
+		var relay=new P2PIdentities(new Root<>());
+		var node=AKeyPair.generate().getAccountKey();
+		var old=P2PLattice.createSignedIdentity(KP,
+			P2PLattice.createIdentity(Strings.create("old"),Vectors.of(node),null,1L));
+		var current=P2PLattice.createSignedIdentity(KP,
+			P2PLattice.createIdentity(Strings.create("new"),Vectors.empty(),null,2L));
+
+		relay.merge(old);
+		assertEquals(old.get(KEY),relay.get(KEY));
+		relay.mergeAt(current.get(KEY),KEY);
+		assertEquals(current.get(KEY),relay.get(KEY));
+		relay.merge(old);
+		assertEquals(current.get(KEY),relay.get(KEY));
+		assertEquals(Vectors.empty(),P2PLattice.getIdentityNodes(relay.value(),KEY));
+	}
+
 	// ===== Reserved :kad region =====
 
 	/**
