@@ -176,6 +176,34 @@ class DLFSDriveTest {
 		}
 	}
 
+	@Test void snapshotForkKeepsWorkingAfterRefusedPublication() throws Exception {
+		try (var live=DLFSDrive.create()) {
+			Files.writeString(live.resolve("note").path(),"original");
+			try (var frozen=live.snapshot()) {
+				Files.writeString(live.resolve("note").path(),"later");
+				try (var work=frozen.fork()) {
+					assertSame(frozen.value(),work.value());
+					assertFalse(work.isReadOnly());
+					Files.writeString(work.resolve("note").path(),"draft");
+					var edited=work.value();
+					assertThrows(ReadOnlyCursorException.class,work::sync);
+					assertSame(edited,work.value());
+					work.execute(draft -> draft.setName("experiment"));
+					try (var saved=work.snapshot(); var nested=work.fork()) {
+						nested.resolve("note").delete();
+						nested.sync();
+						assertFalse(work.resolve("note").exists());
+						assertEquals("experiment",saved.name());
+						assertEquals("draft",Files.readString(saved.resolve("note").path()));
+					}
+				}
+				assertNull(frozen.name());
+				assertEquals("original",Files.readString(frozen.resolve("note").path()));
+				assertEquals("later",Files.readString(live.resolve("note").path()));
+			}
+		}
+	}
+
 	@Test void readOnlyMountAndWritableCopyAreIndependent() throws Exception {
 		var record=DLFSDrive.create().value();
 		var mounted=DLFSDrive.wrap(Cursors.root(record).readOnly());

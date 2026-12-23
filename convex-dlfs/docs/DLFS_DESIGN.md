@@ -550,17 +550,23 @@ try (var fs = DLFS.mount(() -> directory)) {
 
 For [durable history](../../convex-core/docs/LATTICE_APPLICATIONS.md#keeping-history)
 keep each selected `drive.snapshot().value()` reachable from the retained
-application root. To work from a previous version, use `frozen.copy()` on
-the captured drive. It starts an independent writable branch. Merging an
-old record into the current drive applies normal reconciliation and can
-preserve later edits and deletions.
+application root. Use `frozen.fork()` for temporary work on a captured
+`DLFSDrive`. It shares the initial record and accepts local edits, transactions
+and further snapshots. A nested fork can sync into this working copy.
+Calling `work.sync()` targets the immutable snapshot, so it throws
+`ReadOnlyCursorException` and leaves the edits intact.
 
 ```java
 try (var frozen = DLFSDrive.wrap(Cursors.immutable(previousRecord));
-     var branch = frozen.copy()) {
-    Files.writeString(branch.resolve("docs/notes").path(), "revised");
+     var work = frozen.fork()) {
+    Files.writeString(work.resolve("docs/notes").path(), "revised");
+    // Inspect the result or capture work.snapshot() before discarding the fork.
 }
 ```
+
+Use `frozen.copy()` for an independent writable drive with no sync destination.
+Merging an old record into the current drive applies normal reconciliation
+and can preserve later edits and deletions.
 
 Fork or transact on the drive and resolve entries on that working copy.
 A live entry bound outside the callback still edits its original drive.

@@ -216,7 +216,10 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 	/** Capture the whole record, including identity. NIO is mounted only on demand. */
 	@Override public DLFSDrive snapshot() { return rebind(storage.snapshot()); }
 
-	/** A private draft that reconciles with this drive on sync. */
+	/**
+	 * A writable draft whose sync targets this drive. A snapshot refuses
+	 * publication, leaving the draft available for further edits or capture.
+	 */
 	@Override public DLFSDrive fork() { return rebind(storage.fork()); }
 
 	private static final class HostedFileSystem extends DLFSLocal {
