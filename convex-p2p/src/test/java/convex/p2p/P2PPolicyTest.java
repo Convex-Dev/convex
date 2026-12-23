@@ -99,13 +99,14 @@ public class P2PPolicyTest {
 		}
 	}
 
-	/** {@code :regions} must be a set of keywords; any other shape invalidates the record. */
-	@Test void directoryAcceptsOnlyKeywordRegionSets() {
+	/** {@code :regions} names shared regions only. */
+	@Test void directoryAcceptsOnlySharedKeywordRegionSets() {
 		var host=LatticeHost.create();
 		var app=host.addApplication(P2PApplication.connect(P2PLattice.ROOT,host));
 		AHashMap<Keyword,ACell> base=P2PLattice.createNodeInfo(Vectors.empty(),
 			Strings.create("t"),Strings.create("v"),null,100);
-		ACell[] invalid= {Vectors.of(Keywords.P2P),Sets.of(Strings.create("p2p")),Strings.create("p2p")};
+		ACell[] invalid= {Vectors.of(Keywords.P2P),Sets.of(Strings.create("p2p")),Strings.create("p2p"),
+			Sets.of(Keywords.P2P,LocalLattice.KEY_LOCAL)};
 		for (ACell regions:invalid) {
 			app.mergeAt(P2PLattice.createSignedEntry(AKeyPair.generate(),base.assoc(Keywords.REGIONS,regions)),
 				P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
@@ -119,6 +120,23 @@ public class P2PPolicyTest {
 		assertEquals(1,records.size());
 		assertEquals(BOB.getAccountKey(),records.get(0).peerKey());
 		assertEquals(regions,records.get(0).regions());
+	}
+
+	@Test void pointsOfPresenceMayBeOmittedButMalformedUpdatesAreRefused() {
+		var host=LatticeHost.create();
+		var app=host.addApplication(P2PApplication.connect(P2PLattice.ROOT,host));
+		var legacy=P2PLattice.createNodeInfo(Vectors.empty(),null,null,null,100).dissoc(Keywords.POPS);
+		app.mergeAt(P2PLattice.createSignedEntry(BOB,legacy),P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
+		assertTrue(app.directory().refresh().getFirst().pointsOfPresence().isEmpty());
+
+		var newer=legacy.assoc(Keywords.TIMESTAMP,CVMLong.create(101));
+		for (ACell pops:new ACell[] {Sets.of(ALICE.getAccountKey()),Vectors.of(BOB.getAccountKey()),
+				Vectors.of(ALICE.getAccountKey(),ALICE.getAccountKey())}) {
+			var update=P2PLattice.createSignedEntry(BOB,newer.assoc(Keywords.POPS,pops));
+			assertNull(app.directory().claimedOwner(new ACell[]{P2PLattice.KEY_P2P,P2PLattice.KEY_NODES},update));
+			app.mergeAt(update,P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
+			assertEquals(legacy,app.node(BOB.getAccountKey()).getNodeInfo());
+		}
 	}
 
 	@Test void registeredDIDsShareAnOwnerAwareSocialViewAndOneVerifier() {

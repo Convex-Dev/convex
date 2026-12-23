@@ -23,7 +23,7 @@ import convex.lattice.ALatticeComponent;
  * <pre>{@code
  * P2PUser me = node.p2p();
  * me.setIdentity(P2PLattice.createIdentity(Strings.create("alice"), null, null, ts));
- * me.sync();   // push back to the lattice root
+ * node.getNodeServer().getHost().sync();   // publish the host root
  * }</pre>
  *
  * <h2>Signing is the owning component's job</h2>
@@ -33,8 +33,9 @@ import convex.lattice.ALatticeComponent;
  * projects the unsigned value on read and signs on write through its
  * explicit authoring function, bound by the component to an authorised signer.
  * Applications read and write plain values and never touch {@code SignedData}.
- * {@link #sync()} pushes the result up to the root (and, on a launched node, into
- * persistence and propagation).
+ * {@link #sync()} reconciles an identity draft into its parent. A live view already
+ * shares its parent's working state. The host publishes that state to storage and
+ * propagation on its own sync.
  *
  * <h2>Writing an owned area</h2>
  *
@@ -102,8 +103,7 @@ public class P2PUser {
 	}
 
 	/**
-	 * Publishes an IdentityInfo map for this user. Signed on write; call {@link #sync()}
-	 * to push it up to the lattice root.
+	 * Sets an IdentityInfo map for this user. Signed on write.
 	 *
 	 * @param identity IdentityInfo map, typically from {@link P2PLattice#createIdentity}
 	 * @throws IllegalStateException if the user's signer is unavailable

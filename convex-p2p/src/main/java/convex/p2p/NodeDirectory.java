@@ -29,6 +29,7 @@ import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.core.util.MergeFunction;
 import convex.core.util.Utils;
+import convex.lattice.LocalLattice;
 
 /**
  * The P2P application's validated view of the node registry at {@code [:p2p :nodes]}.
@@ -243,13 +244,14 @@ final class NodeDirectory {
 		if (rawRegions!=null) {
 			if (!(rawRegions instanceof ASet<?> regionSet)) return null;
 			for (ACell region:regionSet) {
-				if (!(region instanceof Keyword)) return null;
+				if (!(region instanceof Keyword) || LocalLattice.KEY_LOCAL.equals(region)) return null;
 			}
 			regions=(ASet<Keyword>)regionSet;
 		}
 
-		AVector<?> rawPops=RT.ensureVector(info.get(Keywords.POPS));
-		if (rawPops==null) rawPops=Vectors.empty();
+		ACell declaredPops=info.get(Keywords.POPS);
+		AVector<?> rawPops=(declaredPops==null)?Vectors.empty():RT.ensureVector(declaredPops);
+		if (rawPops==null) return null;
 		if (rawPops.count()>P2PLattice.MAX_POINTS_OF_PRESENCE) return null;
 		HashSet<AccountKey> unique=new HashSet<>();
 		AVector<AccountKey> pops=Vectors.empty();

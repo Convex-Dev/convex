@@ -15,6 +15,9 @@ serve, so one dependency gives you a complete node.
 > over TCP. On-chain bootstrap, direct hole punching, region-aware connection selection
 > and additional transports remain to be built.
 
+See [Discovery and interaction](docs/DISCOVERY.md) for reading peer data, observing
+routes and fetching a publisher's signed application data through a hub.
+
 ## Lattice structure
 
 `P2PLattice.ROOT` declares only what the P2P system itself needs to know and merge —
@@ -36,6 +39,8 @@ the generic propagation layer transports it without interpreting its schema. Eac
 node keeps only the records it wants: its `NodeRegistry` component defines the
 registry's merge, keeping the records of nodes it routes to or was told to connect to,
 plus a bounded sample of others ([retention](../convex-peer/docs/P2P_DESIGN.md#retention)).
+An omitted `:pops` means no declared Point of Presence. When supplied, the vector
+holds up to 16 distinct remote node keys. Advertised regions exclude `:local`.
 
 **`:id`** — P2P user identity, separate from transport details, so one identity can
 advertise several nodes and change its claims without republishing node records.
@@ -146,15 +151,18 @@ interoperate on everything they share — which is what makes switching a region
 safe local decision, and lets an application be rolled out to part of a network without
 a coordinated upgrade.
 
-A region outside the rollup composes the same way `NODE_ROOT` composes social:
+Register application-specific state under `[:app <name>]` as specified by
+[CAD045](https://docs.convex.world/docs/cad/lattice_apps). This example serves
+one application alongside the default regions.
 
 ```java
-KeyedLattice root = P2PLattice.NODE_ROOT.addLattice(MyApp.KEY, MyApp.LATTICE);
+KeyedLattice apps = KeyedLattice.create(MyApp.KEY, MyApp.LATTICE);
+KeyedLattice root = P2PLattice.NODE_ROOT.addLattice(Keywords.APP, apps);
 ```
 
-A region that should ship with every node instead becomes part of the rollup: add the
-dependency to this module's POM and the region to `NODE_ROOT`, and every node picks it
-up with the option to switch it off.
+Put all applications served by this root in the same `apps` lattice. The root
+keys themselves are reserved for ecosystem regions allocated in
+[CAD053](https://docs.convex.world/docs/cad/lattice_regions).
 
 ## Installation
 
@@ -178,6 +186,7 @@ implementation 'world.convex:convex-p2p:0.8.20'
 
 ```java
 import convex.p2p.P2PNode;
+import convex.core.data.Strings;
 import convex.core.crypto.AKeyPair;
 import convex.etch.EtchStore;
 import convex.node.NodeConfig;
@@ -185,16 +194,13 @@ import convex.node.NodeConfig;
 AKeyPair keyPair = AKeyPair.generate();
 EtchStore store = EtchStore.createTemp("p2p");
 
-try (P2PNode node = P2PNode.create(store, NodeConfig.port(18888), keyPair)) {
+P2PNode node = P2PNode.create(store, NodeConfig.port(18888), keyPair);
+try (store; var host = node.getNodeServer().getHost(); node) {
     node.serveAllInbound();   // intentionally public single-view node
     node.launch();
 
-    P2PApplication app = node.getApplication();
-
-    // Modify this user's identity component, then publish the application root
-    P2PUser me = node.p2p(keyPair.getAccountKey());   // or node.p2p()
-    me.identity().setIdentity(Strings.create("alice"), null, ts);
-    app.sync();
+    node.p2p().setIdentity(Strings.create("alice"), null, System.currentTimeMillis());
+    host.sync();
 }
 ```
 
@@ -217,8 +223,8 @@ alice.connect(bobKey.getAccountKey(), bob.getHostAddress()).join();
 // from an inbound connection to an outbound propagation route.
 bob.whenInboundConnectionUpgraded(aliceKey.getAccountKey()).join();
 
-// Subsequent application changes gossip in both directions.
-alice.getApplication().sync();
+// Publish subsequent application changes for gossip.
+alice.getNodeServer().getHost().sync();
 ```
 
 Before launch, `onInitialisationFailure((peer, failure) -> ...)` can replace default
@@ -313,7 +319,7 @@ me.node().setNodeInfo(nodeInfo);      // independent node-record component
 P2PUser draft = me.fork();            // identity edits, isolated
 draft.setIdentity(...);
 draft.sync();                         // merged back; refused if the record changed too
-node.getApplication().sync();         // publish the complete root
+node.getNodeServer().getHost().sync(); // publish the host root
 ```
 
 Each component cursor is scoped to one user and one region; no other user's data is

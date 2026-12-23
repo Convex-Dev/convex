@@ -4,9 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
@@ -15,18 +17,26 @@ import org.junit.jupiter.api.function.Executable;
 
 import convex.api.Convex;
 import convex.core.crypto.AKeyPair;
+import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.core.message.AConnection;
 import convex.core.message.Message;
 import convex.core.message.MessageTag;
 import convex.core.message.MessageType;
 import convex.core.store.MemoryStore;
+import convex.lattice.OwnedMap;
+import convex.lattice.cursor.Root;
+import convex.lattice.generic.KeyedLattice;
+import convex.lattice.generic.LWWLattice;
+import convex.lattice.generic.OwnerMapLattice;
 import convex.node.LatticePropagatorConfig;
 import convex.node.NodeConfig;
 
@@ -55,6 +65,96 @@ public class P2PDiscoveryTest {
 		for (P2PNode node:nodes) if (node!=null) closes.add(node.getNodeServer().getHost()::close);
 		for (MemoryStore store:new MemoryStore[] {leafStore,peerStore,hubStore}) if (store!=null) closes.add(store::close);
 		assertAll("Close the nodes, their hosts and their stores",closes);
+	}
+
+	/** Neither leaf listens. A signed node record and a later identity travel via the hub. */
+	@Test
+	public void outboundLeavesDiscoverEachOtherWithoutADirectRoute() throws Exception {
+		hubStore=new MemoryStore();
+		peerStore=new MemoryStore();
+		leafStore=new MemoryStore();
+		hub=P2PNode.create(hubStore,NodeConfig.localNetwork(),hubKey,P2PLattice.ROOT).serveAllInbound();
+		peer=P2PNode.create(peerStore,NodeConfig.port(-1),peerKey,P2PLattice.ROOT);
+		leaf=P2PNode.create(leafStore,NodeConfig.port(-1),leafKey,P2PLattice.ROOT);
+		hub.launch();
+		peer.launch();
+		leaf.launch();
+		for (P2PNode client:List.of(peer,leaf)) {
+			client.connect(hubKey.getAccountKey(),hub.getHostAddress()).get(5,TimeUnit.SECONDS);
+			hub.whenInboundConnectionUpgraded(client.p2p().getUserKey()).get(5,TimeUnit.SECONDS);
+		}
+
+		for (P2PNode client:List.of(peer,leaf)) {
+			var other=client.p2p(client==peer?leafKey.getAccountKey():peerKey.getAccountKey());
+			client.propagationGroup().whenAnnounced(v -> other.node().getNodeInfo()!=null)
+				.get(5,TimeUnit.SECONDS);
+			assertEquals(Vectors.empty(),other.node().getNodeInfo().get(Keywords.TRANSPORTS));
+		}
+		var key=leafKey.getAccountKey();
+		var discovered=peer.p2p(key);
+		assertNull(discovered.getIdentity());
+
+		var name=Strings.create("leaf");
+		var user=leaf.p2p();
+		user.setIdentity(name,Vectors.of(key),100);
+		user.sync();
+		leaf.getNodeServer().getHost().sync();
+		peer.propagationGroup().whenAnnounced(v -> discovered.getIdentity()!=null)
+			.get(5,TimeUnit.SECONDS);
+		assertEquals(name,discovered.getIdentity().get(P2PLattice.ID_NAME));
+		for (P2PNode client:List.of(peer,leaf)) {
+			assertEquals(Set.of(hubKey.getAccountKey()),
+				client.propagationGroup().getConnectionManager().getAuthenticatedRouteKeys());
+		}
+	}
+
+	/** A leaf can pull a publisher's signed slot without hosting the application itself. */
+	@Test
+	public void pullOneSignedSlotFromARelay() throws Exception {
+		var app=Keyword.intern("example");
+		var slots=OwnerMapLattice.create(LWWLattice.INSTANCE,(owner,key) -> key.equals(owner));
+		var root=P2PLattice.ROOT.addLattice(Keywords.APP,KeyedLattice.create(app,slots));
+		hubStore=new MemoryStore();
+		leafStore=new MemoryStore();
+		hub=P2PNode.create(hubStore,NodeConfig.localNetwork(),hubKey,root).serveAllInbound();
+		leaf=P2PNode.create(leafStore,NodeConfig.port(-1),leafKey,P2PLattice.ROOT);
+
+		// Two publishers mention the same node. The hub has neither signing key.
+		var publisher=peerKey.getAccountKey();
+		var other=AKeyPair.generate();
+		var target=AKeyPair.generate().getAccountKey();
+		var payload=Maps.of(Keywords.TIMESTAMP,1L,Keywords.NODES,Vectors.of(target));
+		var signed=peerKey.signData(payload);
+		hub.getApplication().mergeAt(signed,Keywords.APP,app,publisher);
+		hub.getApplication().mergeAt(other.signData(payload),Keywords.APP,app,other.getAccountKey());
+		hub.launch();
+		hub.propagationGroup().whenAnnounced(v -> signed.equals(RT.getIn(v,Keywords.APP,app,publisher)))
+			.get(5,TimeUnit.SECONDS);
+		leaf.launch();
+		var remote=leaf.connect(hubKey.getAccountKey(),hub.getHostAddress()).get(5,TimeUnit.SECONDS);
+		var group=leaf.propagationGroup();
+		var fetched=group.pullPath(remote,Keywords.APP,app,publisher).get(5,TimeUnit.SECONDS);
+		assertEquals(signed,fetched);
+
+		// Validate against the requested publisher and keep the result off the served root.
+		var local=new OwnedMap<>(slots,new Root<>());
+		local.mergeAt(fetched,other.getAccountKey());
+		assertNull(local.get(other.getAccountKey()));
+		local.mergeAt(fetched,publisher);
+		assertEquals(signed,local.get(publisher));
+		assertEquals(1,local.value().count());
+		assertNull(leaf.getApplication().value().get(Keywords.APP));
+		assertNull(leaf.p2p(target).node().getNodeInfo());
+
+		// A newer complete empty selection survives replay while the leaf retains it.
+		var empty=peerKey.signData(Maps.of(Keywords.TIMESTAMP,2L,Keywords.NODES,Vectors.empty()));
+		hub.getApplication().mergeAt(empty,Keywords.APP,app,publisher);
+		hub.getNodeServer().getHost().sync();
+		hub.propagationGroup().whenAnnounced(v -> empty.equals(RT.getIn(v,Keywords.APP,app,publisher)))
+			.get(5,TimeUnit.SECONDS);
+		local.mergeAt(group.pullPath(remote,Keywords.APP,app,publisher).get(5,TimeUnit.SECONDS),publisher);
+		local.mergeAt(fetched,publisher);
+		assertEquals(empty,local.get(publisher));
 	}
 
 	@Test

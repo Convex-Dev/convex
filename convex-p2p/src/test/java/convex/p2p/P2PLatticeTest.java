@@ -273,31 +273,30 @@ public class P2PLatticeTest {
 		assertNull(merged.get(Social.KEY_SOCIAL), ":social ignored, not fatal");
 	}
 
-	/**
-	 * Region sets are not a closed set either: an application not bundled here composes
-	 * the same way NODE_ROOT composes social.
-	 */
+	/** Application state under :app coexists with the P2P infrastructure. */
 	@Test
 	public void testApplicationRegionCanBeComposedOnto() {
 		Keyword appKey = Keyword.intern("someapp");
-		KeyedLattice composed = P2PLattice.ROOT.addLattice(appKey, MaxLattice.create());
+		KeyedLattice apps = KeyedLattice.create(appKey, MaxLattice.create());
+		KeyedLattice composed = P2PLattice.ROOT.addLattice(Keywords.APP, apps);
 
 		// P2P regions still resolve at their original paths
 		assertSame(P2PLattice.ROOT.path(Keywords.P2P, Keywords.NODES),
 			composed.path(Keywords.P2P, Keywords.NODES));
 		assertNotNull(composed.path(P2PLattice.KEY_ID));
-		assertNotNull(composed.path(appKey));
+		assertNotNull(composed.path(Keywords.APP, appKey));
 
 		@SuppressWarnings("unchecked")
 		Index<Keyword, ACell> incoming = (Index<Keyword, ACell>) Index.EMPTY
 			.assoc(P2PLattice.KEY_ID, P2PLattice.createSignedIdentity(KP,
 				P2PLattice.createIdentity(Strings.create("erin"), null, null, 1000L)))
-			.assoc(appKey, CVMLong.create(42));
+			.assoc(Keywords.APP, Index.of(appKey, CVMLong.create(42)));
 
 		Index<Keyword, ACell> merged = composed.merge(
 			LatticeContext.EMPTY, composed.zero(), incoming);
 
-		assertEquals(CVMLong.create(42), merged.get(appKey), "App region merges");
+		assertEquals(Index.of(appKey, CVMLong.create(42)), merged.get(Keywords.APP), "App region merges");
+		assertNull(P2PLattice.ROOT.merge(P2PLattice.ROOT.zero(), incoming).get(Keywords.APP));
 		assertEquals(Strings.create("erin"),
 			P2PLattice.getIdentity(ownerMap(merged.get(P2PLattice.KEY_ID)), KEY)
 				.get(P2PLattice.ID_NAME),

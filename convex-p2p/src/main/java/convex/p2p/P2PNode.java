@@ -404,10 +404,10 @@ public class P2PNode implements Closeable {
 	 * Gets a view of a P2P user's owned area of the lattice.
 	 *
 	 * <p>Its components are already through the signing boundary: writes are signed
-	 * with this node's key pair and {@code sync()} pushes them back into the lattice.
+	 * with this node's key pair. Publish live edits with {@code getNodeServer().getHost().sync()}.
 	 *
 	 * <p>Any user key may be passed: another user's area is readable, but not writable
-	 * (see {@link P2PUser} for why that fails at two independent layers).
+	 * (see {@link P2PUser} for the owner check).
 	 *
 	 * @param userKey The P2P user's account key
 	 * @return View of that user's owned area

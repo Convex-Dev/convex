@@ -46,11 +46,12 @@ import convex.social.Social;
  * serving {@code NODE_ROOT} interoperate on everything they have in common. That is what
  * makes switching a region off a safe local decision.
  *
- * <p>A region outside the rollup is composed the same way {@link #NODE_ROOT} composes
- * social; one that should ship with every node is added to {@code NODE_ROOT} instead.
+ * <p>Application-specific state belongs under {@code :app} (CAD045). Only allocated
+ * ecosystem regions such as {@code :social} belong directly under the root (CAD053).
  *
  * <pre>{@code
- * KeyedLattice root = P2PLattice.NODE_ROOT.addLattice(MyApp.KEY, MyApp.LATTICE);
+ * KeyedLattice apps = KeyedLattice.create(MyApp.KEY, MyApp.LATTICE);
+ * KeyedLattice root = P2PLattice.NODE_ROOT.addLattice(Keywords.APP, apps);
  * }</pre>
  *
  * <h2>Structure</h2>
@@ -81,7 +82,7 @@ import convex.social.Social;
  * carries an optimistic {@code [:LV [*path*] value]} or confirmed
  * {@code [:LV id [*path*] value]} push, and the receiver merges at that literal path.
  * {@link NodeDirectory} owns publication and discovery at exactly this path; the generic
- * generic propagation layer transports it without interpreting the path.
+ * propagation layer transports it without interpreting the path.
  *
  * <h2>Relationship to {@code convex.lattice.p2p.P2PLattice}</h2>
  *
