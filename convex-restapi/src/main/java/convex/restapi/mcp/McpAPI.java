@@ -209,6 +209,7 @@ public class McpAPI extends ABaseAPI {
 		Cleanup cleanup=new Cleanup();
 		// Ends each stream's keep-alive loop, so a graceful server stop need not wait for it
 		cleanup.run(() -> closeConnections(connections));
+		cleanup.run(mcpServer::closeSubscriptions);
 		cleanup.run(stateWatcher::shutdown);
 		cleanup.finish();
 	}

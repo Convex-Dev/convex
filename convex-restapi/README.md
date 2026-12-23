@@ -149,6 +149,7 @@ where possible so the private key never leaves the client.
 - [Query-result watching](QUERY_WATCHING.md)
 - [Javadoc API Reference](https://javadoc.io/doc/world.convex/convex-restapi)
 - [Convex Documentation](https://docs.convex.world)
+- [Embedding the MCP server](docs/MCP_SERVER.md) — protocol revisions, resources, skills and hooks
 - [API Specification](https://docs.convex.world/docs/convex-api)
 
 ## Building from Source

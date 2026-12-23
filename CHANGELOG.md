@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publish signed snapshots using an application's existing timestamp and record layout. ([Timestamped publication](convex-core/docs/LATTICE_APPLICATIONS.md#timestamped-publication))
 - Merge concurrent edits to hash maps and Indexes with `mergeThreeWay`, preserving stored keys and explicit nils. ([Cursor reconciliation](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
 - Support forks and transactions in custom local-state components. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
+- Let MCP server embedders serve MCP 2026-07-28, resources and Agent Skills, alongside older clients. ([Embedding the MCP server](convex-restapi/docs/MCP_SERVER.md))
 - Let MCP server embedders stream a long tool call and act on cancellations. ([CAD041](https://docs.convex.world/docs/cad/mcp#extensibility))
 - Add lazy cursors, so a component can create a child's location on its first write and give it a default until then. ([Component-supplied construction](convex-core/docs/LATTICE_CURSOR_DESIGN.md#component-supplied-construction))
 - Let applications on one host view a region another application merges, and use it in their own forks and transactions. ([Composition and sharing](convex-core/docs/LATTICE_APPLICATIONS.md#composition-and-sharing))
