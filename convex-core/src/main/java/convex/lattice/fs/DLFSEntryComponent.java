@@ -21,7 +21,10 @@ public class DLFSEntryComponent<V extends ACell> extends ALatticeComponent<V> {
 	}
 
 	/** A stable view of this version, or null when absent. */
-	public DLFSEntry entry() { return projection.apply(storage.getOrDefault(null)); }
+	public DLFSEntry snapshot() { return projection.apply(cursor().getOrDefault(null)); }
+
+	/** The immutable entry at the current version. */
+	public DLFSEntry entry() { return snapshot(); }
 
 	@Override public DLFSEntryComponent<V> rebind(AForkableCursor<V> cursor) {
 		return new DLFSEntryComponent<>(cursor,projection);

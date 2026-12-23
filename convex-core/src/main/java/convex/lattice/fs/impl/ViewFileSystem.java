@@ -106,6 +106,7 @@ public final class ViewFileSystem extends DLFileSystem {
 	@Override public void move(DLPath src,DLPath dst) { throw readOnly(); }
 	@Override public void copy(DLPath src,DLPath dst,boolean recursive) { throw readOnly(); }
 	@Override public void setTimes(DLPath path,FileTime modified,FileTime accessed,FileTime created) { throw readOnly(); }
+	@Override public void setMetadata(DLPath path,ACell metadata) { throw readOnly(); }
 	@Override public AVector<ACell> createFile(DLPath path) { throw readOnly(); }
 	@Override protected DLPath createDirectory(DLPath path,FileAttribute<?>[] attrs) { throw readOnly(); }
 	@Override public AVector<ACell> updateNode(DLPath path,AVector<ACell> node) { throw readOnly(); }

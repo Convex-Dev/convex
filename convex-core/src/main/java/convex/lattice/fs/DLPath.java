@@ -17,6 +17,7 @@ import java.util.regex.Pattern;
 import convex.core.data.AString;
 import convex.core.data.StringShort;
 import convex.core.util.Utils;
+import convex.lattice.NoSuchPathException;
 
 /**
  * A DLFS Path implementation of java.nio.file.Path
@@ -237,6 +238,20 @@ public final class DLPath implements Path {
 		AString[] newNames=Arrays.copyOf(names, count+1);
 		newNames[count]=name;
 		return new DLPath(fileSystem,newNames,absolute);
+	}
+
+	/** Append literal component names in one copy. Never keep a caller's request array. */
+	DLPath appendNames(AString[] request,int start,int end) {
+		AString[] result=Arrays.copyOf(names,count+end-start);
+		for (int i=start;i<end;i++) {
+			try {
+				DLFSEntry.requireName(Objects.requireNonNull(request[i]));
+			} catch (IllegalArgumentException e) {
+				throw new NoSuchPathException(request,i,end);
+			}
+			result[count+i-start]=request[i];
+		}
+		return new DLPath(fileSystem,result,absolute);
 	}
 
 	/**

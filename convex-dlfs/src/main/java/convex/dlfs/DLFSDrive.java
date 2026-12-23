@@ -19,6 +19,7 @@ import convex.core.util.Utils;
 import convex.lattice.MergeConflictException;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.ATransformCursor;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.ProjectionCursor;
 import convex.lattice.fs.ADLFSDrive;
@@ -29,6 +30,7 @@ import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFSLocation;
 import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLFileSystem;
+import convex.lattice.fs.DLPath;
 import convex.lattice.fs.impl.DLFSLocal;
 
 /**
@@ -85,10 +87,43 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 		// A live registry already stores the directory. Keep map construction off
 		// its file access path. A private record shares the filesystem operation's
 		// clock reading and updates both fields in the same atomic write.
-		AForkableCursor<AVector<ACell>> directory=storage instanceof RegistryDriveCursor slot?slot.directory:
-			ProjectionCursor.create(storage,DLFSDriveRecord::root,
-				(record,root) -> DLFSDriveRecord.withRoot(record,root,DLFSNode.getUTime(root)));
+		AForkableCursor<AVector<ACell>> directory=cursor() instanceof RegistryDriveCursor slot?slot.directory:
+			new DirectoryCursor(cursor());
 		this.fileSystem=new HostedFileSystem(this,directory,clock);
+	}
+
+	private static final class DirectoryCursor extends ATransformCursor<AVector<ACell>,AHashMap<Keyword,ACell>> {
+		DirectoryCursor(AForkableCursor<AHashMap<Keyword,ACell>> record) { super(record); }
+
+		@Override protected AVector<ACell> view(AHashMap<Keyword,ACell> record) {
+			return DLFSDriveRecord.root(record);
+		}
+
+		@Override protected AHashMap<Keyword,ACell> write(AHashMap<Keyword,ACell> record,AVector<ACell> root) {
+			return DLFSDriveRecord.withRoot(record,root,DLFSNode.getUTime(root));
+		}
+
+		// The directory is physically stored. A generic ProjectionCursor would
+		// discard the persisted representation. Install the equal root directly
+		// so a later rename's timestamp survives and the saved branches can go soft.
+		@Override protected AHashMap<Keyword,ACell> persistIn(AHashMap<Keyword,ACell> record,Persister persister) throws IOException {
+			if (record==null) return null;
+			var root=view(record);
+			var saved=persister.persist(root);
+			return saved==root?record:record.assoc(DLFSDriveRecord.ROOT,saved);
+		}
+	}
+
+	@Override protected AForkableCursor<AVector<ACell>> entryCursor(DLPath path) {
+		// Only this implementation knows the physical route. Each directory
+		// stores an Index in slot zero. PathCursor handles scoped persistence
+		// without treating the switch of representation as a filesystem edit.
+		ACell[] keys=new ACell[2*path.getNameCount()];
+		for (int i=0;i<path.getNameCount();i++) {
+			keys[2*i]=CVMLong.create(DLFSNode.POS_DIR);
+			keys[2*i+1]=path.getCVMName(i);
+		}
+		return fileSystem.getCursor().path(keys);
 	}
 
 	/** The immutable CAD028 directory node, independent of the drive's identity. */

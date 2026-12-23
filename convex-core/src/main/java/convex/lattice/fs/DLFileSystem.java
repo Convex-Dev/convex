@@ -231,6 +231,9 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 	public DLFileWriter newWriter(DLPath path, DLFSCondition condition) {
 		checkOpen();
 		if (path.getFileSystem()!=this) throw new IllegalArgumentException("Path belongs to another filesystem");
+		// The unfinished blob lives outside the component cursor. Persist its
+		// branches as it grows so Etch can release them before the atomic install.
+		// Persisting the drive at the end would miss this peak in working memory.
 		return new DLFileWriter(this,path,condition,BlobOutputStream.create(getContentPersister()));
 	}
 
@@ -280,6 +283,11 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 	/** Sets independent NIO file times using the filesystem's mutation policy. */
 	public void setTimes(DLPath path,FileTime modified,FileTime accessed,FileTime created) throws IOException {
 		throw new UnsupportedOperationException("File timestamps cannot be edited by this implementation");
+	}
+
+	/** Replace opaque entry metadata, retaining the content modification time. */
+	public void setMetadata(DLPath path,ACell metadata) throws IOException {
+		throw new UnsupportedOperationException("Metadata cannot be edited by this implementation");
 	}
 
 	/** Read a single version without materialising descendants of a virtual directory. */

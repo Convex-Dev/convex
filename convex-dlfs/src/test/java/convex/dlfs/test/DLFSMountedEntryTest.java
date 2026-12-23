@@ -1,0 +1,222 @@
+package convex.dlfs.test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.ProviderMismatchException;
+import java.nio.file.ReadOnlyFileSystemException;
+import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.jupiter.api.Test;
+
+import convex.core.crypto.AKeyPair;
+import convex.core.data.ABlob;
+import convex.core.data.ACell;
+import convex.core.data.AString;
+import convex.core.data.Blob;
+import convex.core.data.Blobs;
+import convex.core.data.RefSoft;
+import convex.core.data.Strings;
+import convex.core.data.prim.CVMLong;
+import convex.core.data.util.BlobOutputStream;
+import convex.core.store.Persister;
+import convex.dlfs.DLFSDrive;
+import convex.dlfs.DLFSRegion;
+import convex.etch.EtchStore;
+import convex.lattice.NoSuchPathException;
+import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.MissingValueException;
+import convex.lattice.cursor.ReadOnlyCursorException;
+import convex.lattice.fs.DLFSCondition;
+import convex.lattice.fs.DLFSEntry;
+import convex.lattice.fs.DLFSView;
+
+class DLFSMountedEntryTest {
+	@Test void bindingFollowsTheNameAcrossNioEditsAndReplacement() throws Exception {
+		var drive=DLFSDrive.create();
+		var file=drive.resolve("docs/notes");
+		assertNull(file.snapshot());
+		assertFalse(file.exists());
+		assertThrows(MissingValueException.class,file::value);
+		var docs=drive.createDirectory("docs");
+		docs.createFile("notes");
+		var first=file.snapshot();
+		assertSame(first.snapshot(),file.value());
+		Files.writeString(file.path(),"changed");
+		assertEquals(0,first.size());
+		assertEquals(7,file.snapshot().size());
+		docs.createDirectory("archive");
+		docs.move("notes","archive/notes");
+		assertFalse(file.exists());
+		var moved=docs.resolve("archive/notes");
+		assertEquals("changed",Files.readString(moved.path()));
+		file.setData(Blob.fromHex("01"));
+		assertArrayEquals(new byte[]{1},Files.readAllBytes(file.path()));
+		moved.delete();
+		assertFalse(moved.exists());
+		assertSame(drive,docs.resolve(".."));
+		assertThrows(ProviderMismatchException.class,() -> drive.resolve(drive.copy().path()));
+	}
+
+	@Test void componentRoutesAreLiteralAndKeepRequestPositions() {
+		var drive=DLFSDrive.create();
+		var docs=drive.createDirectory("docs");
+		AString[] request={Strings.create("prefix"),Strings.create("file"),Strings.create("..")};
+		var file=docs.resolve(request,1,2);
+		assertSame(docs,docs.resolve(request,1,1));
+		request[1]=Strings.create("other");
+		file.setData(Blob.EMPTY);
+		assertTrue(docs.resolve(Strings.create("file")).exists());
+		assertFalse(docs.resolve(request,1,2).exists());
+		assertEquals(2,assertThrows(NoSuchPathException.class,() -> docs.resolve(request,1,3)).getPath().position());
+		assertThrows(NoSuchPathException.class,() -> docs.resolve(Strings.create("a/b")));
+	}
+
+	@Test void editsUseTheDraftAndOnlyTheDrivePublishes() throws Exception {
+		var ticks=new AtomicInteger();
+		var drive=DLFSDrive.create(() -> CVMLong.create(ticks.incrementAndGet()));
+		var file=drive.resolve("file");
+		var fork=drive.fork();
+		fork.execute(draft -> {
+			var edit=draft.resolve("file");
+			edit.setData(Blob.fromHex("aa"));
+			var modified=edit.snapshot().modified();
+			edit.setMetadata(CVMLong.ONE);
+			assertEquals(modified,edit.snapshot().modified());
+			assertFalse(fork.resolve("file").exists());
+		});
+		var draftFile=fork.resolve("file");
+		assertEquals(CVMLong.ONE,draftFile.snapshot().metadata());
+		assertEquals(draftFile.value(),draftFile.sync());
+		assertFalse(file.exists());
+		fork.sync();
+		assertEquals(Blob.fromHex("aa"),file.snapshot().data());
+		var before=drive.value();
+		assertThrows(UncheckedIOException.class,() -> drive.execute(draft -> {
+			draft.resolve("file").delete();
+			draft.resolve("missing").setMetadata(CVMLong.ONE);
+		}));
+		assertSame(before,drive.value());
+	}
+
+	@Test void virtualLookupsStayLazyAndReadOnly() throws Exception {
+		var captures=new AtomicInteger();
+		var view=new DLFSView<>(Cursors.root(CVMLong.ONE),state -> {
+			captures.incrementAndGet();
+			return new DLFSEntry() {
+				@Override public DLFSEntry child(AString name) {
+					return new DLFSEntry() {
+						@Override public Iterable<AString> names() { throw new AssertionError("materialised"); }
+					};
+				}
+			};
+		});
+		var dir=view.resolve("dir");
+		assertEquals(0,captures.get());
+		assertTrue(dir.snapshot().isDirectory());
+		assertEquals(1,captures.get());
+		assertTrue(dir.exists());
+		assertThrows(ReadOnlyFileSystemException.class,() -> dir.setData(Blob.EMPTY));
+		assertThrows(ReadOnlyFileSystemException.class,() -> dir.setMetadata(null));
+		assertThrows(ReadOnlyFileSystemException.class,() -> dir.newWriter(DLFSCondition.ANY));
+		try (var store=EtchStore.createTemp("dlfs-view")) {
+			assertThrows(ReadOnlyCursorException.class,() -> dir.persist(store));
+		}
+	}
+
+	@Test void persistReplacesJustTheSelectedNodeWithoutRetimingOrPublishing() throws Exception {
+		var ticks=new AtomicInteger();
+		var parent=DLFSDrive.create(() -> CVMLong.create(ticks.incrementAndGet()));
+		var drive=parent.fork();
+		var dir=drive.createDirectory("dir");
+		var file=dir.resolve("big");
+		var sibling=dir.resolve("sibling");
+		file.setData(Blobs.createRandom(new Random(1),65536));
+		sibling.setData(Blobs.createRandom(new Random(2),65536));
+		var untouched=sibling.value();
+		drive.setName("renamed");
+		var before=drive.value();
+		var time=ticks.get();
+		try (var store=EtchStore.createTemp("dlfs-entry")) {
+			var saved=file.persist(store);
+			assertEquals(before,drive.value());
+			assertEquals(time,ticks.get());
+			assertSame(untouched,sibling.value());
+			assertSame(saved,file.value());
+			assertSoft(file.snapshot().data(),store);
+			assertFalse(parent.resolve("dir").exists());
+			assertNull(dir.resolve("missing").persist(store));
+		}
+	}
+
+	private static void assertSoft(ABlob data,EtchStore store) {
+		var ref=assertInstanceOf(RefSoft.class,data.getRef(0));
+		assertSame(store,ref.getStore());
+	}
+
+	@Test void writerCheckpointsBeforeCommitAndKeepsStoreBackedBranches() throws Exception {
+		try (var store=EtchStore.createTemp("dlfs-entry-stream")) {
+			var checkpoints=new AtomicInteger();
+			Persister persister=new Persister() {
+				@Override public <T extends ACell> T persist(T value) throws IOException {
+					var result=store.persist(value);
+					assertSoft((ABlob)result,store);
+					checkpoints.incrementAndGet();
+					return result;
+				}
+			};
+			var owner=AKeyPair.createSeeded(194);
+			var signatures=new AtomicInteger();
+			var region=DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),persister,value -> {
+				signatures.incrementAndGet();
+				return owner.signData(value);
+			},() -> CVMLong.ONE);
+			var draft=region.draftDrives(owner.getAccountKey());
+			var file=draft.component().createDrive("home").resolve("stream");
+			byte[] block=new byte[8192];
+			new Random(1).nextBytes(block);
+			long interval=BlobOutputStream.DEFAULT_PERSIST_INTERVAL;
+			try (var out=file.newWriter(DLFSCondition.ABSENT)) {
+				for (int i=1;i<=2;i++) {
+					for (long j=0;j<interval;j+=block.length) out.write(block);
+					assertEquals(i,checkpoints.get());
+					assertFalse(file.exists());
+				}
+				out.write(42);
+				out.commit();
+			}
+			var data=file.snapshot().data();
+			assertSoft(data,store);
+			assertEquals(2*interval+1,data.count());
+			assertEquals(block[17],data.byteAt(interval+17));
+			assertEquals(42,data.byteAt(2*interval));
+			file.persist(store);
+			assertNull(region.get(owner.getAccountKey()));
+			assertEquals(0,signatures.get());
+			draft.sync();
+			assertEquals(1,signatures.get());
+			var published=region.drives(owner.getAccountKey()).drive("home").resolve("stream");
+			assertEquals(data,published.snapshot().data());
+			published.persist(store);
+			assertSoft(published.snapshot().data(),store);
+			assertEquals(1,signatures.get(),"switching stored cells must preserve the signature");
+		}
+	}
+
+	@Test void failedCheckpointLeavesTheOldFileInPlace() throws Exception {
+		var source=DLFSDrive.create();
+		source.resolve("file").setData(Blob.fromHex("ff"));
+		Persister failure=new Persister() {
+			@Override public <T extends ACell> T persist(T value) throws IOException { throw new IOException("full"); }
+		};
+		var drive=DLFSDrive.connect(Cursors.root(source.value()),failure,() -> CVMLong.ONE);
+		var file=drive.resolve("file");
+		var input=new ByteArrayInputStream(new byte[(int)BlobOutputStream.DEFAULT_PERSIST_INTERVAL+1]);
+		assertThrows(IOException.class,() -> file.write(input));
+		assertEquals(Blob.fromHex("ff"),file.snapshot().data());
+	}
+}

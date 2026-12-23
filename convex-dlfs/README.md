@@ -361,7 +361,10 @@ safe for concurrent use and retries during atomic updates.
 
 A directly connected region is a lightweight view. Syncing its fork updates
 only its destination subtree. Host persistence remains a separate operation.
-Pass `null` for the store when incremental blob checkpointing is unnecessary.
+For [large files](docs/DLFS_DESIGN.md#large-files-and-working-memory), supply
+an Etch store or `host::persist` and stream with `drive.resolve(path).write(input)`.
+Periodic checkpoints let the JVM reclaim saved blob branches while the write
+is still in progress. Passing `null` keeps the entire blob in memory.
 
 The application does not own or close its root or store. Owner components are cheap
 views and are not retained globally; long-lived services keep the `DLFSDrives`

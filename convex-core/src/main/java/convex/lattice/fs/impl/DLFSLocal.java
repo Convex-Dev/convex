@@ -16,6 +16,7 @@ import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -147,12 +148,21 @@ public class DLFSLocal extends DLFileSystem {
 		DLPath target=lookupPath(path);
 		// Access and creation times are unsupported. Ignore them without a lattice write.
 		if (modified==null) return;
+		CVMLong mtime=CVMLong.create(modified.toMillis());
+		editAttributes(target,(node,time) -> DLFSNode.withMTime(node,mtime).assoc(DLFSNode.POS_UTIME,time));
+	}
+
+	@Override public void setMetadata(DLPath path,ACell metadata) throws IOException {
+		editAttributes(lookupPath(path),(node,time) -> DLFSNode.withMetadata(node,metadata,time));
+	}
+
+	private void editAttributes(DLPath target,BiFunction<AVector<ACell>,CVMLong,AVector<ACell>> edit) throws IOException {
 		CVMLong operationTime=currentTimestamp();
 		try {
 			rootCursor.updateAndGet(root->{
 				AVector<ACell> node=resolveValidUnchecked(root,target);
-				if (node==null) throw new UncheckedIOException(new NoSuchFileException(path.toString()));
-				AVector<ACell> updated=DLFSNode.withMTime(node,CVMLong.create(modified.toMillis())).assoc(DLFSNode.POS_UTIME,operationTime);
+				if (node==null) throw new UncheckedIOException(new NoSuchFileException(target.toString()));
+				AVector<ACell> updated=edit.apply(node,operationTime);
 				return DLFSNode.updateNode(root,target,updated,operationTime);
 			});
 		} catch (UncheckedIOException e) { throw e.getCause(); }

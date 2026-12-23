@@ -497,6 +497,70 @@ canonical DIDs pass through. Other local owner keys leave the DID absent.
 Rename through the registry or take a detached copy to change identity freely.
 The registry signature covers the owner map as before.
 
+### Live entries
+
+A drive is the root `ADLFSMountedEntry`. Resolve a path once to keep a live
+handle to that name, even before the file exists. Each `snapshot()` returns
+an immutable `DLFSEntry` for the current version, or null for a missing name.
+Moving a file leaves the handle at its old path. Reusing that name makes the
+new file visible through the same handle.
+
+```java
+var drive = DLFSDrive.create();
+var docs = drive.createDirectory("docs");
+var file = docs.createFile("notes");
+var before = file.snapshot();
+drive.execute(draft -> {
+    var edit = draft.resolve("docs/notes");
+    edit.setData(Blob.fromHex("6869"));
+    edit.setMetadata(Strings.create("text/plain"));
+});
+String text = Files.readString(file.path()); // "hi", while before is still empty
+```
+
+Fork or transact on the drive and resolve entries on that working copy.
+An entry captured outside the callback still edits its original drive.
+Ordinary edits wrap IO failures in `UncheckedIOException`. Streaming methods
+report `IOException`. Use a private fork for one-shot input because an
+optimistic transaction may retry its callback.
+
+Strings and `DLPath` use filesystem navigation. Lattice requests supply
+literal names, one per segment. Both address the same logical tree.
+The drive's `value()` is its backing state. A descendant's `value()` is
+the selected node and can materialise a whole virtual subtree. Prefer
+`snapshot()` for lazy access. A read-only mount keeps its edits disabled.
+
+### Large files and working memory
+
+For large writes, supply a disk-backed persister such as an open Etch store
+or `host::persist` when connecting the drive or its enclosing region. Stream
+from the source so the caller never has to hold a full byte array or blob.
+
+```java
+var drive = DLFSDrive.connect(recordCursor, store, Utils::getCurrentTimestampCell);
+try (var input = Files.newInputStream(sourcePath)) {
+    drive.resolve("archive.bin").write(input);
+}
+```
+
+For generated data use `file.newWriter(DLFSCondition.ANY)` in a
+try-with-resources block. Write in chunks and call `commit()` when complete.
+Closing without committing leaves the previous file in place. The writer
+persists completed blob branches every 1 MiB, even before the file becomes
+visible. Etch returns soft references so the JVM can reclaim saved branches
+under memory pressure. Keep the store open while using those values. With
+no persister the entire blob stays in memory. An in-memory store also
+retains data on the heap.
+
+For data already in a native working copy, `file.persist(store)` saves the
+selected entry and `drive.persist(store)` saves the whole working drive.
+Release old snapshots and input buffers that still refer to the original
+data. Waiting until the end to persist a large file leaves the full write
+in memory during construction. Saving cells alone neither publishes a fork
+nor retains a durable application root. Follow the host's
+[persistence policy](../../convex-core/docs/LATTICE_APPLICATIONS.md#retention-durability-and-networking)
+for retention and recovery.
+
 ### Read-only filesystem views
 
 `ADLFSDrive<V>` exposes a directory component through `entry()` and a Java NIO

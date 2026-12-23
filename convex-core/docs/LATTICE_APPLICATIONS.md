@@ -891,6 +891,16 @@ application, is persisted by whoever holds it. On its own, persisting publishes,
 signs and retains nothing as the root; recovery also requires retaining the
 snapshot and completing the store's durability barrier.
 
+When building a large value, persist completed parts while the work is in
+progress. A component can only save what its cursor already holds. For a blob
+that will be installed in one edit, stream into
+`BlobOutputStream.create(host::persist)` with a disk-backed host. The builder
+periodically replaces completed branches with the cells returned by the
+persister. Etch uses soft references for those branches, so the JVM can
+reclaim them while the stream is still open. A custom builder must likewise
+keep the returned cells and release references to the originals. See
+[large DLFS writes](../../convex-dlfs/docs/DLFS_DESIGN.md#large-files-and-working-memory).
+
 A host save does not switch a separate working copy's cells, so a long-lived
 working copy keeps what is written to it in memory until it is persisted. An
 application that saves through its host can call `persist(host::persist)` on
