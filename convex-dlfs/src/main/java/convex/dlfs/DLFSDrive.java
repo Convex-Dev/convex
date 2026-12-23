@@ -205,6 +205,9 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 	/** An independent writable copy sharing the immutable snapshot and persister, with no sync destination. */
 	public DLFSDrive copy() { return rebind(Cursors.root(value())); }
 
+	/** A detached read-only drive, including its identity and a separate NIO mount. */
+	@Override public DLFSDrive snapshotComponent() { return rebind(storage.snapshot()); }
+
 	/** A private draft that reconciles with this drive on sync. */
 	@Override public DLFSDrive fork() { return rebind(storage.fork()); }
 

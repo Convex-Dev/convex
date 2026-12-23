@@ -140,6 +140,11 @@ public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryCompon
 			catch (IOException e) { throw new UncheckedIOException(e); }
 		}
 
+		// Refuse before reading storage, which could materialise an entire virtual tree.
+		@Override public DLFSEntryComponent<AVector<ACell>> snapshotComponent() {
+			throw new UnsupportedOperationException("Use snapshot() for the entry or snapshotComponent() on the drive");
+		}
+
 		// A node alone cannot reconstruct the parent edit policy or its clock.
 		@Override public ADLFSMountedEntry<AVector<ACell>> fork() {
 			throw new UnsupportedOperationException("Fork the drive and resolve the path on it");

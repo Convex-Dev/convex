@@ -65,8 +65,8 @@ public abstract class ALatticeComponent<V extends ACell> {
 
 	/**
 	 * Makes this component's counterpart over the supplied working storage: the same
-	 * domain operations and configuration on a different cursor. {@link #fork()} and
-	 * each attempt of a {@link TransactionalComponent} transaction call it. Bind the
+	 * domain operations and configuration on a different cursor. {@link #fork()},
+	 * {@link #snapshotComponent()} and each transaction attempt call it. Bind the
 	 * cursor directly, without forking it.
 	 *
 	 * <p>Only the cursor's value commits or publishes, so the counterpart keeps there
@@ -84,6 +84,24 @@ public abstract class ALatticeComponent<V extends ACell> {
 	 */
 	public ALatticeComponent<V> rebind(AForkableCursor<V> cursor) {
 		throw new UnsupportedOperationException(getClass().getSimpleName()+" does not support rebinding");
+	}
+
+	/**
+	 * Rebuilds this component over a fixed, read-only snapshot of its working
+	 * storage. Rebinding rebuilds editing views and derived children over the
+	 * captured storage, without wrapping the editing view twice. Capture takes no
+	 * claim, syncs no children and requests no signature or persistence.
+	 *
+	 * <p>The default covers state derived from this one binding. If other
+	 * mutable sources contribute to the result, override this method to capture
+	 * them too or refuse the operation. Independent sources need their own
+	 * coordination if the caller requires a single point in time.</p>
+	 *
+	 * @return The component bound to the captured state
+	 * @throws UnsupportedOperationException If rebinding is unsupported
+	 */
+	public ALatticeComponent<V> snapshotComponent() {
+		return rebind(storage.snapshot());
 	}
 
 	/**

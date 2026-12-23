@@ -140,6 +140,7 @@ class DLFSMountedEntryTest {
 			};
 		});
 		var dir=view.resolve("dir");
+		assertThrows(UnsupportedOperationException.class,dir::snapshotComponent);
 		assertEquals(0,captures.get());
 		var frozen=dir.snapshot();
 		assertTrue(frozen.isDirectory());

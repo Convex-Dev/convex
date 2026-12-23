@@ -511,6 +511,27 @@ regions while preserving unknown regions already held locally. That does not
 produce a restricted serving view: disclosure needs an explicit projection.
 Absence in a partial view is not evidence that the corresponding data was deleted.
 
+## Component snapshots
+
+Use `component.snapshotComponent()` for a read-only component over its
+current working state, including unpublished edits. The default calls
+`rebind(storage.snapshot())`. It captures one storage value without a
+transaction, child sync, signature or persistence. The component rebuilds
+its editing views and children against the fixed cursor. A component that
+doesn't support rebinding must supply its own implementation or refuse
+the operation. Override the return type when callers need a specific
+domain API.
+
+Read-only applies to the captured storage. Rebinding can retain configuration
+such as a signer. A signed component can still sign the frozen payload when
+explicitly asked. For just the data, share the immutable value.
+
+The default covers children derived from the binding, including different
+paths in one root. Independent mutable sources need an override that captures
+them too. An enclosing component can coordinate those captures when
+required. A cursor snapshot by itself gives no ordering across roots.
+See [fixed snapshots](LATTICE_CURSOR_DESIGN.md#fixed-snapshots).
+
 ## Forks and transactions
 
 A **fork** is a reusable private working copy. A **transaction** creates a

@@ -29,6 +29,18 @@ public abstract class ACursor<V extends ACell> {
 	 */
 	protected Object readValue() { return get(); }
 
+	/**
+	 * Captures this location in one read. Preserves absence and stored nil
+	 * separately. The result holds only the observed value, with no link to
+	 * the source cursor or its publication boundary.
+	 *
+	 * @return A fixed, read-only cursor
+	 */
+	public ImmutableCursor<V> snapshot() {
+		// Checking exists() and then get() could observe different versions.
+		return new ImmutableCursor<>(readValue());
+	}
+
 	/** Whether this location holds a value, including nil. Unresolvable paths are absent. */
 	public boolean exists() { return readValue()!=MISSING; }
 

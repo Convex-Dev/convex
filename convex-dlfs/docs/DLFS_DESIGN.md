@@ -530,6 +530,18 @@ exclusive claim, sign or publish. A native directory shares its immutable
 node. A database view can capture its table state now and render a row only
 when its bytes are requested. Use `toNode()` for explicit export to CAD028.
 
+Use `drive.snapshotComponent()` when you also need the complete drive record,
+its owner and name, or a separate read-only NIO mount. The mount has its own
+lifetime. The lighter `drive.snapshot()` captures just the directory entry.
+For a bound path use `entry.snapshot()`. A path cannot rebind independently
+of the drive. Resolve it on the captured drive if you need its NIO operations.
+
+```java
+try (var frozen = drive.snapshotComponent()) {
+    String text = Files.readString(frozen.resolve("docs/notes").path());
+}
+```
+
 Fork or transact on the drive and resolve entries on that working copy.
 An entry captured outside the callback still edits its original drive.
 Ordinary edits wrap IO failures in `UncheckedIOException`. Streaming methods

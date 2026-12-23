@@ -5,12 +5,11 @@ import convex.core.data.AHashMap;
 import convex.core.data.AVector;
 
 /**
- * Mutable cursors whose paths are themselves mutable cursors and which can be
- * forked. A fork is an isolated working copy that reconciles with this cursor
+ * Cursors with forkable paths. A fork is an isolated working copy that reconciles with this cursor
  * through a merge function supplied to each reconciliation. Cursors carry no lattice, context or signing policy: the merge function
  * closes over whatever policy its owner chooses. A short atomic edit is a
- * {@link Transactions} draft, and a detached snapshot is simply
- * {@code Root.create(cursor.get())}.
+ * {@link Transactions} draft. Use {@link #snapshot()} for a fixed read-only
+ * version and {@link #readOnly()} for a live read-only view.
  *
  * @param <V> Value type
  */
@@ -56,7 +55,7 @@ public abstract class AForkableCursor<V extends ACell> extends ACursor<V> {
 	 * @return Read-only view, or this cursor if it is one already
 	 */
 	public AForkableCursor<V> readOnly() {
-		return new ReadOnlyCursor<>(this);
+		return new ReadOnlyCursor.Live<>(this);
 	}
 
 	/** Creates isolated working storage which publishes here when explicitly synced. */

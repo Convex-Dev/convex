@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Capture [read-only component snapshots](convex-core/docs/LATTICE_APPLICATIONS.md#component-snapshots) without publishing pending edits.
 - Edit [live DLFS entries](convex-dlfs/docs/DLFS_DESIGN.md#live-entries) by path, capture immutable snapshots and save individual files from a working drive.
 - Expose metadata, separate update times and optional aliases in [DLFS entries](convex-dlfs/docs/DLFS_DESIGN.md#entry-semantics).
 - Browse SQL tables as files, query directories with SQL, and combine both in a [read-only DLFS view](convex-db/README.md#filesystem-views).

@@ -102,6 +102,25 @@ class DLFSDriveTest {
 		assertFalse(Files.exists(drive.fileSystem().getPath("/proposal")));
 	}
 
+	@Test void componentSnapshotCapturesTheRecordAndRebuildsItsMount() throws Exception {
+		var drive=DLFSDrive.create();
+		drive.setIdentity(OWNER,"original");
+		Files.writeString(drive.resolve("note").path(),"first");
+		try (var frozen=drive.snapshotComponent()) {
+			assertSame(drive.value(),frozen.value());
+			assertSame(drive.root(),frozen.snapshot().toNode());
+			assertTrue(frozen.isReadOnly());
+			drive.setName("later");
+			Files.writeString(drive.resolve("note").path(),"second");
+			drive.close();
+			assertEquals("original",frozen.name());
+			assertEquals(OWNER,frozen.owner());
+			assertEquals("first",Files.readString(frozen.resolve("note").path()));
+			assertThrows(ReadOnlyCursorException.class,() -> frozen.setName("third"));
+			assertThrows(ReadOnlyCursorException.class,() -> frozen.resolve("note").delete());
+		}
+	}
+
 	@Test void readOnlyMountAndWritableCopyAreIndependent() throws Exception {
 		var record=DLFSDrive.create().value();
 		var mounted=DLFSDrive.wrap(Cursors.root(record).readOnly());

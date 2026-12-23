@@ -15,7 +15,8 @@ ACursor<V>                                get / atomic update / persist / path
 └── AForkableCursor<V>                    typed paths, fork(), reconcile(merge)
     ├── Root<V>                           atomic value holder and outermost boundary
     ├── ForkedCursor<V>                   working copy with a destination
-    ├── ReadOnlyCursor<V>                 read-only source for paths and forks
+    ├── ReadOnlyCursor<V>                 live or fixed read-only storage
+    │   └── ImmutableCursor<V>            one captured location
     ├── BoundaryCursor<V>                 forwards writes and stops claims
     └── ATransformCursor<V,S>             atomic view over source S
         ├── PathCursor<V>                 navigation through existing containers
@@ -109,6 +110,27 @@ views write through it. A fork has writable working storage, but publishing
 back through the read-only view fails. The read-only view itself refuses
 reconciliation. Ordinary paths and transforms over it only read on sync.
 `AView` also refuses writes and has no fork operation.
+
+### Fixed snapshots
+
+`cursor.readOnly()` follows its source. `cursor.snapshot()` takes a single
+read and returns an `ImmutableCursor` holding that version. A missing location
+stays absent, and a stored nil stays present. The cursor retains no source,
+parent path or publication destination. Capturing a fixed cursor returns it
+unchanged. Use `Cursors.immutable(value)` for a value already in hand.
+
+```java
+var live = root.readOnly();
+var frozen = root.snapshot();
+root.set(next);
+// live reads next. frozen still reads the earlier value.
+```
+
+For several disjoint paths in one value, `root.paths(a, b).snapshot()`
+captures the selected map from one read of the common root. Separate calls
+to `snapshot()` can observe different versions. Capturing a value neither
+publishes it nor guarantees retention. Keep the store available while
+accessing store-backed cells.
 
 ## Values and the cells that hold them
 
@@ -433,8 +455,9 @@ that combines concurrent edits must preserve its own
 [invariants](LATTICE_APPLICATIONS.md#transactions-across-regions-and-working-copies).
 
 An exclusive transaction claims the boundary before its initial read and
-never retries the callback. A read-only cursor holding a value allows the
-callback to run, then refuses even an unchanged commit. Validation or
+never retries the callback. A live read-only view holding a value allows the
+callback to run, then refuses even an unchanged commit. An immutable cursor
+has no boundary to claim and refuses exclusive execution up front. Validation or
 reconciliation can also fail. Failure leaves the draft unpublished and
 cannot undo effects outside it.
 
@@ -455,7 +478,8 @@ null base. A fork that started at stored nil has an existing entry to edit.
 ### Forks and component bindings
 
 `fork()` creates a `ForkedCursor` with the same value type as its destination.
-For a detached snapshot use `Root.create(cursor.get())`. Each call to
+For a writable detached copy of a present value use `Cursors.root(cursor.get())`.
+For a fixed version use [`cursor.snapshot()`](#fixed-snapshots). Each call to
 `reconcile(merge)` supplies the fork's policy. Ordinary roots, paths and
 transforms just read their value on reconciliation, even over a fork.
 

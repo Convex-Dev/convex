@@ -43,6 +43,11 @@ public class Cursors {
 		return new Root<>(value);
 	}
 
+	/** A fixed cursor holding the supplied value, including a present nil. */
+	public static <V extends ACell> ImmutableCursor<V> immutable(V value) {
+		return new ImmutableCursor<>(value);
+	}
+
 	/**
 	 * Creates a cached transformation cursor that combines a TimeCache with a Transformer.
 	 *

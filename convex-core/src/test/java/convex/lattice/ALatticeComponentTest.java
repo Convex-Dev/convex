@@ -31,6 +31,7 @@ import convex.core.store.MemoryStore;
 import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
 import convex.test.Persisters;
 import convex.test.Samples;
@@ -82,6 +83,24 @@ public class ALatticeComponentTest {
 		public ASet<ACell> merge(ACell incoming) {
 			return cursor().updateAndGet(own -> own.includeAll((ASet<ACell>)incoming));
 		}
+	}
+
+	@Test
+	public void snapshotRebindsTheWorkingValueWithoutPublishing() {
+		var live=new TestComponent(Cursors.root(Sets.empty()));
+		var draft=live.fork();
+		var a=Blob.fromHex("aa");
+		var b=Blob.fromHex("bb");
+		draft.add(a);
+		var frozen=assertInstanceOf(TestComponent.class,draft.snapshotComponent());
+		assertSame(draft.value(),frozen.value());
+		assertTrue(live.value().isEmpty());
+		draft.add(b);
+		draft.sync();
+		assertEquals(Sets.of(a,b),live.value());
+		assertEquals(Sets.of(a),frozen.value());
+		assertThrows(ReadOnlyCursorException.class,() -> frozen.add(b));
+		assertThrows(ReadOnlyCursorException.class,frozen::sync);
 	}
 
 	@Test

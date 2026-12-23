@@ -7,10 +7,9 @@ import java.util.function.UnaryOperator;
 import convex.core.data.ACell;
 
 /**
- * Read-only view of a forkable cursor, created by {@link AForkableCursor#readOnly()}.
- * Reads pass through to the source from one snapshot under its read contract.
- * Every write is refused with {@link ReadOnlyCursorException} before the source is
- * touched, whether or not it would change the value; persisting is a write too.
+ * A live {@link AForkableCursor#readOnly()} view or a fixed {@link ImmutableCursor}.
+ * Every write is refused with {@link ReadOnlyCursorException} before an edit
+ * function runs, even for an unchanged value. Persisting is a write too.
  * Paths, defaults and transformed views over this cursor write through it, so they
  * are read-only as well. A fork is ordinary writable working storage: its sync
  * publishes through this view and is refused, leaving the fork's edits in place.
@@ -20,17 +19,23 @@ import convex.core.data.ACell;
  *
  * @param <V> Value type
  */
-public final class ReadOnlyCursor<V extends ACell> extends AForkableCursor<V> {
+public abstract sealed class ReadOnlyCursor<V extends ACell> extends AForkableCursor<V>
+		permits ReadOnlyCursor.Live, ImmutableCursor {
 
-	private final AForkableCursor<V> source;
+	ReadOnlyCursor() {}
 
-	ReadOnlyCursor(AForkableCursor<V> source) {
-		this.source=Objects.requireNonNull(source);
+	static final class Live<V extends ACell> extends ReadOnlyCursor<V> {
+		private final AForkableCursor<V> source;
+
+		Live(AForkableCursor<V> source) {
+			this.source=Objects.requireNonNull(source);
+		}
+
+		@Override public V get() { return source.get(); }
+		@Override protected Object readValue() { return source.readValue(); }
+		@Override protected Claim claim() { return source.claim(); }
 	}
 
-	@Override public V get() { return source.get(); }
-	@Override protected Object readValue() { return source.readValue(); }
-	@Override protected Claim claim() { return source.claim(); }
 	@Override public AForkableCursor<V> readOnly() { return this; }
 
 	@Override public V getAndSet(V newValue) { throw new ReadOnlyCursorException(); }

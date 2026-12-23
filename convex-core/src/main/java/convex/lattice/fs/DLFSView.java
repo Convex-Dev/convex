@@ -20,6 +20,8 @@ public final class DLFSView<V extends ACell> extends ADLFSDrive<V> {
 
 	@Override public DLFileSystem fileSystem() { return files; }
 
+	@Override public DLFSView<V> snapshotComponent() { return rebind(storage.snapshot()); }
+
 	@Override public DLFSView<V> rebind(AForkableCursor<V> cursor) {
 		return new DLFSView<>(cursor,projection);
 	}

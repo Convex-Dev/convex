@@ -51,6 +51,8 @@ public abstract class ADLFSDrive<V extends ACell> extends ADLFSMountedEntry<V> i
 
 	@Override public abstract ADLFSDrive<V> rebind(AForkableCursor<V> cursor);
 
+	@Override public ADLFSDrive<V> snapshotComponent() { return rebind(storage.snapshot()); }
+
 	public boolean isOpen() { return fileSystem().isOpen(); }
 
 	@Override public void close() throws IOException { fileSystem().close(); }
