@@ -29,15 +29,19 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 
+import convex.auth.did.DID;
 import convex.auth.did.DIDResolution;
 import convex.auth.did.DIDResolver;
 import convex.core.crypto.AKeyPair;
+import convex.core.crypto.ASignature;
 import convex.core.cvm.Keywords;
+import convex.core.data.AArrayBlob;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
+import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
@@ -228,13 +232,56 @@ public class P2PNodeTest {
 	}
 
 	@Test
-	public void testKeylessNodeDoesNotPublishNodeInfo() throws Exception {
+	public void testKeylessNodeCanServeMultipleDIDsWithoutPublishingNodeInfo() throws Exception {
 		node=observe(track(P2PNode.create(store,NodeConfig.port(-1),null)));
 
 		node.launch();
 
+		var alice=AKeyPair.generate();
+		var bob=AKeyPair.generate();
+		var social=node.social(alice);
+		assertSame(social,node.social(bob));
+		for (var user:List.of(alice,bob)) {
+			var did=DID.forKey(user.getAccountKey());
+			social.user(did).feed().post("hello");
+			var signed=social.value().get(did);
+			assertEquals(user.getAccountKey(),signed.getAccountKey());
+			assertTrue(signed.checkSignature());
+			assertNull(node.p2p(user.getAccountKey()).getIdentity());
+		}
+		// Neither local signer may edit a third owner's retained data.
+		var third=AKeyPair.generate();
+		var did=DID.forKey(third.getAccountKey());
+		var retained=third.signData(Index.<Keyword,ACell>none());
+		node.pinSocial(did);
+		node.getApplication().mergeAt(retained,Social.KEY_SOCIAL,did);
+		assertEquals(retained,social.value().get(did));
+		assertThrows(IllegalStateException.class,() -> social.user(did).feed().post("no authority"));
+		assertEquals(retained,social.value().get(did));
+		assertNull(node.propagationGroup().getTransportKey());
 		ACell nodes=node.getCursor().getOrDefault(null,P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
 		assertTrue(nodes==null || (nodes instanceof AHashMap<?,?> map && map.isEmpty()));
+	}
+
+	@Test
+	public void testNodeKeyIsNeverAskedToSignForAnotherOwner() {
+		var key=AKeyPair.generate();
+		var guarded=new AKeyPair() {
+			@Override public AccountKey getAccountKey() { return key.getAccountKey(); }
+			@Override public boolean equals(AKeyPair other) { return key.equals(other); }
+			@Override public Blob getSeed() { return key.getSeed(); }
+			@Override public ASignature sign(AArrayBlob message) { throw new AssertionError("Unexpected signing"); }
+			@Override public <R extends ACell> SignedData<R> signData(R value) {
+				throw new AssertionError("Asked the node key to sign for another owner");
+			}
+		};
+		node=track(P2PNode.create(store,NodeConfig.port(-1),guarded));
+		var other=node.p2p(AKeyPair.generate().getAccountKey());
+		assertThrows(IllegalStateException.class,() -> other.setIdentity(Strings.create("other"),null,1));
+		assertThrows(IllegalStateException.class,() -> other.node().setNodeInfo(
+			P2PLattice.createNodeInfo(Vectors.empty(),null,null,null,1)));
+		assertNull(other.getIdentity());
+		assertNull(other.node().getNodeInfo());
 	}
 
 	@Test

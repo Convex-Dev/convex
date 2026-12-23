@@ -45,7 +45,10 @@ groups.
 `P2PNode` use it. A host replicated without a listener, such as a Convex DB managed
 instance or the GUI DLFS browser, uses `NodeServer` directly.
 
-The node may configure a primary DID and an authorised key pair with `setIdentity`.
+The node may configure a default transport identity with `setIdentity`.
+Its primary DID names the node for this configuration. Applications on the
+same host can act for [multiple owners](../../convex-core/docs/LATTICE_APPLICATIONS.md#ownership-and-authoring)
+under their own signing policies, even with no transport identity configured.
 The two-argument overload validates `did:key`; other methods require an explicit
 `DIDKeyAuthorizer` backed by authenticated resolver data. The binding is checked
 when configured. New groups prove that key by default; without a configured identity

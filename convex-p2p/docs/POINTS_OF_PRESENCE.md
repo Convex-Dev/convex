@@ -4,9 +4,10 @@ Points of Presence (PoPs) give outbound-only P2P nodes a return path. A node
 connects to one or more public nodes, advertises those node keys in its signed
 `NodeInfo`, and can then receive point-to-point messages through a willing PoP.
 
-This is node routing, not social identity. Destinations, PoP declarations and
-envelope signers are node `AccountKey` values. Social users remain DIDs with
-independently authorised signing keys.
+Destinations, PoP declarations and envelope signers are node `AccountKey`
+values. A sending node may serve many users or agents. If a message requests
+an action on behalf of one of them, the receiving application must verify
+that authority separately. See [nodes and identities](../README.md#nodes-and-identities).
 
 ## NodeInfo
 
@@ -55,8 +56,8 @@ The signed envelope is:
  max-hops encrypted? body]
 ```
 
-The signer embedded in `SignedData` is the end-to-end sender. Relays never
-replace this signature or change the envelope. The destination validates the
+The signer embedded in `SignedData` identifies the originating node key.
+Relays forward the signed envelope intact. The destination validates the
 same signature regardless of the path used.
 
 The path is deliberately outside the signature because each honest relay adds

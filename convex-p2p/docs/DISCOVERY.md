@@ -20,11 +20,23 @@ exercises this with `P2PLattice.ROOT` and memory stores.
 
 ## Reading and observing peers
 
+The **node registry** holds first-party signed descriptions of nodes. A
+**directory** would express a publisher's selections. Keep both separate
+from private contacts and from currently usable routes. A discovery hub
+can pass on records without recommending their subjects or offering to
+relay point messages.
+
 For a known key, `node.p2p(key).node().getNodeInfo()` and
 `node.p2p(key).getIdentity()` read independent records. Either may be absent.
 The identity is a user's claim. A user may operate several nodes, and names
 and aliases can collide. Matching display names or advertised aliases do not
 establish a binding to another identity.
+
+An application that serves many agents may expose a single node record.
+Discovering that node reveals no authoritative list of the agents it serves.
+An agent's signed statement that it uses the node is evidence of the agent's
+claim. The node still needs independent authority to act for that agent.
+See [nodes and identities](../README.md#nodes-and-identities).
 
 On a live view, `setIdentity` writes signed data into the host's working state.
 On a draft, call `draft.sync()` to reconcile with its parent first. To publish

@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 import org.slf4j.Logger;
@@ -125,9 +126,14 @@ import convex.social.Social;
  * application has validated. It tells the application's node registry which nodes it
  * routes to, which the operator named and which are its Points of Presence, so their
  * records are kept. {@link PointOfPresence}
- * handles transient routed messages and is not a lattice concern. P2PNode uses its
- * node key as both transport identity and NodeInfo owner; social DIDs and their
- * signing keys remain independent.</p>
+ * handles transient routed messages and is not a lattice concern.</p>
+ *
+ * <p><b>Identities.</b> The optional node key signs this node's NodeInfo and point
+ * messages. The propagation group receives a challenge signer for that key.
+ * A node without a key can host applications for several DIDs and publishes no
+ * NodeInfo. The standard outbound bootstrap and sending point messages require
+ * a node key. Each application supplies its own authorisation and signing policy
+ * for the owners it serves.</p>
  *
  * <p><b>Threading.</b> The node takes no lock: the application running it decides the
  * order of its calls and makes them one after another. Configure the node, launch it,
@@ -372,20 +378,21 @@ public class P2PNode implements Closeable {
 			throw new UncheckedIOException("Unable to read the node's retained root",e);
 		}
 		// From the root down, the P2P application owns the lattice and its policy.
-		P2PApplication application=P2PApplication.connect(root,host,
-			keyPair==null?null:keyPair.getAccountKey(),
-			keyPair==null?null:(owner,value) -> keyPair.signData(value),
+		AccountKey ownKey=keyPair==null?null:keyPair.getAccountKey();
+		BiFunction<ACell,ACell,SignedData<ACell>> signer=keyPair==null?null:
+			(owner,value) -> ownKey.equals(owner)?keyPair.signData(value):null;
+		P2PApplication application=P2PApplication.connect(root,host,ownKey,signer,
 			Utils::getCurrentTimestampCell,didAuthorizer);
 		host.addApplication(application);
 
 		// The node key is the transport identity of the group created next
 		LatticeNode<Index<Keyword,ACell>> network=new LatticeNode<>(host,effectiveConfig);
-		if (keyPair!=null) network.setIdentity(DID.forKey(keyPair.getAccountKey()),keyPair);
+		if (keyPair!=null) network.setIdentity(DID.forKey(ownKey),keyPair);
 		LatticePropagator propagator=network.createPropagator(effectivePropagatorConfig);
 		return new P2PNode(network,application,propagator,effectiveConfig,keyPair);
 	}
 
-	/** Registers and opens this node's local {@code did:key} social user. */
+	/** Registers a local {@code did:key} social user and returns the shared social component. */
 	public Social social(AKeyPair userKeyPair) {
 		return application.social(userKeyPair);
 	}
@@ -403,11 +410,9 @@ public class P2PNode implements Closeable {
 	/**
 	 * Gets a view of a P2P user's owned area of the lattice.
 	 *
-	 * <p>Its components are already through the signing boundary: writes are signed
-	 * with this node's key pair. Publish live edits with {@code getNodeServer().getHost().sync()}.
-	 *
-	 * <p>Any user key may be passed: another user's area is readable, but not writable
-	 * (see {@link P2PUser} for the owner check).
+	 * <p>The default signer serves only the node key. For other owners, supply an
+	 * explicit signer to {@link P2PApplication#p2p(AccountKey, BiFunction)}.
+	 * Publish live edits with {@code getNodeServer().getHost().sync()}.</p>
 	 *
 	 * @param userKey The P2P user's account key
 	 * @return View of that user's owned area
@@ -417,10 +422,9 @@ public class P2PNode implements Closeable {
 	}
 
 	/**
-	 * Gets a view of this node's own P2P user area, using the key pair supplied at
-	 * {@link #create}. This is the writable one.
+	 * Opens the P2P records owned by the key supplied at creation.
 	 *
-	 * @return View of this node's own owned area
+	 * @return Writable view for the node key
 	 * @throws IllegalStateException if this node was created without a key pair
 	 */
 	public P2PUser p2p() {

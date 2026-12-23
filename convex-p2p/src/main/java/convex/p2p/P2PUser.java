@@ -10,7 +10,9 @@ import convex.core.data.Keyword;
 import convex.lattice.ALatticeComponent;
 
 /**
- * Convenience facade over a single P2P user's independently located components.
+ * Convenience facade over two independent records keyed by the same public key.
+ * Either record may be absent. The node view uses that key directly, regardless
+ * of which nodes the identity record lists.
  *
  * <p>Obtained from {@link P2PApplication#p2p(AccountKey)} or
  * {@link P2PNode#p2p(AccountKey)}, or made with {@link #create} from the

@@ -64,6 +64,31 @@ A node running `Lattice.ROOT` therefore merges `:p2p` normally and discards `:id
 Regions can be added, adopted and retired independently. Both directions are covered by
 tests.
 
+### Nodes and identities
+
+A [lattice node](https://docs.convex.world/docs/cad/lattice_node) stewards one
+root. Its applications can serve many principals, and a principal may use
+several nodes. The roles below can use the same key, but each has its own
+authority check.
+
+| Role | How the current implementation uses it |
+| --- | --- |
+| Transport identity | A propagation group answers challenges. A [DID](https://docs.convex.world/docs/cad/did) may name a node and help locate its endpoints. |
+| Node record owner | A public key identifies a signed NodeInfo in the registry. Point messages also use node keys. |
+| P2P identity owner | A public key identifies a signed `:id` record. Its list of node keys is the owner's claim. |
+| Application owner | Each application chooses its owner rule. For example, `:social` checks the signing key against the owner's DID. |
+
+`P2PNode.create` accepts a null node key. Such a node can host and sign for
+application owners with their own signers. It publishes no NodeInfo and cannot
+use the standard outbound bootstrap or send point messages. An outbound-only
+node with a key can do both without advertising a listening endpoint.
+
+Registering local social DIDs creates no P2P identity records. Publishing
+social data can still reveal those DIDs. Omitting a node DID alone gives no
+guarantee of anonymity. See [P2PNodeTest](src/test/java/convex/p2p/P2PNodeTest.java)
+for two local authors and a third owner whose data the node retains without
+authority to edit it.
+
 ### Owner binding
 
 Both populated regions use `OwnerMapLattice` with direct-key verification bound
@@ -79,8 +104,8 @@ state. Signer output must cover the requested value, have a valid signature and
 pass the same owner rule as incoming delivery.
 
 `P2PApplication.connect(root, host, ownKey, signer, clock, didAuthoriser)` supplies
-the node's public identity independently of signing capability. `NodeDirectory`
-uses that public key and the supplied `Supplier<CVMLong>` to publish node records.
+the optional node key independently of signing capability. `NodeDirectory`
+uses that key, the signer and the supplied clock to publish a node record.
 `P2PApplication.p2p(owner, signer)` opens authoring views with an explicit signer,
 and a null signer opens a read view. `P2PApplication.p2p(owner)` uses the
 application's configured signer.
@@ -303,11 +328,12 @@ the node sends the final checkpoint to peers as it closes; see
 
 ### The user area API
 
-One user has data in two independent regions. `P2PIdentity` represents
+For a given public key, either or both records may exist. `P2PIdentity` represents
 `[:id <userKey> :value]`; `P2PNodeRecord` represents
 `[:p2p :nodes <userKey> :value]`. Both are path-specific components already through
-the signing boundary. `P2PUser` is a convenience facade that contains them rather
-than pretending the two paths are one component:
+the signing boundary. `P2PUser` groups records by matching owner key. It does
+not follow the node keys listed in an identity record or enumerate the
+principals a node serves.
 
 ```java
 P2PUser me = node.p2p();              // own area, using the node's key pair

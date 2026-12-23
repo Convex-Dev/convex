@@ -298,13 +298,16 @@ arbitrary node by key is Kademlia's job (§4.3).
 
 #### Node identity and Convex peers
 
-A P2P node is identified by its node key alone. Its signed NodeInfo needs no
-on-chain registration or stake, and no node rejects a record for lacking either.
+The registry indexes NodeInfo by the public key that signed it. The same key
+addresses point messages. A [lattice node](https://docs.convex.world/docs/cad/lattice_node)
+can operate without publishing NodeInfo. A DID can name the node, and its
+applications can serve many other DIDs. The registry contains no roster of
+those principals. See [discovery and interaction](../../convex-p2p/docs/DISCOVERY.md).
 
 A node key may also belong to a Convex peer registered in on-chain `PeerStatus`.
-That is orthogonal to discovery, connection and routing. Local policy may treat it
-as extra trust, as one of the optional proofs proposed in #713, and on-chain peer
-entries are one optional bootstrap source (§6.3).
+Registration and stake are optional. Local policy can use registration when
+selecting candidates (#713), and on-chain peer entries are one possible
+bootstrap source (§6.3). Every received value still requires validation.
 
 **Implemented bootstrap path**: An operator gives `P2PNode.connect` one node by a peer
 name, which the node resolves with its records and blocklist and keeps
@@ -883,7 +886,7 @@ These rules are enforced locally. Invalid entries are silently discarded and can
 
 ## 11. Node Lifecycle
 
-1. **Identity**: The node uses its own node key. A node that is also a Convex peer may use its registered peer key; registration is optional
+1. **Registry key** — A node publishing NodeInfo uses its own node key. A Convex peer may use its registered peer key.
 2. **Bootstrap**: Connects to configured seeds or named peers, to the records it retained before a restart or, optionally, to on-chain peer hosts
 3. **Advertisement**: Publishes `SignedData<NodeInfo>` to `[:p2p :nodes]`
 4. **Discovery**: Discovered by other nodes via P2P gossip (and optionally Kademlia); each keeps the record if it wants it
@@ -920,13 +923,11 @@ Kademlia routing is deferred until network scale demands it. Discovery through c
 
 Netty handles binary protocol (TCP + WSS): high-performance peer-to-peer lattice traffic. Javalin handles HTTP-based APIs (REST + MCP + SSE): web-friendly with JSON, middleware, CORS. Both frameworks connect to the same `NodeServer` and `Server` instances.
 
-### 13.4 Node Identity Is the Node Key (DECIDED)
+### 13.4 Node records are keyed by their signer (DECIDED)
 
-A P2P node is identified by its self-signed node key; no on-chain registration or
-stake is required, and the node registry (`[:p2p :nodes]`) is not validated against
-on-chain state. Being a Convex peer registered in `PeerStatus` is orthogonal: local
-policy may treat it as extra trust (#713), and on-chain peer entries are one optional
-bootstrap source (§6.3).
+The node registry (`[:p2p :nodes]`) uses direct public-key ownership (§4.2).
+Verifying a record requires no on-chain state. An application that accepts
+data for a DID applies its own owner rule independently of the node key.
 
 ### 13.5 BeliefLattice Merge Context (OPEN)
 
@@ -982,7 +983,8 @@ This needs to be resolved before Phase 2 of the consensus migration.
 
 ## 15. Summary
 
-The Convex peer network is built on lattice technology — the same algebraic foundations, data structures, security model, and propagation mechanisms used by every other part of the ecosystem. A P2P node's identity is its own signed node key; being a Convex peer as well is optional and orthogonal.
+The Convex peer network uses the same lattice values and ownership rules as
+other applications. A lattice node can also run a Convex consensus peer.
 
 The design extends this with:
 
@@ -993,7 +995,7 @@ The design extends this with:
 
 This means:
 - One propagation mechanism (`NodeServer` + `LatticePropagator`) serves all regions
-- One security model (SignedData + AccountKey) authenticates everything
+- Independent checks for route admission, signed data and application authority
 - One encoding format (CAD3) on the wire and in storage
-- Each node's own key as its identity, with Convex peer status as optional extra trust
+- Public-key discovery independent of the identities a node serves
 - Transport is a thin adapter layer beneath the unified lattice protocol

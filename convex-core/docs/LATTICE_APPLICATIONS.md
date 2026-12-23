@@ -628,6 +628,19 @@ destination. For operations involving several claims, follow the
 
 ## Ownership and authoring
 
+A [node](https://docs.convex.world/docs/cad/lattice_node) stewards a lattice
+root. A principal is an entity such as a person, organisation or agent that
+can own state or authorise actions. A [DID](https://docs.convex.world/docs/cad/did)
+can name a node or a principal. One node may serve many principals and one
+principal may use several nodes.
+
+Keep the roles explicit. For example, a service might store a user's records,
+manage credentials for an agent and relay a message from another node. When
+the agent asks to edit the user's records, the application still needs to
+establish who authorised that edit. Hosting data, managing keys, providing a
+service and acting for an owner each have their own scope. Publishing a
+roster of the principals served is a separate disclosure decision.
+
 An owned region maps identities to signed values. The identity may be a public
 key, a DID or another identifier interpreted by the region's authority policy.
 The cryptographic signature proves which key signed; the bound authorisation
@@ -1047,8 +1060,8 @@ The P2P package's service, which `convex p2p start` runs, has these parts:
   `P2PLattice.NODE_ROOT`. It holds P2P's decisions: the validated node records and
   this node's own, the blocklist, seeds, contact records and the social owners the
   node wants.
-- **Node, propagator group and listener:** `create` builds a `LatticeNode` whose
-  identity is the node key, with one propagator group that publishes everything
+- **Node, propagator group and listener:** `create` builds a `LatticeNode` with
+  an optional transport identity and one propagator group that publishes everything
   except `:local`, with `:social` cut down to the owners the node wants.
   `serveAllInbound()` assigns every connection on the node's own listener to that
   propagator group, except one from a blocked address.

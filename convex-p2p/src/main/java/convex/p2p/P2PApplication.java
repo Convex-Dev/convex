@@ -88,7 +88,8 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	}
 
 	/**
-	 * Supplies node identity, multi-owner signing, time and DID admission explicitly.
+	 * The optional node key identifies this node's record. The P2P signer can
+	 * independently serve several public-key owners, even without a node key.
 	 * The supplied root selects the regions it merges. Its social owner boundary is
 	 * bound to this same DID authoriser. Root delivery is a relay:
 	 * domain components own any synthesis requiring a fresh signature.
@@ -211,7 +212,7 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		return (wanted==null)?null:wanted.dissoc(LocalLattice.KEY_LOCAL);
 	}
 
-	/** Registers and opens a local {@code did:key} social user. */
+	/** Registers a local {@code did:key} social user and returns the shared social component. */
 	public Social social(AKeyPair userKeyPair) {
 		if (userKeyPair==null) throw new IllegalArgumentException("User key pair must not be null");
 		return social(DID.forKey(userKeyPair.getAccountKey()),userKeyPair);
