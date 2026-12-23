@@ -3,12 +3,16 @@ package convex.net.impl.netty;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -48,6 +52,39 @@ public class NettyServerTest {
 		assertTrue(boss.isDaemon(), "non-daemon boss event loop thread: "+boss.getName());
 		Thread worker=NettyConnection.getEventLoopGroup().next().submit(Thread::currentThread).get(5,TimeUnit.SECONDS);
 		assertTrue(worker.isDaemon(), "non-daemon worker event loop thread: "+worker.getName());
+	}
+
+	/**
+	 * Once the listening channel has closed, its port refuses connections, even before
+	 * the event loop selects again.
+	 */
+	@Test public void testStopAcceptingReleasesPort() throws Exception {
+		try (NettyServer server=new NettyServer(0)) {
+			server.launch();
+			InetSocketAddress address=new InetSocketAddress(InetAddress.getLoopbackAddress(),server.getPort());
+			CountDownLatch stopped=new CountDownLatch(1);
+			CountDownLatch probed=new CountDownLatch(1);
+			// Stopping on the event loop, then holding it there, keeps it from selecting
+			NettyServer.getEventLoopGroup().next().execute(() -> {
+				server.stopAccepting();
+				stopped.countDown();
+				try {
+					probed.await(10,TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			});
+			try {
+				assertTrue(stopped.await(10,TimeUnit.SECONDS));
+				assertThrows(IOException.class,() -> {
+					try (Socket probe=new Socket()) {
+						probe.connect(address,2_000);
+					}
+				});
+			} finally {
+				probed.countDown();
+			}
+		}
 	}
 
 	@Test public void testServerSetup() throws IOException, InterruptedException, TimeoutException, BadFormatException {

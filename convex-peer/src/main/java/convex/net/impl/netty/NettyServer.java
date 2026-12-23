@@ -2,6 +2,7 @@ package convex.net.impl.netty;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.channels.SelectionKey;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -162,7 +163,7 @@ public class NettyServer extends AServer {
         EventLoopGroup workerGroup = NettyConnection.getEventLoopGroup();
         ServerBootstrap b = new ServerBootstrap();
         b.group(bossGroup, workerGroup)
-         .channel(NioServerSocketChannel.class)
+         .channelFactory(ListeningChannel::new)
          .childHandler(new ChannelInitializer<SocketChannel>() {
              @Override
              public void initChannel(SocketChannel ch) throws Exception {
@@ -270,6 +271,24 @@ public class NettyServer extends AServer {
 			server.launch();
 
 			server.waitForClose();
+		}
+	}
+
+	/**
+	 * Listening channel whose port is released by the time its close completes.
+	 *
+	 * <p>Java keeps a closed channel's socket open while a selector holds its key, and the
+	 * event loop's selector drops the key only at its next select. Until then the operating
+	 * system still completes connections to the port, and refuses to bind it again.
+	 */
+	private static final class ListeningChannel extends NioServerSocketChannel {
+		@Override protected void doClose() throws Exception {
+			// Runs on the event loop, which alone uses the selector
+			SelectionKey key=isRegistered() ? registration().attachment() : null;
+			super.doClose();
+			// Drops the cancelled key, which closes the socket. Other channels found ready
+			// here stay ready, so the loop's next select finds them again.
+			if (key!=null) key.selector().selectNow();
 		}
 	}
 
