@@ -3,7 +3,9 @@ package convex.db.calcite;
 import java.util.Map;
 
 import org.apache.calcite.DataContext;
+import org.apache.calcite.adapter.java.JavaTypeFactory;
 import org.apache.calcite.jdbc.CalciteConnection;
+import org.apache.calcite.linq4j.QueryProvider;
 import org.apache.calcite.schema.Schema;
 import org.apache.calcite.schema.SchemaFactory;
 import org.apache.calcite.schema.SchemaPlus;
@@ -40,7 +42,13 @@ public class ConvexSchemaFactory implements SchemaFactory {
 		return new ConvexSchema(db, name);
 	}
 
-	// ========== Table lookup for generated code ==========
+	/** Redirect this statement's scans without changing any connection-wide mounts. */
+	public record StatementContext(DataContext source, ConvexSchema target) implements DataContext {
+		@Override public SchemaPlus getRootSchema() { return source.getRootSchema(); }
+		@Override public JavaTypeFactory getTypeFactory() { return source.getTypeFactory(); }
+		@Override public QueryProvider getQueryProvider() { return source.getQueryProvider(); }
+		@Override public Object get(String name) { return source.get(name); }
+	}
 
 	/**
 	 * Gets a table from the schema attached to the current connection's data context.
@@ -53,6 +61,9 @@ public class ConvexSchemaFactory implements SchemaFactory {
 	 */
 	public static ConvexTable getTable(DataContext context, String schemaName, String tableName) {
 		if (context == null) throw new IllegalStateException("No data context for DML table lookup");
+		if (context instanceof StatementContext local && local.target().getName().equals(schemaName)) {
+			return local.target().getConvexTable(tableName);
+		}
 		// A prepared signature's root schema is a planning snapshot. The query
 		// provider is the executing connection, whose schema follows BEGIN/COMMIT.
 		SchemaPlus root = context.getQueryProvider() instanceof CalciteConnection connection

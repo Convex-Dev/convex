@@ -335,7 +335,7 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 
 	public ConvexColumnType[] getColumnTypes(AString name) {
 		SQLTable.Binding binding = getBinding(name);
-		return (binding == null) ? null : binding.columnTypes();
+		return (binding == null) ? null : ConvexColumnType.forBinding(binding);
 	}
 
 	/** Gets the binding (schema and format version) of a live table, or null if it is absent or dropped. */
@@ -409,15 +409,6 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 		SQLTable table = getLiveTable(tableName);
 		if (table == null) return 0;
 		return table.insertNewRows(keyed(rows));
-	}
-
-	/**
-	 * As {@link #insertNew(AString, Iterable)}, checking the binding used to
-	 * encode the rows in the same atomic change as the uniqueness check.
-	 * @return Number inserted, or -1 if the table no longer has the expected binding
-	 */
-	public long insertNew(AString tableName, Iterable<AVector<ACell>> rows, TableView.Binding expected) {
-		return table(tableName).insertNewRows(keyed(rows), Objects.requireNonNull(expected));
 	}
 
 	/** Rows with their primary keys encoded. */

@@ -50,6 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep JDBC transactions on their original database across schema switches and refuse writes outside that transaction.
+- Evaluate SQL writes on one database draft and reject overlapping key moves consistently.
+- Keep PostgreSQL catalogue identifiers and key-column metadata consistent across scans.
 - Report [JDBC transaction support](convex-db/docs/JDBC.md#transaction-support) accurately and reject unsupported isolation levels.
 - Preserve unassigned CVM values on SQL `UPDATE` and reject writes against a changed table definition.
 - Keep earlier rows intact when a multi-row SQL `UPDATE` hits a duplicate key, including inside a transaction.

@@ -1,7 +1,10 @@
 package org.apache.calcite.jdbc;
 
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 
+import org.apache.calcite.DataContext;
 import org.apache.calcite.avatica.AvaticaConnection;
 import org.apache.calcite.schema.SchemaPlus;
 
@@ -50,14 +53,6 @@ public class ConvexMeta extends CalciteMetaImpl {
 	/** The original ConvexSchema to restore on commit/rollback. */
 	private ConvexSchema originalSchema;
 
-	/** JDBC-level autoCommit state. Initialised to true (JDBC default).
-	 *  Transitions detected from connProps (not result) since Calcite's
-	 *  internal autoCommit default differs from the JDBC standard. */
-	private boolean autoCommit = true;
-
-	/** Reentrancy guard: getSchema() triggers connectionSync() internally. */
-	private boolean inSync = false;
-
 	protected ConvexMeta(CalciteConnectionImpl connection, Runnable durability) {
 		this(connection, durability, false);
 	}
@@ -94,14 +89,9 @@ public class ConvexMeta extends CalciteMetaImpl {
 	/** Syncs fork to parent and saves, then starts a new fork if still in manual-commit mode. */
 	@Override
 	public void commit(ConnectionHandle ch) {
-		if (txDatabase != null) {
-			if (!readOnly) txDatabase.sync();
-			endTransaction();
-		}
+		if (txDatabase != null && !readOnly) txDatabase.sync();
+		if (originalSchema != null) beginTransaction(originalSchema);
 		save();
-		if (!autoCommit) {
-			beginTransaction();
-		}
 	}
 
 	/** Saves published state, excluding any open transaction, before closing. */
@@ -127,37 +117,29 @@ public class ConvexMeta extends CalciteMetaImpl {
 	/** Discards fork, then starts a new fork if still in manual-commit mode. */
 	@Override
 	public void rollback(ConnectionHandle ch) {
-		endTransaction();
-		if (!autoCommit) {
-			beginTransaction();
-		}
+		if (originalSchema != null) beginTransaction(originalSchema);
 	}
 
 	@Override
 	public ConnectionProperties connectionSync(ConnectionHandle ch, ConnectionProperties connProps) {
-		if (inSync) return super.connectionSync(ch, connProps);
-		inSync = true;
-		try {
-			return doConnectionSync(ch, connProps);
-		} finally {
-			inSync = false;
+		Integer requestedIsolation = connProps.getTransactionIsolation();
+		if (requestedIsolation != null && (requestedIsolation == Connection.TRANSACTION_NONE
+				|| requestedIsolation != transactionIsolation())) {
+			throw new RuntimeException(new SQLFeatureNotSupportedException(
+				"Unsupported transaction isolation level: " + requestedIsolation, "0A000"));
 		}
-	}
-
-	/** Detects autoCommit transitions from the requested connProps. */
-	private ConnectionProperties doConnectionSync(ConnectionHandle ch, ConnectionProperties connProps) {
 		Boolean requestedReadOnly = connProps.isReadOnly();
 		if (Boolean.FALSE.equals(requestedReadOnly) && permanentlyReadOnly) {
 			throw new RuntimeException(new SQLException("Database binding is permanently read-only", "25006"));
 		}
 		if (requestedReadOnly != null && requestedReadOnly != readOnly) {
-			if (!autoCommit) {
+			if (txDatabase != null) {
 				throw new RuntimeException(new SQLException("Cannot change read-only mode during a transaction", "25001"));
 			}
 			if (requestedReadOnly) {
-				String name = getSchemaName();
-				ConvexSchema schema = name == null ? null : findConvexSchema(name);
-				if (schema != null && schema.getDatabase() != null) {
+				ConvexSchema schema = selectedDatabase();
+				if (schema != null) {
+					String name = schema.getName();
 					writableSchema = schema;
 					calciteConnection.getRootSchema().add(name, new ConvexSchema(schema.getDatabase().readOnly(), name));
 				}
@@ -169,37 +151,56 @@ public class ConvexMeta extends CalciteMetaImpl {
 		}
 		// Missing properties are null, not requests to reset the connection defaults.
 		Boolean requestedAutoCommit = connProps.isAutoCommit();
+		boolean autoCommit = txDatabase == null;
 		if (requestedAutoCommit != null && requestedAutoCommit != autoCommit) {
 			if (!requestedAutoCommit) {
-				beginTransaction();
-			} else if (txDatabase != null) {
+				beginTransaction(selectedDatabase());
+			} else {
 				if (!readOnly) txDatabase.sync();
 				endTransaction();
 				save();
 			}
-			autoCommit = requestedAutoCommit;
 		}
-		return super.connectionSync(ch, connProps);
+		ConnectionProperties synced = super.connectionSync(ch, connProps);
+		return synced.setTransactionIsolation(transactionIsolation());
 	}
 
-	/** Forks the SQLDatabase and swaps the connection's schema to the fork. */
-	private void beginTransaction() {
-		String schemaName = getSchemaName();
-		if (schemaName == null) return;
-
-		ConvexSchema currentSchema = findConvexSchema(schemaName);
-		if (currentSchema == null) return;
-		SQLDatabase db = currentSchema.getDatabase();
-		if (db == null) {
-			throw new RuntimeException(new java.sql.SQLFeatureNotSupportedException(
-					"Transactions on a database view are controlled by the application", "0A000"));
+	private ConvexSchema selectedDatabase() {
+		// Asking the JDBC connection for its schema would recursively call connectionSync.
+		String name = connProps.getSchema();
+		SchemaPlus sub = name == null ? null : calciteConnection.getRootSchema().getSubSchema(name);
+		if (sub == null) return null;
+		try {
+			ConvexSchema selected = sub.unwrap(ConvexSchema.class);
+			return selected == null || selected.getDatabase() == null ? null : selected;
+		} catch (ClassCastException foreignSchema) {
+			return null;
 		}
+	}
 
-		originalSchema = currentSchema;
-		txDatabase = db.fork();
+	/** A JDBC rollback can only discard writes against this transaction's own draft. */
+	public static void checkWriteTarget(DataContext context, SQLDatabase target) {
+		if (context.getQueryProvider() instanceof CalciteConnectionImpl connection
+				&& connection.meta() instanceof ConvexMeta meta
+				&& meta.txDatabase != null && meta.txDatabase != target) {
+			throw new RuntimeException(new SQLException("Write outside the active JDBC transaction", "25000"));
+		}
+	}
 
-		ConvexSchema txSchema = new ConvexSchema(txDatabase, schemaName);
-		calciteConnection.getRootSchema().add(schemaName, txSchema);
+	/** The active fork owns the transaction even when a query selects a different schema. */
+	private int transactionIsolation() {
+		return txDatabase != null || selectedDatabase() != null
+				? Connection.TRANSACTION_REPEATABLE_READ : Connection.TRANSACTION_NONE;
+	}
+
+	/** Only entry into manual mode selects a database. Commit and rollback renew the same one. */
+	private void beginTransaction(ConvexSchema owner) {
+		if (owner == null) throw new RuntimeException(new SQLFeatureNotSupportedException(
+				"JDBC transactions require a standard database as the selected schema", "0A000"));
+		SQLDatabase draft = owner.getDatabase().fork();
+		calciteConnection.getRootSchema().add(owner.getName(), new ConvexSchema(draft, owner.getName()));
+		originalSchema = owner;
+		txDatabase = draft;
 	}
 
 	/** Restores the original schema and discards the fork. */
@@ -210,25 +211,5 @@ public class ConvexMeta extends CalciteMetaImpl {
 		calciteConnection.getRootSchema().add(originalSchema.getName(), originalSchema);
 		txDatabase = null;
 		originalSchema = null;
-	}
-
-	private String getSchemaName() {
-		try {
-			return calciteConnection.getSchema();
-		} catch (Exception e) {
-			return null;
-		}
-	}
-
-	private ConvexSchema findConvexSchema(String schemaName) {
-		try {
-			SchemaPlus sub = calciteConnection.getRootSchema().getSubSchema(schemaName);
-			if (sub != null) {
-				return sub.unwrap(ConvexSchema.class);
-			}
-		} catch (Exception e) {
-			// ignore
-		}
-		return null;
 	}
 }

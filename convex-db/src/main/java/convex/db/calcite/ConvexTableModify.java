@@ -1,12 +1,16 @@
 package convex.db.calcite;
 
+import java.lang.reflect.Modifier;
 import java.util.List;
 
+import org.apache.calcite.DataContext;
 import org.apache.calcite.adapter.enumerable.EnumerableRel;
 import org.apache.calcite.adapter.enumerable.EnumerableRelImplementor;
 import org.apache.calcite.adapter.enumerable.PhysType;
 import org.apache.calcite.adapter.enumerable.PhysTypeImpl;
-import org.apache.calcite.linq4j.Enumerable;
+import org.apache.calcite.linq4j.function.Function1;
+import org.apache.calcite.linq4j.tree.ParameterExpression;
+import org.apache.calcite.linq4j.tree.Shuttle;
 import org.apache.calcite.linq4j.tree.BlockBuilder;
 import org.apache.calcite.linq4j.tree.Expression;
 import org.apache.calcite.linq4j.tree.Expressions;
@@ -23,8 +27,7 @@ import convex.db.lattice.TableView;
 /**
  * Relational expression for modifying a ConvexTable.
  *
- * <p>Generates code that calls ConvexTable's insert/update/delete methods
- * directly, bypassing the Collection abstraction.
+ * <p>Defers the input so the executing schema can supply its statement context.
  */
 public class ConvexTableModify extends TableModify implements EnumerableRel {
 
@@ -53,12 +56,15 @@ public class ConvexTableModify extends TableModify implements EnumerableRel {
 	@Override
 	public Result implement(EnumerableRelImplementor implementor, Prefer pref) {
 		final BlockBuilder builder = new BlockBuilder();
-		final Result inputResult = implementor.visitChild(this, 0, (EnumerableRel) getInput(), pref);
-
-		Expression inputExp = builder.append("input", inputResult.block);
-
-		// Cast input to Enumerable for method resolution
-		Expression enumerableInput = Expressions.convert_(inputExp, Enumerable.class);
+		// Construct a deferred input. Even eager scans must run after entering the draft.
+		var context = Expressions.parameter(Modifier.FINAL, DataContext.class, "statementContext");
+		var child = implementor.visitChild(this, 0, (EnumerableRel) getInput(), pref);
+		var block = child.block.accept(new Shuttle() {
+			@Override public Expression visit(ParameterExpression parameter) {
+				return parameter == implementor.getRootExpression() ? context : parameter;
+			}
+		});
+		Expression evaluate = Expressions.lambda(Function1.class, block, context);
 
 		final PhysType physType = PhysTypeImpl.of(
 			implementor.getTypeFactory(),
@@ -67,7 +73,7 @@ public class ConvexTableModify extends TableModify implements EnumerableRel {
 
 		// Get the ConvexTable via schema lookup.
 		// Table qualified name is [schemaName, tableName]
-		java.util.List<String> qualifiedName = getTable().getQualifiedName();
+		List<String> qualifiedName = getTable().getQualifiedName();
 		String schemaName = qualifiedName.get(0);
 		String tableName = qualifiedName.size() > 1 ? qualifiedName.get(1) : qualifiedName.get(0);
 
@@ -75,44 +81,13 @@ public class ConvexTableModify extends TableModify implements EnumerableRel {
 		ConvexTable planned = getTable().unwrap(ConvexTable.class);
 		TableView.Binding binding = planned.bind(getTable(), implementor.getTypeFactory());
 
-		final Expression tableExp = Expressions.call(
-			Expressions.call(
-				ConvexSchemaFactory.class,
-				"getTable",
-				implementor.getRootExpression(),
-				Expressions.constant(schemaName),
-				Expressions.constant(tableName)),
-			"bound",
-			implementor.stash(binding, TableView.Binding.class));
-
-		// Generate code based on operation
-		final Expression countExp;
-		switch (getOperation()) {
-			case INSERT:
-				countExp = Expressions.call(
-					tableExp,
-					"executeInsert",
-					enumerableInput);
-				break;
-			case UPDATE:
-				int colCount = getTable().getRowType().getFieldCount();
-				int[] updateIndices = getUpdateColumnIndices();
-				countExp = Expressions.call(
-					tableExp,
-					"executeUpdate",
-					enumerableInput,
-					Expressions.constant(colCount),
-					Expressions.constant(updateIndices));
-				break;
-			case DELETE:
-				countExp = Expressions.call(
-					tableExp,
-					"executeDelete",
-					enumerableInput);
-				break;
-			default:
-				throw new UnsupportedOperationException("Operation not supported: " + getOperation());
-		}
+		Expression tableExp = Expressions.call(ConvexSchemaFactory.class, "getTable",
+				implementor.getRootExpression(), Expressions.constant(schemaName), Expressions.constant(tableName));
+		int[] targets = getOperation() == Operation.UPDATE ? getUpdateColumnIndices() : new int[0];
+		var operation = DatabaseWriter.Operation.valueOf(getOperation().name());
+		Expression countExp = Expressions.call(tableExp, "executeStatement", implementor.getRootExpression(),
+				implementor.stash(binding, TableView.Binding.class), Expressions.constant(operation),
+				Expressions.constant(targets), evaluate);
 
 		builder.add(
 			Expressions.return_(null,

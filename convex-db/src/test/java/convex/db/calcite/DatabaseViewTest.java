@@ -163,6 +163,47 @@ class DatabaseViewTest {
 		}
 	}
 
+	@Test void commitAndRollbackKeepTheOriginalDatabaseAfterSchemaSwitches() throws Exception {
+		var databases = ConvexDB.create(RowLWW::merge);
+		var db = databases.database("MAIN");
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+			var root = c.unwrap(CalciteConnection.class).getRootSchema();
+			root.add("CUSTOM", new ConvexSchema(new Labels(), "CUSTOM"));
+			var second = databases.database("DB2");
+			second.tables().createTable("EXTRAS", new String[] {"ID"});
+			root.add("DB2", new ConvexSchema(second, "DB2"));
+			s.execute("CREATE TABLE t (id INTEGER)");
+			c.setSchema("MISSING");
+			assertEquals("0A000", assertThrows(SQLException.class, () -> c.setAutoCommit(false)).getSQLState());
+			assertTrue(c.getAutoCommit());
+			assertFalse(c.getMetaData().supportsTransactions());
+			c.setSchema("MAIN");
+			c.setAutoCommit(false);
+			s.executeUpdate("INSERT INTO main.t VALUES (1)");
+			c.setSchema("CUSTOM");
+			c.commit();
+			assertEquals("CUSTOM", c.getSchema());
+			assertEquals(1, db.tables().getRowCount("T"));
+			assertEquals("25000", assertThrows(SQLException.class, () ->
+				s.executeUpdate("INSERT INTO db2.extras VALUES (9)")).getSQLState());
+			assertEquals("25000", assertThrows(SQLException.class, () ->
+				s.execute("CREATE TABLE db2.outside_tx (id INTEGER)")).getSQLState());
+			assertTrue(second.tables().selectAll("EXTRAS").isEmpty());
+			assertFalse(second.tables().tableExists("OUTSIDE_TX"));
+			for (String name : List.of("CUSTOM", "DB2", "MISSING")) {
+				c.setSchema(name);
+				assertTrue(c.getMetaData().supportsTransactions());
+				s.executeUpdate("INSERT INTO main.t VALUES (2)");
+				assertEquals(1, db.tables().getRowCount("T"));
+				c.rollback();
+				assertEquals(name, c.getSchema());
+			}
+			c.setAutoCommit(true);
+			assertFalse(c.getMetaData().supportsTransactions());
+			assertEquals(1, db.tables().getRowCount("T"));
+		}
+	}
+
 	@Test void optionalLookupCanBeOmittedEvenWithAKey() throws Exception {
 		var labels = new Labels() {
 			@Override public TableView getTableView(String name) {
@@ -188,9 +229,19 @@ class DatabaseViewTest {
 		var labels = new Labels();
 		var schema = new ConvexSchema(labels, "CUSTOM");
 		assertEquals("LABELS", new PgTablesTable(schema).scan(null).single()[1]);
-		assertEquals("LABELS", new PgClassTable(schema).scan(null).single()[1]);
+		var relations = new PgClassTable(schema);
+		var relation = relations.scan(null).single();
+		assertEquals("LABELS", relation[1]);
+		assertEquals(relation[0], relations.scan(null).single()[0]);
+		labels.definition = new Definition(List.of(1), 2);
 		var attributes = new PgAttributeTable(schema).scan(null).toList();
 		assertEquals(List.of("ID", "LABEL"), attributes.stream().map(row -> row[1]).toList());
+		assertEquals(relation[0], attributes.get(0)[0]);
+		assertEquals(List.of(false, true), attributes.stream().map(row -> row[5]).toList());
+		labels.definition = new Definition(List.of(0, 1), 3);
+		assertEquals(List.of(true, true), new PgAttributeTable(schema).scan(null).toList().stream().map(row -> row[5]).toList());
+		labels.definition = new Definition(List.of(), 4);
+		assertEquals(List.of(false, false), new PgAttributeTable(schema).scan(null).toList().stream().map(row -> row[5]).toList());
 		assertEquals(0, labels.scans);
 		assertEquals(0, labels.lookups);
 	}

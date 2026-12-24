@@ -12,7 +12,6 @@ import convex.core.data.AVector;
 import convex.core.data.Index;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
-import convex.db.calcite.ConvexColumnType;
 import convex.lattice.ALatticeComponent;
 import convex.lattice.cursor.AForkableCursor;
 
@@ -199,13 +198,24 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 
 		/** The column types, with precision and scale, in column order. */
 		@Override
-		public ConvexColumnType[] columnTypes() {
-			ConvexColumnType[] result = new ConvexColumnType[(int) schema.count()];
+		public TableView.ColumnType[] columnTypes() {
+			TableView.ColumnType[] result = new TableView.ColumnType[(int) schema.count()];
 			for (int i = 0; i < result.length; i++) {
-				result[i] = ConvexColumnType.fromSchema(schema.get(i), (int) version);
+				result[i] = columnType(schema.get(i), version);
 			}
 			return result;
 		}
+	}
+
+	private record Column(String typeName, int precision, int scale) implements TableView.ColumnType {}
+
+	/** Logical type of one stored column definition, independent of its JDBC presentation. */
+	public static TableView.ColumnType columnType(AVector<ACell> column, long version) {
+		if (!isSupportedVersion(version)) throw new IllegalArgumentException("Unsupported table format version " + version);
+		String name = column.get(1) == null ? "ANY" : column.get(1).toString();
+		int precision = column.count() > 2 && column.get(2) instanceof CVMLong p ? (int) p.longValue() : -1;
+		int scale = column.count() > 3 && column.get(3) instanceof CVMLong s ? (int) s.longValue() : -1;
+		return new Column(name, precision, scale);
 	}
 
 	/**
@@ -371,7 +381,7 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	 * @return The number of rows written, 0 if the table is not live
 	 */
 	public long insertRows(List<Row> rows, CVMLong timestamp) {
-		return write(rows, timestamp, false, null);
+		return write(rows, timestamp, false);
 	}
 
 	/**
@@ -386,24 +396,16 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	 * @throws DuplicateKeyException if a key is taken, with nothing written
 	 */
 	public long insertNewRows(List<Row> rows) {
-		return insertNewRows(rows, null);
-	}
-
-	long insertNewRows(List<Row> rows, TableView.Binding expected) {
-		return write(rows, clock.get(), true, expected);
+		return write(rows, clock.get(), true);
 	}
 
 	@SuppressWarnings("unchecked")
-	private long write(List<Row> rows, CVMLong timestamp, boolean newOnly, TableView.Binding expected) {
+	private long write(List<Row> rows, CVMLong timestamp, boolean newOnly) {
 		long[] written = new long[1];
 		Row[] taken = new Row[1];
 		cursor().updateAndGet(state -> {
 			written[0] = 0;
 			taken[0] = null;
-			if (expected != null && !expected.equals(binding(state))) {
-				written[0] = -1;
-				return state;
-			}
 			if (state == null || state.get(POS_SCHEMA) == null) return state;
 			requireSupportedVersion(state);
 			Index<ABlob, AVector<ACell>> index = (Index<ABlob, AVector<ACell>>) state.get(POS_ROWS);

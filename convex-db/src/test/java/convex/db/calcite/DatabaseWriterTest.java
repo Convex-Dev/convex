@@ -16,7 +16,9 @@ import org.junit.jupiter.api.Test;
 
 import convex.core.data.ACell;
 import convex.core.data.AVector;
+import convex.core.data.Index;
 import convex.core.data.Keyword;
+import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.db.ConvexDB;
@@ -233,11 +235,69 @@ class DatabaseWriterTest {
 			assertEquals(2, s.executeUpdate("UPDATE t SET n = n + 1"));
 			assertEquals(Vectors.of(1, keyword, 1), db.tables().selectByKey("T", CVMLong.ONE));
 			assertEquals(Vectors.of(2, vector, 1), db.tables().selectByKey("T", CVMLong.create(2)));
+			assertEquals(2, s.executeUpdate("UPDATE t SET payload = payload"));
+			assertEquals(Vectors.of(1, keyword, 1), db.tables().selectByKey("T", CVMLong.ONE));
+			assertEquals(Vectors.of(2, vector, 1), db.tables().selectByKey("T", CVMLong.create(2)));
 			assertEquals(1, s.executeUpdate("UPDATE t SET id = 3, n = 2 WHERE id = 2"));
 			assertNull(db.tables().selectByKey("T", CVMLong.create(2)));
 			assertEquals(Vectors.of(3, vector, 2), db.tables().selectByKey("T", CVMLong.create(3)));
 			assertEquals(1, s.executeUpdate("UPDATE t SET payload = 'changed' WHERE id = 1"));
 			assertEquals(Vectors.of(1, "changed", 1), db.tables().selectByKey("T", CVMLong.ONE));
+		}
+	}
+
+	@Test void dynamicScalarsStillParticipateInSqlExpressions() throws Exception {
+		var db = ConvexDB.create(RowLWW::merge).database("STANDARD");
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+			s.execute("CREATE TABLE t (id INTEGER, n ANY, payload ANY)");
+			var keyword = Keyword.create("foo");
+			db.tables().insert("T", 1, 7, keyword);
+			assertEquals(1, s.executeUpdate("UPDATE t SET n = n + 1, payload = payload"));
+			assertEquals(Vectors.of(1, 8, keyword), db.tables().selectByKey("T", CVMLong.ONE));
+		}
+	}
+
+	@Test void movingIntoOccupiedKeysFailsRegardlessOfTraversalOrder() throws Exception {
+		var db = ConvexDB.create(RowLWW::merge).database("STANDARD");
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+			s.execute("CREATE TABLE t (id INTEGER, n INTEGER)");
+			s.executeUpdate("INSERT INTO t VALUES (1, 7), (2, 8), (3, 9)");
+			var base = db.value();
+			for (String expression : List.of("id-1", "id+1", "10")) {
+				assertEquals("23000", assertThrows(SQLException.class, () ->
+					s.executeUpdate("UPDATE t SET id=" + expression)).getSQLState());
+				assertEquals(base, db.value());
+			}
+			assertEquals(3, s.executeUpdate("UPDATE t SET id=id"));
+		}
+	}
+
+	@Test void eagerScansAndDeferredExpressionsBothReadTheTransactionDraft() throws Exception {
+		// A reentrant application edit after draft capture can bypass the local claim.
+		// Only a scan on the captured draft will still find n=7 and attempt publication.
+		var hook = new AtomicReference<Runnable>();
+		var db = new SQLDatabase(Cursors.root(Index.none()), Strings.create("MAIN"), null, null,
+				null, RowLWW::merge, () -> CVMLong.ONE) {
+			@Override public SQLDatabase rebind(AForkableCursor<Index<Keyword, ACell>> storage) {
+				var action = hook.getAndSet(null);
+				if (action != null) action.run();
+				return super.rebind(storage);
+			}
+		};
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+			s.execute("CREATE TABLE t (id INTEGER, n INTEGER)");
+			s.execute("CREATE TABLE target (id INTEGER, n INTEGER)");
+			for (String sql : List.of("UPDATE t SET n=n+1 WHERE n=7", "DELETE FROM t WHERE n=7",
+					"INSERT INTO target SELECT * FROM t WHERE n=7", "UPDATE t SET n=? WHERE n=7")) {
+				db.tables().insert("T", 1, 7);
+				try (var write = c.prepareStatement(sql)) {
+					if (sql.contains("?")) write.setInt(1, 8);
+					hook.set(() -> db.tables().insert("T", 1, 99));
+					assertEquals("40001", assertThrows(SQLException.class, write::executeUpdate, sql).getSQLState(), sql);
+					assertEquals(Vectors.of(1, 99), db.tables().selectByKey("T", CVMLong.ONE));
+					assertTrue(db.tables().selectAll("TARGET").isEmpty());
+				}
+			}
 		}
 	}
 

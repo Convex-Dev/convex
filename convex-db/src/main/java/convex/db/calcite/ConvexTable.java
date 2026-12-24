@@ -8,7 +8,8 @@ import java.util.List;
 
 import org.apache.calcite.adapter.java.AbstractQueryableTable;
 import org.apache.calcite.DataContext;
-import org.apache.calcite.linq4j.Enumerable;
+import org.apache.calcite.jdbc.ConvexMeta;
+import org.apache.calcite.linq4j.function.Function1;
 import org.apache.calcite.linq4j.Linq4j;
 import org.apache.calcite.linq4j.QueryProvider;
 import org.apache.calcite.linq4j.Queryable;
@@ -53,17 +54,11 @@ public class ConvexTable extends AbstractQueryableTable
 
 	private final ConvexSchema schema;
 	private final String tableName;
-	private final TableView.Binding plannedBinding;
 
 	public ConvexTable(ConvexSchema schema, String tableName) {
-		this(schema, tableName, null);
-	}
-
-	private ConvexTable(ConvexSchema schema, String tableName, TableView.Binding plannedBinding) {
 		super(Object[].class);
 		this.schema = schema;
 		this.tableName = tableName;
-		this.plannedBinding = plannedBinding;
 	}
 
 	@Override
@@ -81,7 +76,7 @@ public class ConvexTable extends AbstractQueryableTable
 		RelDataTypeFactory.Builder builder = typeFactory.builder();
 		if (binding != null) {
 			String[] columnNames = binding.columnNames();
-			ConvexColumnType[] columnTypes = binding.columnTypes();
+			ConvexColumnType[] columnTypes = ConvexColumnType.forBinding(binding);
 			for (int i = 0; i < columnNames.length; i++) {
 				RelDataType type = columnTypes[i].toRelDataType(typeFactory);
 				builder.add(columnNames[i], typeFactory.createTypeWithNullability(type, true));
@@ -142,22 +137,9 @@ public class ConvexTable extends AbstractQueryableTable
 		return context == null ? this : ConvexSchemaFactory.getTable(context, schema.getName(), tableName);
 	}
 
-	/**
-	 * This table, provided it still has the binding a plan over it was built for. Called
-	 * from the generated code of a plan that writes the table, before any row is written.
-	 *
-	 * @param planned Binding the plan was built for
-	 * @throws StalePlanException if the table has been dropped, or its schema or version changed
-	 */
-	public ConvexTable bound(TableView.Binding planned) {
-		schema.requireWriter();
-		boundTable(planned);
-		return new ConvexTable(schema, tableName, planned);
-	}
-
 	public ConvexColumnType[] getColumnTypes() {
 		TableView.Binding binding = binding();
-		return binding == null ? null : binding.columnTypes();
+		return binding == null ? null : ConvexColumnType.forBinding(binding);
 	}
 
 	/** Advertise only the row count and uniqueness the component actually guarantees. */
@@ -173,7 +155,7 @@ public class ConvexTable extends AbstractQueryableTable
 
 	@Override
 	public Collection<Object[]> getModifiableCollection() {
-		throw new UnsupportedOperationException("Use executeInsert/Update/Delete instead");
+		throw new UnsupportedOperationException("Use executeStatement instead");
 	}
 
 	@Override
@@ -213,59 +195,48 @@ public class ConvexTable extends AbstractQueryableTable
 
 	// ========== DML Operations (called from generated code) ==========
 
-	public long executeInsert(Enumerable<?> input) {
-		return execute(Operation.INSERT, input, List.of());
-	}
-
-	public long executeUpdate(Enumerable<?> input, int columnCount, int[] updateIndices) {
-		if (plannedBinding != null && plannedBinding.columnNames().length != columnCount) {
-			throw new StalePlanException(tableName);
-		}
-		return execute(Operation.UPDATE, input, Arrays.stream(updateIndices).boxed().toList());
-	}
-
-	public long executeDelete(Enumerable<?> input) {
-		return execute(Operation.DELETE, input, List.of());
-	}
-
-	private long execute(Operation operation, Enumerable<?> input, List<Integer> targets) {
-		DatabaseWriter writer = schema.requireWriter();
-		TableView.Binding definition = plannedBinding != null ? plannedBinding : binding();
-		if (definition == null) throw new StalePlanException(tableName);
-		ConvexColumnType[] types = definition.columnTypes();
-		List<RowChange> rows = new ArrayList<>();
+	/** Called by generated code. The child plan is evaluated once, within the target's transaction. */
+	public long executeStatement(DataContext context, TableView.Binding definition, Operation operation,
+			int[] targetColumns, Function1<DataContext, ? extends Iterable<?>> input) {
 		try {
-			// Consume the enumerable once. Only immutable, typed values cross into
-			// the writer, which may have to retry its atomic state change.
-			for (Object value : input) {
-				Object[] row = value instanceof Object[] array ? array : new Object[] {value};
-				if (row.length != types.length + targets.size()) {
-					throw new IllegalArgumentException("Unexpected row width for " + operation + " on " + tableName);
-				}
-				ACell[] cells = new ACell[types.length];
-				for (int i = 0; i < cells.length; i++) cells[i] = types[i].toCell(row[i]);
-				AVector<ACell> original = Vectors.create(cells);
-				switch (operation) {
-					case INSERT -> rows.add(new RowChange(null, original));
-					case DELETE -> rows.add(new RowChange(original, null));
-					case UPDATE -> {
-						AVector<ACell> updated = original;
-						for (int i = 0; i < targets.size(); i++) {
-							int col = targets.get(i);
-							updated = updated.assoc(col, types[col].toCell(row[types.length + i]));
-						}
-						rows.add(new RowChange(original, updated));
-					}
-				}
-			}
-			// Input evaluation may itself have observed other tables or taken time.
-			boundTable(definition);
-			return writer.apply(tableName, definition, new StatementChanges(operation, targets, rows));
+			ConvexMeta.checkWriteTarget(context, schema.getDatabase());
+			return schema.write(tableName, definition, target -> {
+				target.getConvexTable(tableName).boundTable(definition);
+				var local = new ConvexSchemaFactory.StatementContext(context, target);
+				return changes(operation, targetColumns, definition, input.apply(local));
+			});
 		} catch (SQLException e) {
 			throw new IllegalStateException(e.getMessage(), e);
 		} catch (ExceptionInInitializerError e) {
 			throw wrapTypeError(e, operation.name());
 		}
+	}
+
+	private StatementChanges changes(Operation operation, int[] targets, TableView.Binding definition, Iterable<?> input) {
+		var types = ConvexColumnType.forBinding(definition);
+		List<RowChange> rows = new ArrayList<>();
+		for (Object value : input) {
+			Object[] row = value instanceof Object[] array ? array : new Object[] {value};
+			if (row.length != types.length + targets.length) {
+				throw new IllegalArgumentException("Unexpected row width for " + operation + " on " + tableName);
+			}
+			ACell[] cells = new ACell[types.length];
+			for (int i = 0; i < cells.length; i++) cells[i] = types[i].toCell(row[i]);
+			AVector<ACell> original = Vectors.create(cells);
+			switch (operation) {
+				case INSERT -> rows.add(new RowChange(null, original));
+				case DELETE -> rows.add(new RowChange(original, null));
+				case UPDATE -> {
+					AVector<ACell> updated = original;
+					for (int i = 0; i < targets.length; i++) {
+						int col = targets[i];
+						updated = updated.assoc(col, types[col].toCell(row[types.length + i]));
+					}
+					rows.add(new RowChange(original, updated));
+				}
+			}
+		}
+		return new StatementChanges(operation, Arrays.stream(targets).boxed().toList(), rows);
 	}
 
 	private RuntimeException wrapTypeError(ExceptionInInitializerError e, String operation) {

@@ -2,7 +2,6 @@ package convex.db.calcite.pgcatalog;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.calcite.DataContext;
 import org.apache.calcite.linq4j.Enumerable;
@@ -24,8 +23,6 @@ import convex.db.calcite.ConvexSchema;
 public class PgClassTable extends AbstractTable implements ScannableTable {
 
 	private final ConvexSchema convexSchema;
-	// OID counter starting after system tables
-	private static final AtomicInteger oidCounter = new AtomicInteger(16384);
 
 	public PgClassTable(ConvexSchema convexSchema) {
 		this.convexSchema = convexSchema;
@@ -51,26 +48,14 @@ public class PgClassTable extends AbstractTable implements ScannableTable {
 	public Enumerable<Object[]> scan(DataContext root) {
 		List<Object[]> rows = new ArrayList<>();
 
-		if (convexSchema != null) {
-			for (String tableName : convexSchema.getView().getTableNames()) {
-				var table = convexSchema.getView().getTableView(tableName);
-				if (table == null) continue;
-				String[] columns = table.getBinding().columnNames();
-				int numColumns = columns != null ? columns.length : 0;
-
-				rows.add(new Object[]{
-					oidCounter.incrementAndGet(),  // oid
-					tableName,                      // relname
-					PgNamespaceTable.OID_PUBLIC,    // relnamespace (public schema)
-					0,                              // reltype
-					10,                             // relowner (postgres user)
-					"r",                            // relkind = ordinary table
-					1000.0f,                        // reltuples (estimated)
-					false,                          // relhasindex
-					"p",                            // relpersistence = permanent
-					(short) numColumns              // relnatts
-				});
-			}
+		for (var relation : PgCatalogSchema.relations(convexSchema)) {
+			var table = relation.table();
+			var binding = table.getBinding();
+			rows.add(new Object[]{
+				relation.oid(), relation.name(), PgNamespaceTable.OID_PUBLIC,
+				0, 10, "r", (float) table.getRowCount(),
+				relation.hasIndex(), "p", (short) binding.columnNames().length
+			});
 		}
 
 		return Linq4j.asEnumerable(rows);

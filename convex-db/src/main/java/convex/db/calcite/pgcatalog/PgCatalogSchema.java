@@ -1,12 +1,16 @@
 package convex.db.calcite.pgcatalog;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.apache.calcite.schema.Table;
 import org.apache.calcite.schema.impl.AbstractSchema;
 
 import convex.db.calcite.ConvexSchema;
+import convex.db.lattice.TableView;
 
 /**
  * Virtual pg_catalog schema providing PostgreSQL system catalog tables.
@@ -28,6 +32,26 @@ public class PgCatalogSchema extends AbstractSchema {
 		tableMap.put("pg_attribute", new PgAttributeTable(convexSchema));
 		tableMap.put("pg_database", new PgDatabaseTable());
 		tableMap.put("pg_tables", new PgTablesTable(convexSchema));
+	}
+
+	record Relation(int oid, String name, TableView table) {
+		boolean hasIndex() {
+			return table instanceof TableView.Keyed && table.getBinding().primaryKey().size() == 1;
+		}
+	}
+
+	/** All virtual catalogues enumerate the same names in the same order, with no shared counters. */
+	static List<Relation> relations(ConvexSchema schema) {
+		if (schema == null) return List.of();
+		var view = schema.getView();
+		String[] names = view.getTableNames().clone();
+		Arrays.sort(names);
+		var relations = new ArrayList<Relation>(names.length);
+		for (int i = 0; i < names.length; i++) {
+			var table = view.getTableView(names[i]);
+			if (table != null) relations.add(new Relation(16385 + i, names[i], table));
+		}
+		return relations;
 	}
 
 	@Override

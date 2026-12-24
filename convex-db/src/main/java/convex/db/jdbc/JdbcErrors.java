@@ -27,7 +27,6 @@ import org.apache.calcite.sql.parser.SqlParseException;
 import org.apache.calcite.sql.validate.SqlValidatorException;
 
 import convex.db.calcite.ConvexDdlExecutor;
-import convex.db.calcite.ConvexSchema;
 import convex.db.calcite.ConvexSqlValidation;
 import convex.lattice.cursor.ReadOnlyCursorException;
 
@@ -96,16 +95,6 @@ final class JdbcErrors {
 						return level != Connection.TRANSACTION_NONE && level == (int) args[0];
 				}
 			}
-			if (target instanceof CalciteConnection c) {
-				if (name.equals("getTransactionIsolation")) return isolation(c);
-				if (name.equals("setTransactionIsolation")) {
-					int requested = (int) args[0];
-					if (requested == Connection.TRANSACTION_NONE || requested != isolation(c)) {
-						throw new SQLFeatureNotSupportedException("Unsupported transaction isolation level: " + requested, "0A000");
-					}
-					return null;
-				}
-			}
 			Connection owner = proxy instanceof Connection c ? c : connection;
 			try {
 				Boolean query = preparedQuery;
@@ -158,16 +147,6 @@ final class JdbcErrors {
 				throw failure;
 			}
 		}
-	}
-
-	/** A manual transaction keeps its original database fork even after a schema switch. */
-	private static int isolation(CalciteConnection c) throws SQLException {
-		if (!c.getAutoCommit()) return Connection.TRANSACTION_REPEATABLE_READ;
-		String name = c.getSchema();
-		var schema = name == null ? null : c.getRootSchema().getSubSchema(name);
-		var mount = schema == null ? null : schema.unwrap(ConvexSchema.class);
-		return mount != null && mount.getDatabase() != null
-			? Connection.TRANSACTION_REPEATABLE_READ : Connection.TRANSACTION_NONE;
 	}
 
 	private static boolean isQuery(SqlNode node) {

@@ -375,20 +375,26 @@ produce write skew. Requests for any other JDBC level, including
 `TRANSACTION_SERIALIZABLE`, fail with SQLSTATE `0A000`.
 
 An application-owned view reports `TRANSACTION_NONE` because the application
-controls its transaction. A JDBC transaction on one database does not include
-other mounted schemas.
+controls its transaction. Select a standard database before entering manual
+mode. Switching the default schema changes name resolution, but commit and
+rollback renew the transaction on the original database until auto-commit
+is restored. Reads from other mounts are independent. Writes outside the
+transaction's database fail with `25000`.
 
-An `UPDATE` keeps the original CVM cells in columns outside its `SET` list,
-including when moving a row to a new key. This matters for `ANY` columns whose
-SQL representation can lose information. An `INSERT` checks the table binding
-and key availability together. A duplicate key fails the statement with
-`23000` and leaves all its rows unchanged.
+Each standard `INSERT`, `UPDATE` and `DELETE` runs once in an exclusive local
+transaction on the target database. This includes evaluating the input, such
+as the source query of an `INSERT … SELECT`. Readers can continue to use the
+published state. Other writers sharing the claim wait. In manual mode the
+statement updates only the connection's private draft.
 
-If the working database changes while an `UPDATE` or `DELETE` is applying
-its edits, publication can fail with `40001` even for changes to another table.
-Restart the decision on a fresh snapshot. This check covers one statement.
-The database's merge policy still governs the commit of an outer transaction
-and the reconciliation of replicas.
+An `UPDATE` preserves dynamic CVM values, including when moving a row.
+A new key must be free at the start of the statement, even if another row
+would vacate it during the same update. Moving two rows to the same key
+also fails. Either violation leaves all rows unchanged and reports `23000`.
+
+A change that bypasses the local claim can still invalidate a statement.
+On `40001`, restart the decision on a fresh snapshot. The database's merge
+policy still governs outer transaction commits and replica reconciliation.
 
 JDBC transactions use the lattice fork/sync model:
 

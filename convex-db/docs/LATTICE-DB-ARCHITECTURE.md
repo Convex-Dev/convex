@@ -67,7 +67,10 @@ state format, merge policy and transaction scope.
   table by its stored name, returning null for absence. Each returned view
   presents the definition and rows from one consistent state.
 * `TableView.Binding` describes the columns in row order using
-  `ConvexColumnType` and optionally declares the primary key by column ordinal.
+  `TableView.ColumnType` and optionally declares the primary key by column ordinal.
+  A column supplies a logical type name and optional precision and scale.
+  The Calcite adapter maps these to `ConvexColumnType`. Providers already
+  returning `ConvexColumnType[]` can keep that return type when recompiled.
   Its equality determines when a prepared plan can be reused. Include every
   change that affects how a plan interprets rows. The standard binding uses
   schema and format version as specified by [CAD 039](https://docs.convex.world/docs/cad/convex_sql).
@@ -81,6 +84,13 @@ reading it. Keep caller visibility and transaction state out of the plan.
 Scans, lookups and counts must agree for the same view. An application that
 needs one snapshot across multiple tables supplies views over that snapshot.
 See [custom JDBC views](JDBC.md#custom-database-views) for mounting examples.
+
+For an operation on a standard database, `SQLDatabase.transactExclusively`
+runs a callback once on a private draft. Use that draft for every read and
+write in the decision. An exception discards the draft. An operation on a
+database fork publishes only to that fork. The local claim covers writes
+through the same boundary. A conflicting edit through a parent or reentrant
+writer can still cause `SQLDatabase.Conflict` at publication.
 
 ## Clock
 

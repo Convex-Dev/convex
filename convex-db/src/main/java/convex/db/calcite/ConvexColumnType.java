@@ -10,11 +10,15 @@ import org.apache.calcite.sql.type.SqlTypeName;
 
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
+import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.prim.AInteger;
+import convex.core.data.prim.ANumeric;
+import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMDouble;
-import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
+import convex.db.lattice.SQLTable;
+import convex.db.lattice.TableView;
 
 /**
  * Represents a SQL column type with optional precision and scale.
@@ -27,7 +31,11 @@ import convex.core.lang.RT;
  * and its values are converted to the Java values Calcite expects for that type
  * (see {@link #toJava(ACell, SqlTypeName)}).
  */
-public class ConvexColumnType {
+public class ConvexColumnType implements TableView.ColumnType {
+
+	@Override public String typeName() { return baseType.name(); }
+	@Override public int precision() { return precision; }
+	@Override public int scale() { return scale; }
 
 	private final ConvexType baseType;
 	private final int precision;  // -1 means default/unspecified
@@ -100,24 +108,21 @@ public class ConvexColumnType {
 	 *         whose presentation is defined here
 	 */
 	public static ConvexColumnType fromSchema(AVector<ACell> column, int version) {
-		if (version != 0) {
-			throw new IllegalArgumentException("Unsupported table format version " + version);
-		}
-		ACell typeCell = column.get(1);
-		ConvexType baseType = (typeCell == null) ? ConvexType.ANY : ConvexType.fromName(typeCell.toString());
+		return from(SQLTable.columnType(column, version));
+	}
 
-		int precision = -1;
-		int scale = -1;
-		if (column.count() > 2 && column.get(2) instanceof CVMLong p) {
-			precision = (int) p.longValue();
-		}
-		if (column.count() > 3 && column.get(3) instanceof CVMLong s) {
-			scale = (int) s.longValue();
-		}
+	private static ConvexColumnType from(TableView.ColumnType type) {
+		if (type instanceof ConvexColumnType converted) return converted;
+		return new ConvexColumnType(ConvexType.fromName(type.typeName()), type.precision(), type.scale());
+	}
 
-		if (scale >= 0) return withScale(baseType, precision, scale);
-		if (precision >= 0) return withPrecision(baseType, precision);
-		return of(baseType);
+	/** Map a provider's logical column definitions to the Calcite adapter. */
+	public static ConvexColumnType[] forBinding(TableView.Binding binding) {
+		var types = binding.columnTypes();
+		if (types instanceof ConvexColumnType[] converted) return converted;
+		ConvexColumnType[] result = new ConvexColumnType[types.length];
+		for (int i = 0; i < types.length; i++) result[i] = from(types[i]);
+		return result;
 	}
 
 	// ========== Accessors ==========
@@ -162,6 +167,18 @@ public class ConvexColumnType {
 	/** Converts a Java/SQL value to a CVM cell, validating the type. */
 	public ACell toCell(Object value) {
 		return baseType.toCell(value);
+	}
+
+	/**
+	 * Dynamic SQL expressions need Java scalars for arithmetic and comparisons.
+	 * Keep richer cells native in write plans: converting a keyword or collection
+	 * to its display value would irreversibly change an assignment or before row.
+	 */
+	public static Object toWriteValue(ACell cell, SqlTypeName type) {
+		if (type == SqlTypeName.OTHER) return cell;
+		if (type == SqlTypeName.ANY && !(cell instanceof ANumeric || cell instanceof CVMBool
+				|| cell instanceof AString || cell instanceof ABlob)) return cell;
+		return toJava(cell, type);
 	}
 
 	/** Converts a stored CVM cell to the Java value Calcite expects for this column's type. */

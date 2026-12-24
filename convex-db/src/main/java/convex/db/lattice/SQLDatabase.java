@@ -3,6 +3,7 @@ package convex.db.lattice;
 import java.util.Objects;
 import java.util.function.BiPredicate;
 import java.util.function.BinaryOperator;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import convex.core.crypto.AKeyPair;
@@ -29,6 +30,7 @@ import convex.lattice.LatticeContext;
 import convex.lattice.MergeConflictException;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.Transactions;
 
 /**
  * A named SQL database within the lattice, with per-owner signed replicas.
@@ -241,18 +243,35 @@ public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, AC
 	}
 
 	/**
-	 * Publishes a fork whose edits depend on the database state it started from.
-	 * Use this when merging concurrent edits could invalidate a check on the draft.
-	 * An unchanged fork takes the destination as usual.
-	 *
-	 * @throws MergeConflictException if the fork and destination both changed
+	 * Runs once under the local claim on this database. All reads and edits
+	 * must use the supplied draft. On a fork, only its working state changes.
+	 * @throws Conflict if a write bypassed the claim and invalidated the draft
 	 */
-	public void syncIfUnchanged() {
-		syncChildren();
-		storage.reconcile((base, own, other) -> {
-			if (!Utils.equals(base, other) && !Utils.equals(base, own)) throw new MergeConflictException();
+	public <R> R transactExclusively(Function<SQLDatabase, R> action) {
+		return Transactions.transactExclusively(storage, cursor -> {
+			var draft = rebind(cursor);
+			R result = action.apply(draft);
+			draft.syncChildren();
+			return result;
+		}, (base, own, other) -> {
+			// A reentrant write or a write above the claim can still change the destination.
+			if (!Utils.equals(base, other) && !Utils.equals(base, own)) {
+				throw new Conflict(rebind(Cursors.root(other).readOnly()).tables());
+			}
 			return reconciler().merge(base, own, other);
 		});
+	}
+
+	/** The destination as observed by the failed atomic publication, for conflict reporting. */
+	public static final class Conflict extends MergeConflictException {
+		private static final long serialVersionUID = 1L;
+		private final transient DatabaseView destination;
+
+		private Conflict(DatabaseView destination) {
+			this.destination = destination;
+		}
+
+		public DatabaseView destination() { return destination; }
 	}
 
 	/**

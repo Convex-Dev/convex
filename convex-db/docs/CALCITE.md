@@ -24,7 +24,7 @@ SQL "SELECT name FROM t WHERE id = 1"
     Calcite Avatica JDBC ResultSet
 ```
 
-`INSERT`, `UPDATE` and `DELETE` plan to `ConvexTableModify` in the Enumerable convention, whose generated code calls the table's insert, update and delete methods. Operators with no CONVEX implementation, such as `UNION`, `INTERSECT` and `EXCEPT`, run in the Enumerable convention on rows converted at the boundary.
+`INSERT`, `UPDATE` and `DELETE` plan to `ConvexTableModify` in the Enumerable convention. Its generated code passes the input plan to the executing schema for evaluation within the [statement transaction](JDBC.md#transaction-support). Scans of the target database use the same draft as the write. A custom view and writer retain their application-owned scope. Dynamic values stay in CVM form inside write plans. Operators with no CONVEX implementation, such as `UNION`, `INTERSECT` and `EXCEPT`, run in the Enumerable convention on rows converted at the boundary.
 
 ### Key Design Points
 

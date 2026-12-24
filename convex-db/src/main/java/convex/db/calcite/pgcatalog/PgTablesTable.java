@@ -46,19 +46,11 @@ public class PgTablesTable extends AbstractTable implements ScannableTable {
 	public Enumerable<Object[]> scan(DataContext root) {
 		List<Object[]> rows = new ArrayList<>();
 
-		if (convexSchema != null) {
-			for (String tableName : convexSchema.getView().getTableNames()) {
-				rows.add(new Object[]{
-					"public",       // schemaname
-					tableName,      // tablename
-					"convex",       // tableowner
-					null,           // tablespace
-					false,          // hasindexes
-					false,          // hasrules
-					false,          // hastriggers
-					false           // rowsecurity
-				});
-			}
+		for (var relation : PgCatalogSchema.relations(convexSchema)) {
+			rows.add(new Object[]{
+				"public", relation.name(), "convex", null,
+				relation.hasIndex(), false, false, false
+			});
 		}
 
 		return Linq4j.asEnumerable(rows);

@@ -1,8 +1,10 @@
 package convex.db.calcite;
 
+import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 import org.apache.calcite.schema.Schema;
 import org.apache.calcite.schema.Table;
@@ -12,6 +14,7 @@ import convex.db.calcite.pgcatalog.PgCatalogSchema;
 import convex.db.lattice.DatabaseView;
 import convex.db.lattice.SQLDatabase;
 import convex.db.lattice.SQLSchema;
+import convex.db.lattice.TableView;
 
 /**
  * Calcite schema over a {@link DatabaseView}. A standard {@link SQLDatabase}
@@ -33,7 +36,7 @@ public class ConvexSchema extends AbstractSchema {
 	public ConvexSchema(SQLDatabase database, String name) {
 		this.database = database;
 		this.view = database.tables();
-		this.writer = database.isReadOnly() ? null : new SQLDatabaseWriter(database);
+		this.writer = null;
 		this.name = Objects.requireNonNull(name);
 	}
 
@@ -67,9 +70,18 @@ public class ConvexSchema extends AbstractSchema {
 		return database;
 	}
 
-	DatabaseWriter requireWriter() {
-		if (writer == null) throw new RuntimeException(new java.sql.SQLException("Database binding is read-only", "25006"));
-		return writer;
+	/** Evaluate the input inside the same database draft that receives the edits. */
+	long write(String table, TableView.Binding binding,
+			Function<ConvexSchema, DatabaseWriter.StatementChanges> evaluate) throws SQLException {
+		if (database != null) {
+			requireWritable();
+			return new SQLDatabaseWriter(table, binding).execute(database,
+					draft -> evaluate.apply(new ConvexSchema(draft, name)));
+		}
+		if (writer == null) throw new SQLException("Database binding is read-only", "25006");
+		var changes = evaluate.apply(this);
+		getConvexTable(table).boundTable(binding);
+		return writer.apply(table, binding, changes);
 	}
 
 	/** Changes to the catalogue require a writable standard database. */

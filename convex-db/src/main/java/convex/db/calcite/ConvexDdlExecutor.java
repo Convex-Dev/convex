@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.apache.calcite.jdbc.CalcitePrepare;
 import org.apache.calcite.jdbc.CalciteSchema;
+import org.apache.calcite.jdbc.ConvexMeta;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.schema.Schema;
@@ -60,7 +61,7 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 	public void execute(SqlCreateTable create, CalcitePrepare.Context context) {
 		final Pair<CalciteSchema, String> pair = schema(context, create.name);
 		CalciteSchema schema = requireNonNull(pair.left, "schema");
-		requireWritable(schema);
+		requireWritable(schema, context);
 		String tableName = pair.right;
 
 		// Check if table already exists, under whatever case it is stored
@@ -116,7 +117,7 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 		final Pair<CalciteSchema, String> pair = schema(context, drop.name);
 		CalciteSchema schema = pair.left;
 		String name = pair.right;
-		if (schema != null) requireWritable(schema);
+		if (schema != null) requireWritable(schema, context);
 
 		if (schema == null) {
 			if (drop.ifExists) return;
@@ -146,9 +147,12 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 		}
 	}
 
-	private static void requireWritable(CalciteSchema schema) {
+	private static void requireWritable(CalciteSchema schema, CalcitePrepare.Context context) {
 		ConvexSchema convex = schema.plus().unwrap(ConvexSchema.class);
-		if (convex != null) convex.requireWritable();
+		if (convex != null) {
+			convex.requireWritable();
+			ConvexMeta.checkWriteTarget(context.getDataContext(), convex.getDatabase());
+		}
 	}
 
 	private static Pair<CalciteSchema, String> schema(

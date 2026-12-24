@@ -5,13 +5,19 @@ import java.util.function.Consumer;
 
 import convex.core.data.ACell;
 import convex.core.data.AVector;
-import convex.db.calcite.ConvexColumnType;
 
 /**
  * Logical rows and metadata from one state of a table. All access paths must
  * expose the same visible rows. No particular storage layout or order is required.
  */
 public interface TableView {
+
+	/** Logical SQL type identifier with optional precision and scale (-1 when absent). */
+	interface ColumnType {
+		String typeName();
+		default int precision() { return -1; }
+		default int scale() { return -1; }
+	}
 
 	/**
 	 * Immutable plan identity. Equal bindings must have interchangeable column
@@ -22,7 +28,7 @@ public interface TableView {
 		String[] columnNames();
 
 		/** Logical column types in row order. */
-		ConvexColumnType[] columnTypes();
+		ColumnType[] columnTypes();
 
 		/** Zero-based primary key columns in key order, or empty if none declared. */
 		default List<Integer> primaryKey() { return List.of(); }
