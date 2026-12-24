@@ -15,10 +15,6 @@ public final class DLFSView<V extends ACell> extends ADLFSDrive<V> {
 		super(source.readOnly(),projection);
 	}
 
-	@Override protected DLFileSystem createFileSystem() { return DLFS.mount(this::entry); }
-
-	@Override public boolean isReadOnly() { return true; }
-
 	@Override public DLFSView<V> snapshot() { return rebind(storage.snapshot()); }
 
 	@Override public DLFSView<V> rebind(AForkableCursor<V> cursor) {

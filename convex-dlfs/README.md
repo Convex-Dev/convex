@@ -59,6 +59,11 @@ Use `DLFSDrive.create()` for an anonymous drive. Call `drive.setIdentity(ownerDI
 to name it later. See [unsigned drive records](docs/DLFS_DESIGN.md#unsigned-drive-records)
 for snapshots, independent copies, signing and mounted drives.
 
+Use [live entries](docs/DLFS_DESIGN.md#live-entries) directly in lattice
+applications. For example, `drive.resolve("notes").setData(blob)` creates or
+replaces a file without mounting a filesystem. Call `drive.fileSystem()` when
+a Java NIO client needs access to the same working state.
+
 ### Run a WebDAV server
 
 The module has a standalone entry point which composes the full lattice application

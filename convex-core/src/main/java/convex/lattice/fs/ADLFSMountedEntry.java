@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.ProviderMismatchException;
+import java.nio.file.ReadOnlyFileSystemException;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -13,6 +14,7 @@ import convex.core.data.ACell;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Path;
+import convex.core.data.util.BlobOutputStream;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -20,7 +22,7 @@ import convex.lattice.cursor.AForkableCursor;
  * and retains no snapshot. After a move the old name can be absent or reused.
  * Resolve on the draft inside a drive transaction so all edits share its cursor.
  *
- * <p>Domain edits use the same path operations as NIO. Direct node writes would
+ * <p>NIO adapts the same directory operations used here. Direct node writes would
  * bypass parent timestamps, validation and the drive's blob persister. Streaming
  * keeps checked IO errors. Other edits wrap them in UncheckedIOException for
  * transaction callbacks.</p>
@@ -33,7 +35,12 @@ public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryCompon
 	public abstract DLPath path();
 	protected abstract ADLFSDrive<?> drive();
 
-	@Override public boolean isReadOnly() { return path().getFileSystem().isReadOnly(); }
+	@Override public boolean isReadOnly() { return drive().isReadOnly(); }
+
+	private ADLFSDrive<?> directoryForEdit() {
+		drive().checkOpen();
+		return drive().directory();
+	}
 
 	/** Look up an existing live name. Use resolve to bind without a lookup. */
 	@Override public ADLFSMountedEntry<?> child(AString name) {
@@ -49,15 +56,20 @@ public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryCompon
 
 	/** Resolve a filesystem path, including relative navigation. */
 	public ADLFSMountedEntry<?> resolve(String name) {
-		return resolve(path().getFileSystem().getPath(name));
+		drive().checkOpen();
+		return bind(path().resolve(name).absoluteNormal());
 	}
 
 	public ADLFSMountedEntry<?> resolve(DLPath other) {
 		var base=path();
-		if (base.getFileSystem()!=other.getFileSystem()) throw new ProviderMismatchException();
-		var target=((DLPath)base.resolve(other)).absoluteNormal();
+		drive().checkOpen();
+		if (!base.sameMount(other)) throw new ProviderMismatchException();
+		return bind(((DLPath)base.resolve(other)).absoluteNormal());
+	}
+
+	private ADLFSMountedEntry<?> bind(DLPath target) {
 		if (target.getNameCount()==0) return drive();
-		return target.equals(base)?this:new Bound(drive(),target);
+		return target.equals(path())?this:new Bound(drive(),target);
 	}
 
 	@Override public ADLFSMountedEntry<?> resolve(AString... segments) {
@@ -71,52 +83,62 @@ public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryCompon
 	@Override public ADLFSMountedEntry<?> resolve(AString[] segments,int start,int end) {
 		Objects.checkFromToIndex(start,end,segments.length);
 		if (start==end) return this;
+		drive().checkOpen();
 		return new Bound(drive(),path().appendNames(segments,start,end));
 	}
 
 	/** Create or replace one file atomically. For large inputs use write or newWriter. */
 	@Override public void setData(ABlob data) {
-		try { path().getFileSystem().install(path(),Objects.requireNonNull(data),DLFSCondition.ANY); }
+		try { directoryForEdit().install(path(),Objects.requireNonNull(data),DLFSCondition.ANY); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 	}
 
 	/** Stream once and install on success. Keep one-shot input outside retryable callbacks. */
 	@Override public void write(InputStream in) throws IOException {
-		path().getFileSystem().write(path(),in,DLFSCondition.ANY);
+		try (var writer=newWriter(DLFSCondition.ANY)) {
+			in.transferTo(writer);
+			writer.commit();
+		}
 	}
 
 	/** Use the drive's incremental persister. Commit explicitly to install the completed file. */
 	@Override public DLFileWriter newWriter(DLFSCondition condition) {
-		return path().getFileSystem().newWriter(path(),condition);
+		var directory=directoryForEdit();
+		if (directory.isReadOnly()) throw new ReadOnlyFileSystemException();
+		// The unfinished blob is outside the cursor. Persist branches as they
+		// grow, then recheck the binding's lifetime when publishing the file.
+		return new DLFileWriter(BlobOutputStream.create(directory.contentPersister()),data -> {
+			drive().checkOpen();
+			return directory.install(path(),data,condition);
+		});
 	}
 
 	@Override public void setMetadata(ACell metadata) {
-		try { path().getFileSystem().setMetadata(path(),metadata); }
+		try { directoryForEdit().setMetadata(path(),metadata); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 	}
 
 	@Override public ADLFSMountedEntry<?> createFile(String name) {
 		var child=resolve(name);
-		try { path().getFileSystem().createFile(child.path()); }
+		try { directoryForEdit().createFile(child.path()); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 		return child;
 	}
 
 	@Override public ADLFSMountedEntry<?> createDirectory(String name) {
 		var child=resolve(name);
-		try { path().getFileSystem().createDirectory(child.path(),null); }
+		try { directoryForEdit().createDirectory(child.path()); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 		return child;
 	}
 
 	@Override public void delete() {
-		try { path().getFileSystem().delete(path()); }
+		try { directoryForEdit().delete(path()); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 	}
 
 	@Override public void move(String from,String to) {
-		var fs=path().getFileSystem();
-		try { fs.move((DLPath)path().resolve(from),(DLPath)path().resolve(to)); }
+		try { directoryForEdit().move(path().resolve(from).absoluteNormal(),path().resolve(to).absoluteNormal(),false); }
 		catch (IOException e) { throw new UncheckedIOException(e); }
 	}
 
@@ -125,7 +147,7 @@ public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryCompon
 		private final DLPath path;
 
 		Bound(ADLFSDrive<?> drive,DLPath path) {
-			super(drive.entryCursor(path),DLFSEntry::of);
+			super(drive.directory().entryCursor(path),DLFSEntry::of);
 			this.drive=drive;
 			this.path=path;
 		}
@@ -136,7 +158,8 @@ public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryCompon
 		// Virtual directories can be arbitrarily large. Neither lookup nor a
 		// presence test should ask the component cursor to materialise a node.
 		@Override public DLFSSnapshot entry() {
-			try { return path.getFileSystem().entry(path); }
+			drive.checkOpen();
+			try { return drive.directory().lookup(path); }
 			catch (IOException e) { throw new UncheckedIOException(e); }
 		}
 

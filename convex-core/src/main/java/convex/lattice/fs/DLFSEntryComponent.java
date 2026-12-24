@@ -15,6 +15,7 @@ import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.MissingValueException;
 import convex.lattice.cursor.ReadOnlyCursor;
+import convex.lattice.fs.impl.DLFSDirectory;
 
 /**
  * A file or directory backed by a component's native state. Bind once, then
@@ -109,7 +110,7 @@ public class DLFSEntryComponent<V extends ACell> extends ALatticeComponent<V> im
 
 		@Override public DLFSEntryComponent<AVector<ACell>> rebind(AForkableCursor<AVector<ACell>> cursor) {
 			return DLFSNode.isDirectory(cursor.getOrDefault(null))
-				?new DetachedDirectory(cursor):new DetachedFile(cursor);
+				?new DLFSDirectory(cursor):new DetachedFile(cursor);
 		}
 
 		// Walk the fixed projection directly. No mount or intermediate component

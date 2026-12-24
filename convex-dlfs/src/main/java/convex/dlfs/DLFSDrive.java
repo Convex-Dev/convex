@@ -30,7 +30,7 @@ import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFSLocation;
 import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLFileSystem;
-import convex.lattice.fs.DLPath;
+import convex.lattice.fs.impl.DLFSDirectory;
 import convex.lattice.fs.impl.DLFSLocal;
 
 /**
@@ -48,7 +48,7 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 	private final DLFSLattice lattice;
 	private final DLFSLocation location;
 	private final AForkableCursor<AVector<ACell>> directory;
-	private final Supplier<CVMLong> initialClock;
+	private final DLFSDirectory tree;
 
 	/** Creates an anonymous, in-memory drive. */
 	public static DLFSDrive create() {
@@ -90,7 +90,7 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 		// clock reading and updates both fields in the same atomic write.
 		this.directory=cursor() instanceof RegistryDriveCursor slot?slot.directory:
 			new DirectoryCursor(cursor());
-		this.initialClock=Objects.requireNonNull(clock);
+		this.tree=new DLFSDirectory(directory,persister,clock);
 	}
 
 	private static final class DirectoryCursor extends ATransformCursor<AVector<ACell>,AHashMap<Keyword,ACell>> {
@@ -115,9 +115,7 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 		}
 	}
 
-	@Override protected AForkableCursor<AVector<ACell>> entryCursor(DLPath path) {
-		return nodeCursor(directory,path);
-	}
+	@Override protected DLFSDirectory directory() { return tree; }
 
 	/** The immutable CAD028 directory node, independent of the drive's identity. */
 	public AVector<ACell> root() {
@@ -165,10 +163,7 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 		return DLFSDriveRecord.withIdentity(record,owner,name).assoc(DLFSDriveRecord.TIMESTAMP,now());
 	}
 
-	private Supplier<CVMLong> clock() {
-		var mounted=(HostedFileSystem)mountedFileSystem();
-		return mounted==null?initialClock:mounted.getClock();
-	}
+	private Supplier<CVMLong> clock() { return tree.getClock(); }
 
 	private CVMLong now() { return Objects.requireNonNull(clock().get()); }
 
@@ -176,7 +171,7 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 	public DLFSLocation location() { return location; }
 
 	/** NIO view over this drive, retained across changes of identity. */
-	@Override protected DLFileSystem createFileSystem() { return new HostedFileSystem(this,directory,initialClock); }
+	@Override protected DLFileSystem createFileSystem() { return new HostedFileSystem(this); }
 
 	@Override public boolean isReadOnly() { return storage.isReadOnly(); }
 
@@ -186,9 +181,8 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 	 * is removed or recreated. Mounts have independent lifetimes.
 	 */
 	public DLFSView<AVector<ACell>> subtree(String path) throws IOException {
-		var fileSystem=fileSystem();
-		var base=fileSystem.getPath(path).toAbsolutePath().normalize();
-		var node=fileSystem.getNode(base);
+		var base=resolve(path).path();
+		var node=DLFSNode.resolveNode(root(),base);
 		if (node==null) throw new NoSuchFileException(path);
 		if (!DLFSNode.isDirectory(node)) throw new NotDirectoryException(path);
 		var selected=ProjectionCursor.create(directory,root -> {
@@ -214,26 +208,30 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 	 */
 	@Override public DLFSDrive fork() { return rebind(storage.fork()); }
 
+	private void mergeRoot(AVector<ACell> incoming) {
+		if (!DLFSNode.isValidNodeShallow(incoming) || !DLFSNode.isDirectory(incoming)) return;
+		if (storage instanceof RegistryDriveCursor slot) {
+			slot.directory.updateAndGet(own -> lattice.merge(own,incoming));
+			return;
+		}
+		storage.updateAndGet(record -> {
+			var root=DLFSDriveRecord.root(record);
+			var merged=lattice.merge(root,incoming);
+			return Utils.equals(root,merged)?record:DLFSDriveRecord.withRoot(record,merged,now());
+		});
+	}
+
 	private static final class HostedFileSystem extends DLFSLocal {
 		private final DLFSDrive drive;
 
-		HostedFileSystem(DLFSDrive drive,AForkableCursor<AVector<ACell>> root,Supplier<CVMLong> clock) {
-			super(DLFS.provider(),null,root,drive.persister,drive.location,clock);
+		HostedFileSystem(DLFSDrive drive) {
+			super(DLFS.provider(),null,drive.tree,drive.location);
 			this.drive=drive;
 		}
 
 		@Override public void merge(AVector<ACell> incoming) {
 			checkOpen();
-			if (!DLFSNode.isValidNodeShallow(incoming) || !DLFSNode.isDirectory(incoming)) return;
-			if (drive.storage instanceof RegistryDriveCursor slot) {
-				slot.directory.updateAndGet(own -> drive.lattice.merge(own,incoming));
-				return;
-			}
-			drive.storage.updateAndGet(record -> {
-				var root=DLFSDriveRecord.root(record);
-				var merged=drive.lattice.merge(root,incoming);
-				return Utils.equals(root,merged)?record:DLFSDriveRecord.withRoot(record,merged,drive.now());
-			});
+			drive.mergeRoot(incoming);
 		}
 
 		@Override public DLFSLocal clone() {

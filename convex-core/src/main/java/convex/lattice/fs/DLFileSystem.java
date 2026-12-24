@@ -41,7 +41,8 @@ import convex.lattice.fs.impl.DLFileChannel;
  * {@link DLFSSnapshot} per lookup. Native implementations can use their stored
  * nodes directly, including for live channels and directory recovery.
  */
-public abstract class DLFileSystem extends FileSystem implements Cloneable {
+public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPath.Mount {
+	@Override public final DLFileSystem fileSystem() { return this; }
 
 	/** Number of streamed bytes between opportunities to persist blob data. */
 	public static final int BLOB_PERSIST_INTERVAL = 16 * 1024 * 1024;

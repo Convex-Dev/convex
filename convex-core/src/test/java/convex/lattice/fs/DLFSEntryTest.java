@@ -2,10 +2,13 @@ package convex.lattice.fs;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.ByteArrayInputStream;
 import java.io.UncheckedIOException;
+import java.nio.file.ClosedFileSystemException;
 import java.nio.file.FileSystemLoopException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.ProviderMismatchException;
 import java.nio.file.ReadOnlyFileSystemException;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
@@ -22,10 +25,72 @@ import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.fs.impl.DLFSDirectory;
+import convex.lattice.fs.impl.DLFSLocal;
 
 class DLFSEntryTest {
 	private static final AString A=Strings.create("a"), B=Strings.create("b");
 	private static final CVMLong TIME=CVMLong.create(123);
+
+	@Test void directoryEditsNeedNoMountAndNioSeesTheSameBinding() throws Exception {
+		var root=Cursors.root(DLFSNode.createDirectory(CVMLong.ZERO));
+		try (ADLFSDrive<?> drive=new DLFSDirectory(root,null,() -> TIME);
+				ADLFSDrive<?> other=new DLFSDirectory(root)) {
+			var docs=drive.createDirectory("docs");
+			var note=docs.createFile("note");
+			note.write(new ByteArrayInputStream(new byte[]{1}));
+			note.setMetadata(B);
+			var captured=drive.snapshot();
+			docs.move("./note","../moved");
+			assertFalse(note.exists());
+			var moved=drive.resolve("moved");
+			assertEquals(B,moved.metadata());
+			assertEquals(TIME,moved.updated());
+			assertSame(drive.path(),moved.path().getRoot());
+			assertTrue(note.path().startsWith("/docs"));
+			assertEquals(note.path().subpath(0,0),note.path().relativize(note.path()));
+			assertEquals(1,captured.resolve("docs/note").size());
+			assertThrows(ProviderMismatchException.class,() -> drive.resolve(other.path()));
+			try (var out=moved.newWriter(DLFSCondition.ABSENT)) {
+				out.write(2);
+				assertThrows(ConditionFailedException.class,out::commit);
+			}
+			moved.delete();
+			assertFalse(moved.exists());
+			note.setData(A.toBlob());
+			assertNull(captured.mountedFileSystem());
+			assertNull(other.mountedFileSystem());
+			assertNull(drive.mountedFileSystem());
+
+			var fs=(DLFSLocal)note.path().getFileSystem();
+			assertSame(fs,drive.fileSystem());
+			var path=fs.getPath("/docs/note");
+			assertEquals(path,note.path());
+			assertEquals(note.path(),path);
+			assertEquals("a",Files.readString(note.path()));
+			fs.setClock(() -> CVMLong.create(456));
+			drive.resolve(path).setData(B.toBlob());
+			assertEquals(456,note.updated().longValue());
+			assertEquals("b",Files.readString(path));
+			Files.delete(path);
+			assertFalse(note.exists());
+		}
+	}
+
+	@Test void closeBeforeCommitDoesNotMountOrInstall() throws Exception {
+		var root=Cursors.root(DLFSNode.createDirectory(TIME));
+		ADLFSDrive<?> drive=new DLFSDirectory(root);
+		var before=root.get();
+		var file=drive.resolve("pending");
+		try (var out=file.newWriter(DLFSCondition.ANY)) {
+			out.write(1);
+			drive.close();
+			assertThrows(ClosedFileSystemException.class,out::commit);
+		}
+		assertThrows(ClosedFileSystemException.class,file::exists);
+		assertSame(before,root.get());
+		assertNull(drive.mountedFileSystem());
+	}
 
 	@Test void captureAndCloseNeedNoMountOrRendering() throws Exception {
 		var state=Cursors.root(A);
@@ -42,6 +107,10 @@ class DLFSEntryTest {
 			assertEquals(0,renders.get());
 			assertNull(source.mountedFileSystem());
 			assertEquals(A.toBlob(),frozen.entry().child(A).data());
+			assertEquals(A.toBlob(),frozen.resolve(A).data());
+			assertEquals(B.toBlob(),source.resolve("a").data());
+			assertThrows(ReadOnlyFileSystemException.class,() -> source.resolve(A).delete());
+			assertNull(source.mountedFileSystem());
 			assertNull(frozen.mountedFileSystem());
 			frozen.close();
 			assertNull(frozen.mountedFileSystem());

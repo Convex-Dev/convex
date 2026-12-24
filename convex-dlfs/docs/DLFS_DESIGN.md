@@ -19,23 +19,18 @@ built on Convex immutable data structures with Java NIO compatibility.
 │  - DLFSDriveManager: local identity-to-component routing     │
 │  - PropfindResponse: RFC 4918 XML responses                  │
 └──────────────────────┬───────────────────────────────────────┘
-                       │  java.nio.file API
-                       │
+                       │ java.nio.file         Application code
+                       │                             │
+┌──────────────────────▼────────┐    ┌───────────────▼─────────┐
+│ DLFileSystem / DLFSLocal      │    │ DLFSDrive / DLFSEntry   │
+│ Optional Java NIO adapter     │    │ Direct component calls  │
+└──────────────────────┬────────┘    └───────────────┬─────────┘
+                       ├─────────────────────────────┘
 ┌──────────────────────▼───────────────────────────────────────┐
-│                    FileSystem layer                          │
-│              (Java NIO FileSystem API)                       │
+│                  DLFSDirectory                               │
+│      Atomic edits, timestamps and blob persistence           │
 └──────────────────────┬───────────────────────────────────────┘
-                       │
-┌──────────────────────▼───────────────────────────────────────┐
-│                  DLFileSystem / DLFSLocal                     │
-│           (Mutable Java interface to DLFS)                   │
-│  - Wraps AForkableCursor<AVector<ACell>>                     │
-│  - Provides Java NIO Path operations                         │
-│  - fork() / sync() for batch operations                      │
-│  - replicate(other): convenience method                      │
-└──────────────────────┬───────────────────────────────────────┘
-                       │
-                       │ Uses cursor.updateAndGet() / merge()
+                       │ cursor.updateAndGet()
                        │
 ┌──────────────────────▼───────────────────────────────────────┐
 │       AForkableCursor<AVector<ACell>> Cursor                   │
@@ -72,12 +67,11 @@ for conflict resolution. `navigate(root, path)` traverses the filesystem tree.
 `DLFSNode.merge()` for the actual merge logic. Provides `zero()`, `checkForeign()`,
 and `path()` for the lattice cursor hierarchy.
 
-**DLFSLocal** — Mutable Java NIO filesystem backed by a lattice cursor. All file operations
-(`createFile`, `write`, `delete`, `createDirectory`) go through `cursor.updateAndGet()`
-with pure DLFSNode functions. Merges apply `DLFSLattice` inside `cursor.updateAndGet()`;
-the cursor knows nothing of the lattice, so `DLFSLocal` supplies it for merges and
-forks. The cursor can be a `Root` (standalone drive), a path within a drives map, or
-the working state of a forked component (isolated working copy).
+**DLFSDirectory** binds a native directory to a lattice cursor. Drive entries and
+the optional **DLFSLocal** NIO adapter share its file and directory edits, clock
+and content persister. The cursor can address a standalone root, a slot in a
+drives map or a transaction draft. NIO keeps specialised paths for channels,
+directory streams and transfers between filesystems.
 
 ### Key Files
 
@@ -86,6 +80,7 @@ the working state of a forked component (isolated working copy).
 | `DLFSNode` | `convex-core/.../lattice/fs/DLFSNode.java` | Pure merge/navigate/update functions |
 | `DLFSLattice` | `convex-core/.../lattice/fs/DLFSLattice.java` | ALattice implementation |
 | `DLFSLocal` | `convex-core/.../lattice/fs/impl/DLFSLocal.java` | Mutable filesystem (Java NIO) |
+| `DLFSDirectory` | `convex-core/.../lattice/fs/impl/DLFSDirectory.java` | Native directory component over a CAD028 root |
 | `DLFileSystem` | `convex-core/.../lattice/fs/DLFileSystem.java` | Shared NIO adapter and entry lookup |
 | `DLFSEntry` | `convex-core/.../lattice/fs/DLFSEntry.java` | Common operations for live and captured files and directories |
 | `DLFSSnapshot` | `convex-core/.../lattice/fs/DLFSSnapshot.java` | Immutable entry with optional bulk path lookup |
@@ -230,10 +225,10 @@ HTTP request
         → getIdentity(ctx): read DID from auth context
         → resolveFilePath(ctx, dp): look up drive, resolve path
         → Standard java.nio.file operations (Files.read, Files.write, etc.)
-          → DLFSLocal (cursor.updateAndGet for writes)
+          → DLFSLocal → DLFSDirectory for native entry edits
 ```
 
-File operations go through the NIO filesystem abstraction, apart from whole-file
+WebDAV operations go through the NIO filesystem abstraction, apart from whole-file
 reads and writes. GET and HEAD read the file entry once and serve its blob through
 convex-restapi's `ContentResponse`, so headers and body come from one version of the
 file; GET answers a single byte
@@ -525,7 +520,8 @@ drive.execute(draft -> {
     edit.setData(Blob.fromHex("6869"));
     edit.setMetadata(Strings.create("text/plain"));
 });
-String text = Files.readString(file.path()); // "hi", while before is still empty
+ABlob bytes = file.data(); // 0x6869, while before is still empty
+String text = Files.readString(file.path()); // "hi", first use of NIO
 ```
 
 A snapshot keeps its descendants even if the original name is deleted or
@@ -544,8 +540,12 @@ the whole drive record with its owner and name. A registry snapshot fixes
 all of one owner's drives together. A region snapshot also keeps the signed
 envelopes. Derive related reads from the same snapshot when they must agree.
 
-Capture creates no NIO filesystem. Path operations mount a drive on demand.
-An individual directory snapshot can also be mounted as its own root.
+Resolving names, reading, editing, streaming and taking snapshots all work
+without mounting a filesystem. `DLPath` carries logical names. Its binding
+supplies the NIO adapter when requested through `drive.fileSystem()`,
+`path.getFileSystem()` or a Java API such as `Files.readString`. The adapter
+sees the same working state immediately. An individual directory snapshot
+can also be mounted as its own root.
 
 ```java
 var directory = docs.snapshot();
@@ -595,7 +595,7 @@ entry there.
 
 For an edit to publish back to the live drive, fork or transact on the drive.
 A live entry bound outside the callback still edits its original drive.
-Ordinary edits wrap IO failures in `UncheckedIOException`. Streaming methods
+Entry edits wrap IO failures in `UncheckedIOException`. Streaming methods
 report `IOException`. Use a private fork for one-shot input because an
 optimistic transaction may retry its callback.
 
@@ -639,10 +639,12 @@ for retention and recovery.
 ### Read-only filesystem views
 
 `ADLFSDrive<V>` exposes the directory projection through `entry()` and
-a Java NIO filesystem through `fileSystem()`. Custom drive implementations
-provide `createFileSystem()` for the first mount and `rebind(cursor)` for a
-fresh binding. Derive all reads from the supplied cursor, including any
-children resolved later.
+a Java NIO filesystem through `fileSystem()`. Custom drives implement
+`rebind(cursor)` for a fresh binding. The default projection and NIO adapter
+are read-only. A drive can supply its own path edits and override
+`createFileSystem()` to expose them through NIO. Derive reads and edits
+from the supplied cursor, including any children resolved later.
+
 The standard writable `DLFSDrive` keeps its
 record and native update path. A `DLFSView<V>` renders a cursor over any
 application state as a live read-only drive. For a single file or directory
