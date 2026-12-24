@@ -195,6 +195,49 @@ exist without a node record and a node record can exist without a route.
 For a particular condition, `group.whenAnnounced(predicate)` also checks the
 latest announcement. Keep the predicate short and non-blocking.
 
+## Discovering consensus peers
+
+[CAD056 proposes consensus peer discovery](https://docs.convex.world/docs/cad/p2p_discovery#discovering-convex-consensus-peers).
+There is no standard service collection or validated Java view for it yet.
+`P2PRegion.nodes()` describes lattice nodes. A Convex peer can run separately,
+use a different key, or have no inbound listener. Keep temporary networks and
+loopback endpoints private. Starting a listener does not publish a service.
+
+An embedding should be able to take one ordinary lattice snapshot and ask
+these questions through domain operations.
+
+* Which peers advertise a service for this full genesis State hash?
+* What did this peer key sign for that network, when, and which client
+  protocols and endpoints did it advertise?
+* Which publishers separately listed the peer, and how recent is each
+  observation?
+
+One possible composition groups advertisements by network. Within each
+network an `OwnedIndex` keyed by peer key could hold whole signed records
+ordered by `TimestampOrder`. Validation must bind the signed purpose, genesis
+hash and peer key to the requested entry before ordering versions. A separate
+publisher-owned directory can follow the [composition below](#composing-a-publishers-directory).
+Keeping these histories separate lets clients fetch one network's services
+without fetching [consensus Orders](https://docs.convex.world/docs/cad/convex_region).
+The path, wire fields and expiry policy are open for review.
+
+| Situation | Expected result in the proposed view |
+| --- | --- |
+| K signs for G1 and G2, then withdraws on G1 | The G2 record remains active. A copy of the G2 advertisement filed under G1 fails validation. |
+| D lists K after K withdraws | D's observation remains attributed to D. K's retained withdrawal suppresses older advertisements from K. |
+| K explicitly lists no inbound endpoints | A reader can distinguish this from withdrawal. There is no address to dial. |
+| H relays K's signed advertisement | K remains the issuer. A route to H establishes no connection to K. |
+| H sends an old advertisement again | The signed publication time stays unchanged. Local receipt time cannot refresh it. |
+
+Use only explicitly published public endpoints for the chosen client
+protocol. Keep these out of lattice autodial. For a native Convex client
+with a key pair or a challenge signer configured for the expected network,
+`client.verifyPeer(expectedPeerKey, expectedGenesis)` challenges the remote
+key. Require the future to complete successfully with that key. Choose the
+genesis hash independently. Other protocols need their own authentication.
+Reported finality and state progress are observations. Neither those reports
+nor a successful challenge establish Protonet membership, stake or access.
+
 ## Composing a publisher's directory
 
 In [P2PDiscoveryTest](../src/test/java/convex/p2p/P2PDiscoveryTest.java),

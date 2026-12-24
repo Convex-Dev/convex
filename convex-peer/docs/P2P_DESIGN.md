@@ -15,7 +15,7 @@ owns authoritative path merges and persistence, while application-configured
 `LatticePropagator` groups own protocol processing, filtered views and delta
 gossip. The proposal extends this with:
 
-- **Consensus beliefs as a lattice region** — Belief merge (CPoS) becomes part of the unified lattice, not a separate subsystem
+- **Consensus Order replication** — the lattice can distribute signed Orders while peers perform CPoS Belief merge locally
 - **P2P peer discovery lattice** — signed peer metadata with multiple routing strategies
 - **Multi-transport connections** — TCP, WebSocket, HTTPS, SSE with transport advertisement
 - **Reconnection and failover** — automatic reconnect with exponential backoff
@@ -108,42 +108,30 @@ The REST API (`convex-restapi`) runs separately via Javalin on a configurable HT
 
 ### 3.1 Motivation
 
-Belief already has lattice merge semantics (`Index<AccountKey, SignedData<Order>>`, CPoS merge). Currently it's propagated by `BeliefPropagator` as a separate subsystem with its own message types (BELIEF, REQUEST_BELIEF) and broadcast logic. Moving it into the lattice region system means:
-
-- One propagation mechanism for all lattice state (including consensus)
-- Belief merges use the same path-based LATTICE_VALUE protocol as all other regions
-- `NodeServer` handles missing data recovery, delta encoding, and fan-out uniformly
+A Belief contains each peer's signed Order. Today `BeliefPropagator`
+exchanges these using dedicated messages. Replicating Orders via the
+lattice would let `NodeServer` handle missing data recovery, delta encoding
+and fan-out even on a relay that takes no part in consensus.
 
 ### 3.2 Lattice Path
 
-Consensus beliefs live at:
+The [CAD054 draft](https://docs.convex.world/docs/cad/convex_region)
+defines a slot for each peer's `SignedData<Order>` in each network.
 
 ```
-[:convex <genesis-hash> :peers]
+[:convex <genesis-hash> :orders <peer-AccountKey>]
 ```
 
-Where `<genesis-hash>` is the network's genesis state hash (32-byte `ABlob`), scoping beliefs to a specific Convex network. This allows a single node to participate in multiple networks simultaneously.
-
-The value at this path is the Belief: `Index<AccountKey, SignedData<Order>>`.
-
-Navigating deeper:
-
-```
-[:convex <genesis-hash> :peers <peer-AccountKey>]
-```
-
-Returns the `SignedData<Order>` for a specific peer.
+The network ID is the full 32-byte genesis State hash. Hosting this region
+is proposed work. A node could replicate Orders for selected networks.
 
 ### 3.3 Merge Semantics
 
-The merge function at the `:peers` level is exactly the existing CPoS belief merge — `BeliefMerge.merge()`. This includes:
-
-- Signature verification on each `SignedData<Order>`
-- Timestamp ordering within Orders
-- Block proposal accumulation
-- Consensus point advancement
-
-The lattice type wrapping this would be a `BeliefLattice` implementing `ALattice<Index<AccountKey, SignedData<Order>>>`, delegating to the existing `BeliefMerge` logic.
+The Owner Lattice verifies the signature against the peer key and selects
+the later Order by CAD054 precedence, including progress at each consensus
+level when timestamps match. A peer then applies its own admission rules
+and runs `BeliefMerge` against its consensus State. Only the peer writes
+its resulting signed Order.
 
 ### 3.4 Transition Strategy
 
@@ -151,7 +139,7 @@ The migration to lattice-based consensus propagation follows a **gradual** appro
 
 1. **Phase 1 — P2P lattice first**: Implement the `[:p2p :nodes]` region and get lattice-based peer discovery working. This exercises the `NodeServer` propagation path for a new region without touching consensus. Existing BELIEF messages and `BeliefPropagator` remain unchanged.
 
-2. **Phase 2 — BeliefLattice type**: Implement `BeliefLattice` wrapping `BeliefMerge`, register it at `[:convex <genesis-hash> :peers]`. Add support for beliefs arriving as LATTICE_VALUE at this path alongside the existing BELIEF message type.
+2. **Phase 2 — Replicate Orders**: Add the CAD054 network region and accept signed Orders via LATTICE_VALUE alongside the existing BELIEF messages.
 
 3. **Phase 3 — Dual path**: Both BELIEF and LATTICE_VALUE carry consensus updates. Peers accept either. `BeliefPropagator` retains its timing loop (30ms accumulation, 300ms rebroadcast, block generation triggers) but can optionally emit LATTICE_VALUE messages.
 
@@ -161,13 +149,9 @@ This approach avoids disrupting the consensus-critical path while progressively 
 
 ### 3.5 Network Identity via Genesis Hash
 
-The genesis hash uniquely identifies a Convex network. Using it in the lattice path means:
-
-- A node can serve beliefs for multiple networks (e.g., mainnet + testnet)
-- Peers automatically scope their belief merges to the correct network
-- No confusion between networks — genesis hash mismatch means different lattice paths
-
-The `:convex` keyword at the root level is a namespace for Convex-native protocol state (consensus, peer status, governance). Application-level regions (`:data`, `:fs`, `:kv`, `:queue`) remain at their existing root-level paths.
+The genesis hash scopes the Orders a node replicates. CAD054 leaves peer
+metadata open. [Discovering consensus peers](../../convex-p2p/docs/DISCOVERY.md#discovering-consensus-peers)
+would let clients find services independently of Order replication.
 
 ## 4. P2P Discovery Lattice [PARTIAL]
 
@@ -308,6 +292,12 @@ A node key may also belong to a Convex peer registered in on-chain `PeerStatus`.
 Registration and stake are optional. Local policy can use registration when
 selecting candidates (#713), and on-chain peer entries are one possible
 bootstrap source (§6.3). Every received value still requires validation.
+
+A peer may opt into [service discovery](../../convex-p2p/docs/DISCOVERY.md#discovering-consensus-peers)
+under the CAD056 proposal. A lattice node can relay the peer's signed
+advertisement, or a directory publisher can report its own observation.
+Neither puts the peer's client endpoints in NodeInfo. Running an embedded
+peer or enabling a listener leaves publication under operator control.
 
 **Implemented bootstrap path**: An operator gives `P2PNode.connect` one node by a peer
 name, which the node resolves with its records and blocklist and keeps
@@ -905,7 +895,7 @@ Lattice.ROOT (KeyedLattice)
 │
 └── :convex                                                [Phase 2]
     └── <genesis-hash>
-        └── :peers → BeliefLattice (CPoS merge)
+        └── :orders → Owner Lattice (Order precedence)
             └── <AccountKey> → SignedData<Order>
 ```
 
@@ -929,16 +919,11 @@ The node registry (`[:p2p :nodes]`) uses direct public-key ownership (§4.2).
 Verifying a record requires no on-chain state. An application that accepts
 data for a DID applies its own owner rule independently of the node key.
 
-### 13.5 BeliefLattice Merge Context (OPEN)
+### 13.5 Peer-local consensus State
 
-**Question**: `BeliefMerge` currently requires consensus state (peer stakes, timestamp ordering) as context for the merge function. How does this integrate with `LatticeContext`?
-
-`LatticeContext` currently carries a signing key pair and an optional verifier. BeliefMerge needs access to the current consensus `State` to check peer stakes and compute voting weights. Options:
-- Extend `LatticeContext` with an optional `State` reference
-- Have `BeliefLattice` capture the state at construction time (stale-safe since beliefs are merged frequently)
-- Pass state through a separate mechanism alongside the lattice path
-
-This needs to be resolved before Phase 2 of the consensus migration.
+Under CAD054 the relay needs only Order precedence and signature checks.
+Stake, voting weights, clock checks and consensus point advancement belong
+to the peer (§3.3). Replication needs no consensus State in `LatticeContext`.
 
 ## 14. Implementation Phases
 
@@ -957,10 +942,9 @@ This needs to be resolved before Phase 2 of the consensus migration.
 - Operator blocklists of node keys and addresses in the same record (§4.6)
 
 ### Phase 2 — Consensus as Lattice Region
-- Implement `BeliefLattice` wrapping `BeliefMerge` with CPoS semantics
-- Register `[:convex <genesis-hash> :peers]` in `Lattice.ROOT`
-- Resolve `LatticeContext` integration for consensus state (§13.5)
-- `BeliefPropagator` accepts beliefs via both BELIEF and LATTICE_VALUE paths
+- Register `[:convex <genesis-hash> :orders]` for the networks the node hosts
+- Replicate signed Orders using CAD054 precedence
+- Feed Orders from either propagation path to peer-local Belief merge (§13.5)
 
 ### Phase 3 — Multi-Transport
 - Add WSS transport to Netty (binary protocol over WebSocket)
@@ -989,7 +973,7 @@ other applications. A lattice node can also run a Convex consensus peer.
 The design extends this with:
 
 1. **P2P node discovery** at `[:p2p :nodes]` — `OwnerLattice`-based metadata signed by each node key, propagated via `NodeServer` gossip, with each node keeping the records it wants
-2. **Consensus beliefs as a lattice region** at `[:convex <genesis-hash> :peers]` — gradual migration from dedicated BELIEF messages to standard LATTICE_VALUE protocol
+2. **Consensus Order replication** at `[:convex <genesis-hash> :orders]` — proposed migration from dedicated BELIEF messages to standard LATTICE_VALUE propagation
 3. **NodeServer as the unified P2P core** — all lattice propagation (including consensus) through one mechanism, with `BeliefPropagator` as a timing-specific wrapper
 4. **Multi-transport support** — Netty for binary (TCP + WSS), Javalin for HTTP (REST + MCP), with transport advertisement and failover
 
