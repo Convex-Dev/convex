@@ -366,6 +366,18 @@ For a single writer with multiple readers, keep one writer connection and
 give each reader its own [read-only connection](#read-only-access). Use a
 manual transaction on a reader when several queries must see the same snapshot.
 
+Connections start in auto-commit mode. The standard database reports
+`Connection.TRANSACTION_REPEATABLE_READ` as its fixed JDBC isolation level.
+Within a manual transaction, reads of that database see its starting snapshot
+plus the transaction's own edits, including DDL. Concurrent writers can make
+decisions from the same snapshot and merge their changes at commit. This can
+produce write skew. Requests for any other JDBC level, including
+`TRANSACTION_SERIALIZABLE`, fail with SQLSTATE `0A000`.
+
+An application-owned view reports `TRANSACTION_NONE` because the application
+controls its transaction. A JDBC transaction on one database does not include
+other mounted schemas.
+
 An `UPDATE` keeps the original CVM cells in columns outside its `SET` list,
 including when moving a row to a new key. This matters for `ANY` columns whose
 SQL representation can lose information. An `INSERT` checks the table binding

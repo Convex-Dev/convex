@@ -46,6 +46,90 @@ public class ConvexDriverTest {
 
 	private final Set<String> ownedInstances=new HashSet<>();
 
+	@Test
+	void standardConnectionsReportTheirActualSnapshotAndRejectSerializable() throws SQLException {
+		var db = ConvexDB.create(RowLWW::merge).database("TEST");
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement();
+				var reader = ConvexDriver.connect(db.readOnly())) {
+			var metadata = c.getMetaData();
+			assertTrue(c.getAutoCommit());
+			assertTrue(metadata.supportsTransactions());
+			assertTrue(metadata.supportsDataDefinitionAndDataManipulationTransactions());
+			assertFalse(metadata.supportsDataManipulationTransactionsOnly());
+			assertFalse(metadata.dataDefinitionCausesTransactionCommit());
+			assertEquals(Connection.TRANSACTION_REPEATABLE_READ, metadata.getDefaultTransactionIsolation());
+			assertEquals(Connection.TRANSACTION_REPEATABLE_READ, reader.getTransactionIsolation());
+			assertTrue(metadata.supportsTransactionIsolationLevel(Connection.TRANSACTION_REPEATABLE_READ));
+			assertFalse(metadata.supportsTransactionIsolationLevel(Connection.TRANSACTION_SERIALIZABLE));
+			c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+			assertEquals("0A000", assertThrows(SQLException.class, () ->
+				c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE)).getSQLState());
+			assertEquals(Connection.TRANSACTION_REPEATABLE_READ, c.getTransactionIsolation());
+
+			c.setAutoCommit(false);
+			assertFalse(c.getAutoCommit());
+			s.execute("CREATE TABLE t (id INTEGER)");
+			s.executeUpdate("INSERT INTO t VALUES (1)");
+			assertFalse(db.tables().tableExists("T"));
+			c.rollback();
+			assertFalse(db.tables().tableExists("T"));
+			c.setAutoCommit(true);
+			assertTrue(c.getAutoCommit());
+		}
+	}
+
+	@Test
+	void readersSeeCompleteKeyMovesOnTheirOwnSnapshots() throws SQLException {
+		var db = ConvexDB.create(RowLWW::merge).database("TEST");
+		try (var writer = ConvexDriver.connect(db); var s = writer.createStatement();
+				var live = ConvexDriver.connect(db.readOnly());
+				var reader = ConvexDriver.connect(db.readOnly())) {
+			s.execute("CREATE TABLE t (id INTEGER)");
+			s.executeUpdate("INSERT INTO t VALUES (1), (2)");
+			String query = "SELECT id FROM t ORDER BY id";
+			try (var current = live.prepareStatement(query); var snapshot = reader.prepareStatement(query)) {
+				reader.setAutoCommit(false);
+				writer.setAutoCommit(false);
+				assertEquals(2, s.executeUpdate("UPDATE t SET id = id + 10"));
+				assertKeys(current, 1, 2);
+				assertKeys(snapshot, 1, 2);
+				writer.commit();
+				assertKeys(current, 11, 12);
+				assertKeys(snapshot, 1, 2);
+				reader.commit();
+				assertKeys(snapshot, 11, 12);
+			}
+		}
+	}
+
+	private static void assertKeys(java.sql.PreparedStatement statement, int... keys) throws SQLException {
+		try (var rows = statement.executeQuery()) {
+			for (int key : keys) {
+				assertTrue(rows.next());
+				assertEquals(key, rows.getInt(1));
+			}
+			assertFalse(rows.next());
+		}
+	}
+
+	@Test
+	void applicationViewReportsNoJdbcTransactionControl() throws SQLException {
+		var db = ConvexDB.create(RowLWW::merge).database("TEST");
+		try (var c = ConvexDriver.connectView("APP", db.tables())) {
+			var metadata = c.getMetaData();
+			assertTrue(c.getAutoCommit());
+			assertFalse(metadata.supportsTransactions());
+			assertFalse(metadata.supportsDataManipulationTransactionsOnly());
+			assertFalse(metadata.supportsTransactionIsolationLevel(Connection.TRANSACTION_REPEATABLE_READ));
+			assertEquals(Connection.TRANSACTION_NONE, metadata.getDefaultTransactionIsolation());
+			assertEquals(Connection.TRANSACTION_NONE, c.getTransactionIsolation());
+			assertEquals("0A000", assertThrows(SQLException.class, () ->
+				c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ)).getSQLState());
+			assertEquals("0A000", assertThrows(SQLException.class, () -> c.setAutoCommit(false)).getSQLState());
+			assertTrue(c.getAutoCommit());
+		}
+	}
+
 	@AfterEach
 	public void tearDown() {
 		List<Executable> cleanup=new ArrayList<>();

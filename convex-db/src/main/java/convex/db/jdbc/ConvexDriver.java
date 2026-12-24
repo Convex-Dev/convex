@@ -254,6 +254,8 @@ public class ConvexDriver extends Driver {
 			rootSchema.add(name, schema);
 			calciteConn.setSchema(name);
 		}
+		// Align Avatica's connection properties with ConvexMeta's initial live view.
+		conn.setAutoCommit(true);
 		conn.setReadOnly(readOnly);
 
 		return JdbcErrors.wrap(conn, opening.meta::writeAttempted);

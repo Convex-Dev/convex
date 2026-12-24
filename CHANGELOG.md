@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Report [JDBC transaction support](convex-db/docs/JDBC.md#transaction-support) accurately and reject unsupported isolation levels.
 - Preserve unassigned CVM values on SQL `UPDATE` and reject writes against a changed table definition.
 - Keep earlier rows intact when a multi-row SQL `UPDATE` hits a duplicate key, including inside a transaction.
 - Fork [DLFS file and directory snapshots](convex-dlfs/docs/DLFS_DESIGN.md#live-entries) as writable working copies.
