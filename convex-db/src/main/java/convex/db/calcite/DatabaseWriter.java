@@ -1,0 +1,53 @@
+package convex.db.calcite;
+
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Objects;
+
+import convex.core.data.ACell;
+import convex.core.data.AVector;
+import convex.db.lattice.TableView;
+
+/**
+ * Optional DML capability mounted alongside a database view. Each invocation
+ * represents one SQL statement, including one that matched no rows.
+ * Implementations decide how to identify rows and enforce constraints.
+ */
+@FunctionalInterface
+public interface DatabaseWriter {
+
+	enum Operation { INSERT, UPDATE, DELETE }
+
+	/**
+	 * Complete logical rows in column order. Only INSERT lacks a before row and
+	 * only DELETE lacks an after row. A null cell within a row is SQL NULL.
+	 */
+	record RowChange(AVector<ACell> before, AVector<ACell> after) {}
+
+	/**
+	 * Replayable input. UPDATE targets are zero-based column ordinals in SET
+	 * order, including assignments that preserve the value. Other operations
+	 * have an empty target list.
+	 */
+	record StatementChanges(Operation operation, List<Integer> targetColumns, List<RowChange> rows) {
+		public StatementChanges {
+			Objects.requireNonNull(operation);
+			targetColumns = List.copyOf(targetColumns);
+			rows = List.copyOf(rows);
+		}
+	}
+
+	/**
+	 * Apply all changes atomically to the same state the mounted view reads.
+	 * Check the binding and any constraints against the state being changed.
+	 * On failure leave that state unchanged, even inside a caller-owned draft.
+	 * The caller retains control of its enclosing transaction.
+	 *
+	 * @param table resolved table name
+	 * @param binding immutable definition used to plan and convert these rows
+	 * @param changes typed inputs materialised once by Calcite
+	 * @return affected row count
+	 * @throws SQLException on refusal or failure, with the applicable SQLSTATE
+	 */
+	long apply(String table, TableView.Binding binding, StatementChanges changes) throws SQLException;
+}

@@ -58,10 +58,44 @@ try (var c = ConvexDriver.connect(main); var s = c.createStatement()) {
 }
 ```
 
-Use the same name for the mount and its `ConvexSchema`. A custom view stays
-read-only on a writable connection. A transaction on the standard database
+Use the same name for the mount and its `ConvexSchema`. A view mounted this
+way stays read-only on a writable connection. A transaction on the standard database
 forks only that database. Joining independent components gives no guarantee
 of an atomic snapshot across them.
+
+### Application-owned writes
+
+To grant `INSERT`, `UPDATE` and `DELETE`, pass a
+[`DatabaseWriter`](../src/main/java/convex/db/calcite/DatabaseWriter.java)
+alongside the view. Both must refer to the same working state.
+
+```java
+try (var c = ConvexDriver.connectView("APP", view, writer);
+     var s = c.createStatement()) {
+    int moved = s.executeUpdate("UPDATE items SET item = 3 WHERE owner = 1 AND item = 2");
+}
+```
+
+For an additional schema use `new ConvexSchema(view, writer, "APP")`.
+The application starts, commits or discards its own transaction. JDBC does
+none of these on the application's behalf, including on connection close.
+The writer grants no DDL privileges. A JDBC transaction on a custom view
+remains unsupported.
+
+Calcite calls `writer.apply(table, binding, changes)` once per statement,
+including when no rows matched. The immutable list holds complete typed CVM
+rows before and after each change. INSERT omits the before row and DELETE
+omits the after row. UPDATE includes every assigned column's zero-based
+ordinal, even for `SET item = item`. In this example the writer can use both
+`owner` and `item` to locate the original row and check the new key.
+
+The writer must validate the binding, authority and constraints in its own
+atomic operation. Apply the whole list or leave the working state unchanged,
+so a caller can catch a failure and continue the transaction. A retry can
+reuse the list. The memory cost is proportional to the statement's affected
+rows. A JDBC batch of separate statements still has separate calls.
+See [DatabaseWriterTest](../src/test/java/convex/db/calcite/DatabaseWriterTest.java)
+for a component using a composite key and a private draft.
 
 ## URL Format
 

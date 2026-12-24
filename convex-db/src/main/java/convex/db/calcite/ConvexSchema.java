@@ -15,12 +15,13 @@ import convex.db.lattice.SQLSchema;
 
 /**
  * Calcite schema over a {@link DatabaseView}. A standard {@link SQLDatabase}
- * also supplies transactions, DML and DDL.
+ * also supplies transactions, DML and DDL. A custom mount can grant DML explicitly.
  */
 public class ConvexSchema extends AbstractSchema {
 
 	private final SQLDatabase database;
 	private final DatabaseView view;
+	private final DatabaseWriter writer;
 	private final String name;
 
 	/**
@@ -32,6 +33,7 @@ public class ConvexSchema extends AbstractSchema {
 	public ConvexSchema(SQLDatabase database, String name) {
 		this.database = database;
 		this.view = database.tables();
+		this.writer = database.isReadOnly() ? null : new SQLDatabaseWriter(database);
 		this.name = Objects.requireNonNull(name);
 	}
 
@@ -39,6 +41,15 @@ public class ConvexSchema extends AbstractSchema {
 	public ConvexSchema(DatabaseView view, String name) {
 		this.database = null;
 		this.view = Objects.requireNonNull(view);
+		this.writer = null;
+		this.name = Objects.requireNonNull(name);
+	}
+
+	/** Mounts reads and statement writes over the same application-controlled state. */
+	public ConvexSchema(DatabaseView view, DatabaseWriter writer, String name) {
+		this.database = null;
+		this.view = Objects.requireNonNull(view);
+		this.writer = Objects.requireNonNull(writer);
 		this.name = Objects.requireNonNull(name);
 	}
 
@@ -48,7 +59,7 @@ public class ConvexSchema extends AbstractSchema {
 	}
 
 	/**
-	 * Gets the underlying SQLDatabase, or null for a custom read view.
+	 * Gets the underlying SQLDatabase, or null for a custom mount.
 	 *
 	 * @return The SQLDatabase backing this schema
 	 */
@@ -56,7 +67,12 @@ public class ConvexSchema extends AbstractSchema {
 		return database;
 	}
 
-	/** Refuses SQL writes before evaluating rows or changing the catalogue. */
+	DatabaseWriter requireWriter() {
+		if (writer == null) throw new RuntimeException(new java.sql.SQLException("Database binding is read-only", "25006"));
+		return writer;
+	}
+
+	/** Changes to the catalogue require a writable standard database. */
 	public void requireWritable() {
 		if (database == null || database.isReadOnly()) {
 			throw new RuntimeException(new java.sql.SQLException("Database binding is read-only", "25006"));

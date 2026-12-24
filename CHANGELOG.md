@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Grant [SQL writes on a custom database view](convex-db/docs/JDBC.md#application-owned-writes) while keeping transactions under application control.
 - [Look up and enumerate validated node advertisements and principal publications](convex-p2p/docs/DISCOVERY.md#reading-and-observing-peers) from a live lattice or a snapshot.
 - Choose [who may read, receive updates and push values](convex-peer/docs/LATTICE_NETWORKING.md#group-access-policy) for each lattice replication group.
 - [Pull or push a lattice subtree](convex-peer/docs/LATTICE_NETWORKING.md#replicating-a-root-or-a-path) from a node's published view or a standalone client.

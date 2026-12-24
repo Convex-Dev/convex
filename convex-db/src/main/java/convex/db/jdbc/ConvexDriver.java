@@ -22,6 +22,7 @@ import convex.core.store.AStore;
 import convex.core.util.Shutdown;
 import convex.db.ConvexDB;
 import convex.db.calcite.ConvexSchema;
+import convex.db.calcite.DatabaseWriter;
 import convex.db.calcite.ConvexPrepare;
 import convex.db.calcite.ConvexLogicalTableModifyRule;
 import convex.db.calcite.ConvexTableModifyRule;
@@ -196,6 +197,16 @@ public class ConvexDriver extends Driver {
 	 */
 	public static Connection connectView(String name, DatabaseView view) throws SQLException {
 		Connection conn = new ConvexDriver().open(new ConvexSchema(view, name), IdentifierPolicy.UPPER, true, null);
+		if (conn == null) throw new SQLException("Failed to create connection");
+		return conn;
+	}
+
+	/**
+	 * Opens a custom database for reads and DML. The application owns the active
+	 * draft and its publication. JDBC transactions and DDL are unavailable.
+	 */
+	public static Connection connectView(String name, DatabaseView view, DatabaseWriter writer) throws SQLException {
+		Connection conn = new ConvexDriver().open(new ConvexSchema(view, writer, name), IdentifierPolicy.UPPER, false, null);
 		if (conn == null) throw new SQLException("Failed to create connection");
 		return conn;
 	}

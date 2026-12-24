@@ -132,13 +132,8 @@ public class ConvexTableModify extends TableModify implements EnumerableRel {
 		int[] indices = new int[updateCols.size()];
 		for (int i = 0; i < updateCols.size(); i++) {
 			String updateCol = updateCols.get(i);
-			int idx = -1;
-			for (int j = 0; j < fieldNames.size(); j++) {
-				if (fieldNames.get(j).equalsIgnoreCase(updateCol)) {
-					idx = j;
-					break;
-				}
-			}
+			int idx = getCatalogReader().nameMatcher().indexOf(fieldNames, updateCol);
+			if (idx < 0) throw new IllegalArgumentException("Unknown UPDATE column " + updateCol);
 			indices[i] = idx;
 		}
 		return indices;
