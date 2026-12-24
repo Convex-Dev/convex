@@ -274,6 +274,37 @@ desired social-owner slots. It never bootstraps from an unrestricted full root.
 A node joining an established network therefore obtains its follow-filtered view
 without waiting for another publication or periodic root announcement.
 
+#### Convex DID peers
+
+An embedding can opt into [account and CNS resolution](../convex-core/docs/CNS.md#computed-did-records).
+Here `state` supplies a locally available, authenticated CVM snapshot for the
+chosen network on each lookup. The resolver is installed before launch.
+
+```java
+node.didResolver(DIDResolver.byMethod(Map.of(
+    "key", DIDResolver.KEY,
+    "web", new DIDWebResolver(),
+    "convex", DIDConvex.resolver(state::get))));
+node.launch();
+var connection = node.connect(new PeerName(URI.create("did:convex:id.2"), null));
+```
+
+The peer proves one of the resolved authentication keys. Supply an expected
+key in place of `null` to narrow the choice. Publish a `ConvexLatticeNode`
+service in the registry document or supply a known transport for the key.
+Refreshing state affects subsequent lookups. It does not close an existing
+connection or erase previously accepted data.
+
+Application ownership is a separate decision. Pass a
+`DIDKeyAuthorizer.forState(snapshot, trustedNames)` policy to `P2PNode.create`
+for social owners. In a long-running node, supply a forwarding authoriser
+and replace its snapshot atomically outside merges when authority changes.
+The [two-node test](src/test/java/convex/p2p/P2PConvexDIDTest.java) discovers
+a node by a registry document, receives a post signed by a separate account
+and checks that a new connection fails after the node DID is deactivated.
+
+#### Outbound-only nodes
+
 For a node behind NAT, give `P2PNode` a local-only transport configuration. Its
 `NodeDirectory` signs and publishes NodeInfo with an empty `:transports` vector, so
 other nodes know its identity without trying to dial it. The node's authenticated

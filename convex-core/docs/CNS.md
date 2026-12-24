@@ -115,6 +115,58 @@ The migration PR must flip the pinned assertions in `CNSTest` when running again
 leave the genesis replay hash untouched. It should land before v1 is scheduled on any
 network.
 
+## Computed DID records
+
+The [lab DID registry](../src/main/cvx/convex/lab/did.cvx) exposes a read-only
+CNS node at `[@convex.did :ids]`. A namespace owner can use it as the child of
+any record. In a fresh test state, governance can mount it under `id` with
+
+```clojure
+(*registry*/create 'id nil *address* nil [@convex.did :ids])
+```
+
+Once `(call @convex.did (create))` allocates record 1, `@id.1` resolves to
+`[@convex.did 1]`. The node computes the value and controller on each read.
+Use the record's own operations, such as `(call @id.1 (authorise #{#11}))`,
+to change it. Ordinary CNS names elsewhere can also point to this reference.
+The parent can replace the mount. The registry retains deactivated records.
+
+`Init.createTestState` installs the lab actor. Standard genesis installs neither
+the actor nor the namespace. An existing network needs an authorised deployment
+and a CNS binding for `convex.did` before using registry records.
+
+### Resolving a DID in Java
+
+Supply an authenticated `State` for the intended network. [CAD043](https://docs.convex.world/docs/cad/did)
+defines the binding and authentication rules. A state can come from a local
+consensus peer. Resolution has no default network or freshness policy.
+
+```java
+AString did = Strings.create("did:convex:id.1");
+DIDResolution result = DIDConvex.resolve(state, did);
+if (result.getDocument() != null) {
+    var keys = DIDDocuments.authenticationKeys(result.getDocument());
+}
+```
+
+Check `isDeactivated()` and `getErrorType()` when no document is returned.
+A resolved document can have no usable key. To verify signatures against a
+specific set of trusted names, build `DIDVerifier.forState(state, names)`.
+For signed lattice owners, use `DIDKeyAuthorizer.forState(state, names)`.
+Both load those names once and also handle account DIDs and `did:key`.
+Replace the snapshot when the trusted state changes. The single-argument
+overloads continue to exclude CNS names.
+
+An authorised account's key and an independent method in the stored document
+can each grant authentication. To revoke a key, withdraw every grant.
+Stored methods need an explicit `authentication` relationship and a controller
+matching the subject DID. Using another name for the record does not rewrite
+the stored method's controller to that name. A peer's `did:web` presentation
+adapts local method references for the same subject.
+
+See [connecting P2P nodes](../../convex-p2p/README.md#convex-did-peers) for
+transport authentication and application ownership.
+
 ## User namespaces
 
 CAD014 plans `user`, `id`, `app`, `lab` and `peer` root namespaces. These need no

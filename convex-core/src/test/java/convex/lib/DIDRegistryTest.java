@@ -164,9 +164,24 @@ public class DIDRegistryTest extends ACVMTest {
 		// invalid argument types
 		Assertions.assertArgumentError(step(ctx,"(call did (update id :not-a-string))"));
 		Assertions.assertArgumentError(step(ctx,"(call did (authorise id [:not :a :set]))"));
+		Assertions.assertArgumentError(step(ctx,"(call did (authorise id #{:not-an-address}))"));
+		Assertions.assertArgumentError(step(ctx,"(call did (authorise id #{#99999999}))"));
 
 		// non-existent DID
 		Assertions.assertStateError(step(ctx,"(call did (update 999999999 \"{}\"))"));
+	}
+
+	@Test public void testComputedNamespace() {
+		Context ctx=exec(context(),"(def id (call did (create)))");
+		var target=Vectors.of(DID,ctx.getResult());
+		assertEquals(target,eval(ctx,"(first (call [did :ids] (cns-read \"1\")))"));
+		for (String segment:new String[]{"0","01","-1","2","","1a","12345678901234567890"}) {
+			assertNull(eval(ctx,"(call [did :ids] (cns-read \""+segment+"\"))"));
+		}
+		Assertions.assertTrustError(step(ctx,"(call [did :ids] (cns-write \"1\" [#11 #11 nil nil]))"));
+		Assertions.assertTrustError(step(ctx,"(call [did :ids] (change-control *address*))"));
+		ctx=exec(ctx,"(call did (deactivate id))");
+		assertEquals(target,eval(ctx,"(first (call [did :ids] (cns-read \"1\")))"));
 	}
 
 	@Test public void testChangeControlValidation() {

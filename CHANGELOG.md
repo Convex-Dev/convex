@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [Resolve Convex account and CNS identities](convex-core/docs/CNS.md#computed-did-records) for P2P connections and signed publications from an application’s trusted network state.
 - Grant [SQL writes on a custom database view](convex-db/docs/JDBC.md#application-owned-writes) while keeping transactions under application control.
 - [Look up and enumerate validated node advertisements and principal publications](convex-p2p/docs/DISCOVERY.md#reading-and-observing-peers) from a live lattice or a snapshot.
 - Choose [who may read, receive updates and push values](convex-peer/docs/LATTICE_NETWORKING.md#group-access-policy) for each lattice replication group.

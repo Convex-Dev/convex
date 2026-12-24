@@ -67,6 +67,20 @@ public interface DIDVerifier {
 	}
 
 	/**
+	 * As {@link #forState(State)}, also trusting the given CNS DIDs in this
+	 * snapshot. Any of the subject's current authentication keys may sign.
+	 */
+	static DIDVerifier forState(State state,Iterable<AString> names) {
+		var keys=DIDConvex.bindings(state,names);
+		return forState(state).or((did,message,signature) -> {
+			var allowed=keys.get(did);
+			if (allowed==null) return false;
+			for (AccountKey key:allowed) if (verifyWithKey(key,message,signature)) return true;
+			return false;
+		});
+	}
+
+	/**
 	 * Compose this verifier with a fallback: accept iff either accepts. A left-hand
 	 * verifier that throws is treated as {@code false}, so it cannot block the fallback;
 	 * a failure of the JVM itself propagates.

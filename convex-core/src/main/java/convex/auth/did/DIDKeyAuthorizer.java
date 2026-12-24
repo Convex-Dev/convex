@@ -47,6 +47,18 @@ public interface DIDKeyAuthorizer {
 	}
 
 	/**
+	 * As {@link #forState(State)}, also trusting the given CNS DIDs in this
+	 * snapshot. Resolves them once, outside merges. Rebuild on a state change.
+	 */
+	static DIDKeyAuthorizer forState(State state,Iterable<AString> names) {
+		var keys=DIDConvex.bindings(state,names);
+		return forState(state).or((did,key) -> {
+			var allowed=keys.get(did);
+			return allowed!=null && allowed.contains(key);
+		});
+	}
+
+	/**
 	 * Builds an authoriser from authenticated {@code alsoKnownAs} aliases.
 	 * A {@code did:key} alias authorises exactly the key encoded by that alias;
 	 * aliases never rewrite or equate the subject DID itself.
@@ -136,7 +148,7 @@ public interface DIDKeyAuthorizer {
 		String s=did.toString();
 		if (!s.startsWith("did:convex:")) return null;
 		try {
-			Address address=Address.parse(s.substring("did:convex:".length()));
+			Address address=DIDConvex.accountAddress(s.substring("did:convex:".length()));
 			if (address==null) return null;
 			AccountStatus account=state.getAccount(address);
 			return (account==null)?null:account.getAccountKey();

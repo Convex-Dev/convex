@@ -53,6 +53,33 @@ public final class DIDDocuments {
 
 	private DIDDocuments() {}
 
+	// In a web presentation only references to this exact native subject move
+	// with it. A different controller or a different CNS name remains foreign.
+	static AMap<AString,ACell> presentMethods(AMap<AString,ACell> doc,AString subject,AString web) {
+		doc=presentField(doc,VERIFICATION_METHOD,subject,web);
+		for (AString field:RELATIONSHIPS) doc=presentField(doc,field,subject,web);
+		return doc;
+	}
+
+	private static AMap<AString,ACell> presentField(AMap<AString,ACell> doc,AString field,AString subject,AString web) {
+		if (doc.get(field)==null) return doc;
+		AVector<ACell> entries=items(doc.get(field));
+		String prefix=subject+"#";
+		for (long i=0;i<entries.count();i++) {
+			ACell entry=entries.get(i);
+			AMap<AString,ACell> method=RT.ensureMap(entry);
+			AString id=RT.ensureString(method==null?entry:method.get(ID));
+			if (id!=null && id.toString().startsWith(prefix)) {
+				AString ref=web.append(id.toString().substring(prefix.length()-1));
+				if (method==null) entry=ref;
+				else method=method.assoc(ID,ref);
+			}
+			if (method!=null && subject.equals(method.get(CONTROLLER))) method=method.assoc(CONTROLLER,web);
+			entries=entries.assoc(i,method==null?entry:method);
+		}
+		return doc.assoc(field,entries);
+	}
+
 	/**
 	 * Checks what the readers here rely on: the document has an {@code id}, and no two
 	 * verification methods or services share an id. DID Core requires consumers to
@@ -180,7 +207,7 @@ public final class DIDDocuments {
 	}
 
 	/** A value that DID Core allows as one item or a set of items, as a vector. */
-	private static AVector<ACell> items(ACell value) {
+	static AVector<ACell> items(ACell value) {
 		if (value==null) return Vectors.empty();
 		AVector<ACell> vector=RT.ensureVector(value);
 		return (vector!=null)?vector:Vectors.of(value);
