@@ -2,6 +2,7 @@ package convex.db.lattice;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import convex.core.data.ABlob;
@@ -181,9 +182,13 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	 * @param schema Column definitions
 	 * @param version Format version
 	 */
-	public record Binding(AVector<AVector<ACell>> schema, long version) {
+	public record Binding(AVector<AVector<ACell>> schema, long version) implements TableView.Binding {
+
+		@Override
+		public List<Integer> primaryKey() { return List.of(0); }
 
 		/** The column names, in column order. */
+		@Override
 		public String[] columnNames() {
 			String[] result = new String[(int) schema.count()];
 			for (int i = 0; i < result.length; i++) {
@@ -193,6 +198,7 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 		}
 
 		/** The column types, with precision and scale, in column order. */
+		@Override
 		public ConvexColumnType[] columnTypes() {
 			ConvexColumnType[] result = new ConvexColumnType[(int) schema.count()];
 			for (int i = 0; i < result.length; i++) {
@@ -207,11 +213,43 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	 *
 	 * @return Schema and version, or null if the table is absent or dropped
 	 */
-	@SuppressWarnings("unchecked")
 	public Binding getBinding() {
-		AVector<ACell> state = cursor().getOrDefault(null);
+		return binding(cursor().getOrDefault(null));
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Binding binding(AVector<ACell> state) {
 		if (!isLiveState(state)) return null;
 		return new Binding((AVector<AVector<ACell>>) state.get(POS_SCHEMA), getVersion(state));
+	}
+
+	/** Capture the definition and rows together, even if the live cursor changes during a scan. */
+	@SuppressWarnings("unchecked")
+	TableView view(AString name) {
+		AVector<ACell> state = cursor().getOrDefault(null);
+		Binding binding = binding(state);
+		if (binding == null) return null;
+		SQLSchema.checkVersion(name, binding.version());
+		return new ReadView(binding, (Index<ABlob, AVector<ACell>>) state.get(POS_ROWS), rowCount(state));
+	}
+
+	private record ReadView(SQLTable.Binding definition, Index<ABlob, AVector<ACell>> rows, long count)
+			implements TableView.Keyed {
+		@Override public SQLTable.Binding getBinding() { return definition; }
+		@Override public long getRowCount() { return count; }
+
+		@Override
+		public void forEachRow(Consumer<AVector<ACell>> action) {
+			if (rows == null) return;
+			rows.forEach((key, row) -> {
+				if (SQLRow.isLive(row)) action.accept(SQLRow.getValues(row));
+			});
+		}
+
+		@Override
+		public AVector<ACell> selectByKey(ACell key) {
+			return SQLSchema.selectByKey(rows, key);
+		}
 	}
 
 	/**
@@ -259,11 +297,14 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	 * Gets the number of live (non-tombstone) rows. O(1).
 	 */
 	public long getRowCount() {
-		AVector<ACell> state = cursor().getOrDefault(null);
+		return rowCount(cursor().getOrDefault(null));
+	}
+
+	private static long rowCount(AVector<ACell> state) {
 		if (state == null) return 0;
 		if (state.count() <= POS_LIVE_COUNT) {
 			// Legacy state vector without liveCount — fall back to Index.count()
-			Index<ABlob, AVector<ACell>> rows = getRows();
+			Index<?, ?> rows = (Index<?, ?>) state.get(POS_ROWS);
 			return (rows != null) ? rows.count() : 0;
 		}
 		CVMLong lc = (CVMLong) state.get(POS_LIVE_COUNT);

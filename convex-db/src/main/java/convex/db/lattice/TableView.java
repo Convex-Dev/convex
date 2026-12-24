@@ -1,0 +1,45 @@
+package convex.db.lattice;
+
+import java.util.List;
+import java.util.function.Consumer;
+
+import convex.core.data.ACell;
+import convex.core.data.AVector;
+import convex.db.calcite.ConvexColumnType;
+
+/**
+ * Logical rows and metadata from one state of a table. All access paths must
+ * expose the same visible rows. No particular storage layout or order is required.
+ */
+public interface TableView {
+
+	/**
+	 * Immutable plan identity. Equal bindings must have interchangeable column
+	 * definitions, keys and value semantics. Do not capture a cursor or caller here.
+	 */
+	interface Binding {
+		/** Column names in row order. */
+		String[] columnNames();
+
+		/** Logical column types in row order. */
+		ConvexColumnType[] columnTypes();
+
+		/** Zero-based primary key columns in key order, or empty if none declared. */
+		default List<Integer> primaryKey() { return List.of(); }
+	}
+
+	/** Definition against which a query can be planned. */
+	Binding getBinding();
+
+	/** Visits each visible row once, in unspecified order. */
+	void forEachRow(Consumer<AVector<ACell>> action);
+
+	/** Visible row count for planning, or a negative value if unknown. */
+	default long getRowCount() { return -1; }
+
+	/** Optional point lookup for a declared single-column primary key. */
+	interface Keyed extends TableView {
+		/** The visible row with this logical key, or null if absent. */
+		AVector<ACell> selectByKey(ACell key);
+	}
+}

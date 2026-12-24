@@ -56,7 +56,7 @@ import convex.lattice.fs.DLFSView;
  * the tables. The application supplies the clock; how it orders a writer's writes, for
  * example strictly increasing stamps, is the application's policy.
  */
-public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AString, AVector<ACell>>> {
+public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AString, AVector<ACell>>> implements DatabaseView {
 
 	private final Supplier<CVMLong> clock;
 
@@ -141,6 +141,12 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 		return new SQLTable(entry(name), clock);
 	}
 
+	@Override
+	public TableView getTableView(String name) {
+		AString key = Strings.create(name);
+		return table(key).view(key);
+	}
+
 	// ========== Internal Helpers ==========
 
 	/**
@@ -166,12 +172,15 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 		SQLTable table = getTable(name);
 		if (table == null || !table.isLive()) return null;
 		// Never read or write a table of an unknown format version as if it were another
-		long version = table.getVersion();
+		checkVersion(name, table.getVersion());
+		return table;
+	}
+
+	static void checkVersion(AString name, long version) {
 		if (!SQLTable.isSupportedVersion(version)) {
 			throw new IllegalStateException("Table '" + name + "' uses format version " + version
 				+ ", which this version of Convex DB cannot read or write");
 		}
-		return table;
 	}
 
 	/** Convenience overload. */
@@ -424,9 +433,11 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 		SQLTable table = getLiveTable(tableName);
 		if (table == null) return null;
 
-		Index<ABlob, AVector<ACell>> rows = table.getRows();
-		if (rows == null) return null;
+		return selectByKey(table.getRows(), primaryKey);
+	}
 
+	static AVector<ACell> selectByKey(Index<ABlob, AVector<ACell>> rows, ACell primaryKey) {
+		if (rows == null) return null;
 		ABlob key = toKey(primaryKey);
 		if (key == null) return null;
 		AVector<ACell> row = rows.get(key);
@@ -475,6 +486,7 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 	 *
 	 * @return Array of table names
 	 */
+	@Override
 	public String[] getTableNames() {
 		Index<AString, AVector<ACell>> store = cursor().getOrDefault(null);
 		if (store == null) return new String[0];
