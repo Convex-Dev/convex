@@ -129,10 +129,20 @@ preferred recipient. Never substitute the principal key for a missing contact.
 uses an application-specific `:contact` in each principal's signed offer.
 The reader checks the named node's advertisement and sends to the chosen
 node key with `node.sendPrivateMessage(nodeKey, value)`. Routing can use a
-relay. The destination node can read the message. Protect principal-only
-content separately and check authority for each operation. A reply signed
-by the node establishes who sent it at the node level. It cannot establish
-that the principal signed the reply.
+relay. The destination node can read the message. In this example the
+principal designates that node for **receipt**.
+
+For **delivery** through a community hub, keep the intended recipient as
+the destination and use the hub as a relay. If the hub itself is the
+destination of a private point message, it can read the value you send.
+Only send it content already protected for the intended recipient.
+Never change who can read a message just because a route failed.
+
+These [contact roles](https://docs.convex.world/docs/cad/p2p_discovery#delivery-and-receipt)
+have no standard fields yet. Delivery is best effort. A `true` result from
+`sendPrivateMessage` means only that the first hop accepted the message.
+A reply signed by the destination node identifies that node. Check its
+authority to act for the principal separately for each operation.
 
 On a live view, `setIdentity` writes signed data into the host's working state.
 On a draft, call `draft.sync()` to reconcile with its parent first. To publish
