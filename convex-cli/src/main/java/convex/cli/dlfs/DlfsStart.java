@@ -40,6 +40,7 @@ import convex.net.PeerName;
 import convex.net.PeerResolver;
 import convex.node.NodeConfig;
 import convex.node.LatticeNode;
+import convex.node.LatticeGroupPolicy;
 import convex.node.LatticePropagator;
 import convex.node.LatticePropagatorConfig;
 import picocli.CommandLine.Command;
@@ -165,7 +166,7 @@ public class DlfsStart extends ACommand {
 			if (serveInbound) {
 				node.serveAllInbound(propagator);
 				// Gossip with any node that connects and proves its key: it can read this view anyway
-				propagator.setChallengerAdmission(key -> true);
+				propagator.setPolicy(LatticeGroupPolicy.PUBLIC);
 			}
 		} catch (RuntimeException e) {
 			// Nothing is launched yet, so closing the host and the store is enough

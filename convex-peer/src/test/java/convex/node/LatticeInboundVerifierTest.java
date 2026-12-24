@@ -1,6 +1,7 @@
 package convex.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.AccountKey;
 import convex.core.message.AConnection;
+import convex.core.message.ChallengeSigner;
 import convex.core.message.Message;
 import convex.core.store.MemoryStore;
 
@@ -31,6 +33,31 @@ public class LatticeInboundVerifierTest {
 		@Override public boolean isClosed() { return closed; }
 		@Override public void close() { closed=true; }
 		@Override public long getReceivedCount() { return 0; }
+	}
+
+	@Test
+	public void explicitRouteSharesAReadersPendingProof() throws Exception {
+		var local=ChallengeSigner.create(AKeyPair.generate(),Message.LATTICE_PEER_CHALLENGE_CONTEXT);
+		var remote=ChallengeSigner.create(AKeyPair.generate(),Message.LATTICE_PEER_CHALLENGE_CONTEXT);
+		var verifier=new LatticeInboundVerifier(() -> local);
+		var key=remote.getAccountKey();
+		var connection=new NodeServerTest.ScriptedPeer(null);
+		try (var store=new MemoryStore(); var owner=new LatticePropagator(store)) {
+			owner.setPolicy(LatticeGroupPolicy.CLOSED.withAuthentication(key::equals));
+			verifier.maybeStart(connection,owner,key,false);
+			var challenge=connection.requests.poll(5,TimeUnit.SECONDS);
+			assertNotNull(challenge);
+			var upgraded=owner.getConnectionManager().whenInboundConnectionUpgraded(key);
+			verifier.maybeStart(connection,owner,key);
+			challenge.withConnection(connection).respondToChallenge(remote);
+			var answer=connection.result(challenge.getRequestID()).get(5,TimeUnit.SECONDS);
+			assertTrue(connection.completeRequest(Message.createResult(answer).withConnection(connection)));
+			assertEquals(connection,upgraded.get(5,TimeUnit.SECONDS));
+			assertTrue(connection.requests.isEmpty());
+			assertEquals(0,owner.getConnectionManager().broadcast(Message.createPing(1)));
+		} finally {
+			verifier.close();
+		}
 	}
 
 	@Test

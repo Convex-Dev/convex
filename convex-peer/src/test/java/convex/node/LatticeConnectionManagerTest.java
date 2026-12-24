@@ -103,6 +103,45 @@ public class LatticeConnectionManagerTest {
 		assertEquals(16,manager.getConnectionCount());
 	}
 
+	@Test public void testGroupPolicyFiltersBroadcastsByProvenKey() throws Exception {
+		var group=new LatticePropagator(manager.getStore(),manager);
+		var sender=AKeyPair.generate().getAccountKey();
+		var reader=AKeyPair.generate().getAccountKey();
+		var unverified=AKeyPair.generate().getAccountKey();
+		var received=new ArrayList<Message>();
+		var outbound=new StubPeer(sender) {
+			@Override public boolean trySend(Message m) { received.add(m); return true; }
+		};
+		manager.addPeer(sender,outbound).get(5,TimeUnit.SECONDS);
+		manager.addPeer(unverified,new StubPeer(null)).get(5,TimeUnit.SECONDS);
+		var incoming=new ArrayList<Message>();
+		var inbound=new StubInbound() {
+			@Override public boolean trySendMessage(Message m) { incoming.add(m); return true; }
+		};
+		inbound.setTrustedKey(reader);
+		manager.upgradeInboundConnection(inbound).get(5,TimeUnit.SECONDS);
+		var messages=java.util.List.of(Message.createPing(1),Message.createPing(2));
+		var policy=LatticeGroupPolicy.members(k -> !reader.equals(k));
+		assertFalse(policy.allowsUpdates(null));
+		group.setPolicy(policy);
+		assertEquals(1,manager.broadcastSequence(messages));
+		assertEquals(messages,received);
+		assertTrue(incoming.isEmpty());
+		var failure=new IllegalStateException("policy lookup");
+		group.setPolicy(policy.withUpdates(key -> {
+			if (sender.equals(key)) throw failure;
+			return reader.equals(key);
+		}));
+		assertEquals(1,manager.broadcast(messages.get(0)));
+		assertEquals(1,manager.broadcastSequence(messages));
+		assertSame(failure,group.getStatus().lastFailure().cause());
+		assertEquals(3,incoming.size());
+		assertEquals(messages,received);
+		group.setPolicy(LatticeGroupPolicy.CLOSED);
+		assertEquals(0,manager.broadcast(messages.get(0)));
+		assertEquals(0,manager.broadcastSequence(messages));
+	}
+
 	@Test public void testDirectedActivityAddsSlotsButBroadcastDoesNot() {
 		manager.setPeerTargets(2,1);
 		for (int i=0;i<10;i++) candidate(i);

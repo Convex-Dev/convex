@@ -16,6 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import convex.api.Convex;
+import convex.core.ErrorCodes;
 import convex.core.Result;
 import convex.core.cpos.CPoSConstants;
 import convex.core.crypto.AKeyPair;
@@ -25,8 +26,6 @@ import convex.core.data.AVector;
 import convex.core.data.Blob;
 import convex.core.data.Cells;
 import convex.core.data.Format;
-import convex.core.data.Hash;
-import convex.core.data.Ref;
 import convex.core.data.Vectors;
 import convex.core.exceptions.BadFormatException;
 import convex.core.exceptions.ResultException;
@@ -104,7 +103,6 @@ public class LatticePropagator implements Closeable {
 	private ChallengeSigner transportSigner;
 	private Predicate<Message> applicationMessageHandler;
 	private InboundLatticeListener inboundLatticeListener;
-	private Predicate<AccountKey> challengerAdmission;
 	private volatile LatticeGroupPolicy policy=LatticeGroupPolicy.DEFAULT;
 
 	/** Background publication worker. */
@@ -224,6 +222,7 @@ public class LatticePropagator implements Closeable {
 		connectionManager.setInboundMessageLimits(
 			config.getMaxMessageSize(),config.getMaxTrustedMessageSize());
 		connectionManager.setDataRequestLimit(config.getMaxDataRequests());
+		connectionManager.bindGroup(this,store);
 	}
 
 	/**
@@ -368,7 +367,6 @@ public class LatticePropagator implements Closeable {
 			endpoint.setTransportSigner(transportSigner);
 			endpoint.setApplicationMessageHandler(applicationMessageHandler);
 			endpoint.setInboundLatticeListener(inboundLatticeListener);
-			endpoint.setChallengerAdmission(challengerAdmission);
 		}
 	}
 
@@ -436,13 +434,47 @@ public class LatticePropagator implements Closeable {
 
 	/**
 	 * Replaces this group's access policy, including for established connections.
-	 * A push in flight is checked against the current policy before merge. Data
-	 * already acquired into the serving store may remain there.
+	 * Decisions apply to subsequent reads and broadcasts. A push in flight is
+	 * checked again before merge. Already queued sends and acquired cells may
+	 * remain. Changing policy alone never initiates a handshake or creates a route.
 	 *
 	 * @param policy new policy, or {@link LatticeGroupPolicy#DEFAULT} to restore the default
 	 */
-	public void setPolicy(LatticeGroupPolicy policy) {
+	public synchronized void setPolicy(LatticeGroupPolicy policy) {
 		this.policy=java.util.Objects.requireNonNull(policy);
+	}
+
+	/** Null permits the read. Both query and hash serving use this same decision. */
+	Result readRefusal(AConnection connection) {
+		try {
+			if (policy.allowsRead(connection==null ? null : connection.getTrustedKey())) return null;
+		} catch (Throwable e) {
+			Utils.checkRequestFailure(e);
+			recordFailure("read policy",e);
+			return Result.error(ErrorCodes.EXCEPTION,"Read policy failed");
+		}
+		return Result.error(ErrorCodes.TRUST,"Lattice read refused");
+	}
+
+	/** A failure for one recipient must not stop publication to the others. */
+	boolean allowsUpdates(AccountKey key) {
+		try {
+			return policy.allowsUpdates(key);
+		} catch (Throwable e) {
+			Utils.checkRequestFailure(e);
+			recordFailure("update policy",e);
+			return false;
+		}
+	}
+
+	boolean shouldAuthenticate(AccountKey claimedKey) {
+		try {
+			return policy.shouldAuthenticate(claimedKey);
+		} catch (Throwable e) {
+			Utils.checkRequestFailure(e);
+			recordFailure("authentication policy",e);
+			return false;
+		}
 	}
 
 	/**
@@ -470,24 +502,16 @@ public class LatticePropagator implements Closeable {
 	}
 
 	/**
-	 * Sets which nodes this group gossips with when they connect to it. A node that
-	 * challenges this group over an inbound connection, naming this group's transport
-	 * key, is challenged back if the predicate admits its key; once it proves the key,
-	 * the connection becomes an authenticated outbound route, as with
-	 * {@link #authenticateInboundRoute}. A challenge naming no key, which a node
-	 * dialling an endpoint sends first, is answered but admits nothing. Admission
-	 * spends this group's bandwidth on the node; it grants no trust in what it sends.
-	 *
-	 * <p><b>API note:</b> This method is provisional until a group has one policy for
-	 * who may read its view, receive its updates and send it values (#823).</p>
+	 * Selects which challengers to authenticate. A verified connection becomes
+	 * a return route automatically only when the group permits updates.
 	 *
 	 * @param admission keys to admit, or {@code null} to admit none, the default
+	 * @deprecated Use {@link LatticeGroupPolicy#withAuthentication} together with
+	 * {@link #setPolicy}. A subsequent policy replaces this decision too.
 	 */
-	public void setChallengerAdmission(Predicate<AccountKey> admission) {
-		synchronized (writeLock) {
-			this.challengerAdmission=admission;
-			if (endpoint!=null) endpoint.setChallengerAdmission(admission);
-		}
+	@Deprecated
+	public synchronized void setChallengerAdmission(Predicate<AccountKey> admission) {
+		setPolicy(policy.withAuthentication(admission==null ? key -> false : admission));
 	}
 
 	/**
@@ -1418,9 +1442,6 @@ public class LatticePropagator implements Closeable {
 
 	// ========== Pull (Fetch from Peers) ==========
 
-	/** How long a pull waits for the cells a partial reply left missing. */
-	private static final long PULL_ACQUIRE_TIMEOUT_MS = 30_000;
-
 	/**
 	 * Pulls the latest lattice value from a specific peer into this propagator's store.
 	 *
@@ -1474,60 +1495,8 @@ public class LatticePropagator implements Closeable {
 		if (peer == null) {
 			return CompletableFuture.failedFuture(new IllegalArgumentException("Peer cannot be null"));
 		}
-		return connectionManager.withPeer(peer.getVerifiedPeer(),!background,() -> acquirePath(peer,path));
-	}
-
-	private CompletableFuture<ACell> acquirePath(Convex peer,ACell[] path) {
-		if (!peer.isConnected()) {
-			return CompletableFuture.failedFuture(new PeerConnectionException("Peer is not connected"));
-		}
-		AVector<?> queryPayload = Vectors.create(
-				MessageTag.LATTICE_QUERY, null, Vectors.create(path));
-		Message queryMessage = Message.create(MessageType.LATTICE_QUERY, queryPayload);
-
-		// A large value comes back as a partial reply (root plus direct branches,
-		// possibly preceded by DATA chunks). It must decode against this store so
-		// missing branches resolve lazily and the acquire fallback can complete it.
-		if (peer.getStore() == null) peer.setStore(store);
-
-		// The client's request times out and reports a closed connection as a result.
-		// The reply arrives on a transport thread, which must not do store work.
-		return peer.request(queryMessage)
-			.thenComposeAsync(result -> acquireReply(peer,result),ThreadUtils.getVirtualExecutor());
-	}
-
-	/**
-	 * Stores a pull reply's value locally. A complete reply is persisted directly. A
-	 * partial reply (root only, or root after DATA chunks) is completed by acquiring
-	 * from the peer: any cells the reply or its chunks staged in the store are found
-	 * there and not fetched again. Completeness is checked first, so that a partial
-	 * reply is completed by acquiring rather than refused by persisting.
-	 *
-	 * <p>Either way the value ends persisted, never announced.</p>
-	 */
-	private CompletableFuture<ACell> acquireReply(Convex peer,Result result) {
-		if (result.isError()) return CompletableFuture.failedFuture(new ResultException(result));
-		ACell receivedValue = result.getValue();
-		if (receivedValue == null) return CompletableFuture.completedFuture(null);
-
-		HashSet<Hash> missing = new HashSet<>();
-		Ref.get(receivedValue).findMissing(missing, 1);
-		if (!missing.isEmpty()) {
-			return peer.<ACell>acquire(Hash.get(receivedValue), store)
-				.orTimeout(PULL_ACQUIRE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-		}
-		try {
-			// Not announced: the value has not been through this node's merge, and
-			// announcing it would mark its cells as already shared, leaving them out of
-			// the novelty of this node's next publication.
-			return CompletableFuture.completedFuture(Cells.persistReceived(receivedValue, store));
-		} catch (BadFormatException e) {
-			// The peer's reply is not a valid value: an outcome of the pull, not a fault
-			return CompletableFuture.failedFuture(e);
-		} catch (IOException e) {
-			// This node's own store failed: a fault, not an outcome of the pull
-			return CompletableFuture.failedFuture(new StoreException("Unable to store a pulled lattice value", e));
-		}
+		return connectionManager.withPeer(peer.getVerifiedPeer(),!background,
+			() -> LatticeTransfer.pullPath(peer,store,path));
 	}
 
 	/**

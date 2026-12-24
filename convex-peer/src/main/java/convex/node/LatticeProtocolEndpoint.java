@@ -104,7 +104,6 @@ final class LatticeProtocolEndpoint implements Closeable {
 	private volatile ChallengeSigner transportSigner;
 	private volatile Predicate<Message> applicationMessageHandler;
 	private volatile InboundLatticeListener inboundLatticeListener;
-	private volatile Predicate<AccountKey> challengerAdmission;
 
 	LatticeProtocolEndpoint(LatticePropagator propagator,NodeServer<?> node,
 			LatticePropagatorConfig config) {
@@ -131,11 +130,6 @@ final class LatticeProtocolEndpoint implements Closeable {
 	/** Configures the post-merge observer for values received through this group. */
 	void setInboundLatticeListener(InboundLatticeListener listener) {
 		this.inboundLatticeListener=listener;
-	}
-
-	/** Configures which nodes that challenge this group over inbound connections are challenged back. */
-	void setChallengerAdmission(Predicate<AccountKey> admission) {
-		this.challengerAdmission=admission;
 	}
 
 	/** Starts this group's ordered ingress and maintenance workers. */
@@ -370,6 +364,11 @@ final class LatticeProtocolEndpoint implements Closeable {
 	}
 
 	private void processLatticeQuery(Message message) throws BadFormatException {
+		Result refusal=propagator.readRefusal(message.getConnection());
+		if (refusal!=null) {
+			message.returnResult(refusal);
+			return;
+		}
 		AVector<?> payload=convex.core.lang.RT.ensureVector(message.getPayload());
 		if (payload==null || payload.count()!=3 || !MessageTag.LATTICE_QUERY.equals(payload.get(0))) {
 			message.returnResult(Result.create(message.getRequestID(),
@@ -487,7 +486,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 	}
 
 	private void processDataRequest(Message message) throws BadFormatException {
-		Message response=message.makeDataResponse(store);
+		Message response=propagator.getConnectionManager().dataResponse(message);
 		if (!message.returnMessage(response)) log.debug("Unable to return lattice data: send buffer full");
 	}
 
@@ -500,15 +499,13 @@ final class LatticeProtocolEndpoint implements Closeable {
 
 	/**
 	 * Challenges back a node that challenged this group by name over an inbound
-	 * connection, when the application admits its key; proving it makes the
-	 * connection an outbound route. A challenge naming no key, or another node's, is
-	 * one any node could replay, so it admits nothing.
+	 * connection when the group wants to authenticate its key. A challenge
+	 * naming no key, or another node's, could be replayed and admits nothing.
 	 */
 	private void admitChallenger(Message message) {
-		Predicate<AccountKey> admission=challengerAdmission;
 		ChallengeSigner signer=transportSigner;
 		AConnection connection=message.getConnection();
-		if (admission==null || signer==null || connection==null || connection.isTrusted()
+		if (signer==null || connection==null || connection.isTrusted()
 				|| !ownsInbound(connection)) return;
 		try {
 			AVector<ACell> payload=message.getPayload();
@@ -518,8 +515,9 @@ final class LatticeProtocolEndpoint implements Closeable {
 			if (!Message.LATTICE_PEER_CHALLENGE_CONTEXT.equals(challenge.get(2))) return;
 			if (!signed.checkSignature()) return;
 			AccountKey challenger=signed.getAccountKey();
-			if (challenger==null || challenger.equals(signer.getAccountKey()) || !admission.test(challenger)) return;
-			inboundVerifier.maybeStart(connection,propagator,challenger);
+			if (challenger==null || challenger.equals(signer.getAccountKey())
+					|| !propagator.shouldAuthenticate(challenger)) return;
+			inboundVerifier.maybeStart(connection,propagator,challenger,false);
 		} catch (RuntimeException e) {
 			log.debug("Unable to admit challenger on {}: {}",connection.getRemoteAddress(),e.getMessage());
 		}

@@ -25,8 +25,10 @@
  *       intent, outbound dialing, remote-key admission and outbound routes for
  *       exactly one propagator. Discovery adapters supply transport metadata.</li>
  *   <li>{@link convex.node.LatticeInboundVerifier} proves an application-admitted
- *       remote key on a physically inbound connection before that connection may
- *       be upgraded into an outbound route.</li>
+ *       remote key on a physically inbound connection. The group may authenticate
+ *       a reader without adding an outbound route.</li>
+ *   <li>{@link convex.node.LatticeTransfer} lets a client push or pull one path
+ *       without running a local node or participating in broadcasts.</li>
  *   <li>{@link convex.lattice.ALattice} and {@link convex.lattice.LatticeContext}
  *       own value validation, merge semantics and application-owner
  *       authorisation. Transport authentication never replaces merge

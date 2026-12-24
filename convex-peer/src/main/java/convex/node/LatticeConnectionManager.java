@@ -36,6 +36,7 @@ import org.slf4j.LoggerFactory;
 import convex.api.AConvexConnected;
 import convex.api.Convex;
 import convex.api.ConvexRemote;
+import convex.core.Result;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.AString;
 import convex.core.data.AVector;
@@ -250,6 +251,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 	 * via DATA_REQUEST — this is the security boundary.
 	 */
 	private final AStore store;
+	private volatile LatticePropagator group;
 
 	/**
 	 * Optional signer for challenge/response peer verification, in the lattice
@@ -286,6 +288,13 @@ public class LatticeConnectionManager extends AConnectionManager {
 	 */
 	public LatticeConnectionManager(AStore store) {
 		this(store,monotonicClock());
+	}
+
+	/** One group owns both the read and broadcast decisions for these routes. */
+	synchronized void bindGroup(LatticePropagator owner,AStore servingStore) {
+		if (store!=servingStore) throw new IllegalArgumentException("Routes and group must serve the same store");
+		if (group!=null && group!=owner) throw new IllegalStateException("Routes already belong to another group");
+		group=owner;
 	}
 
 	private static LongSupplier monotonicClock() {
@@ -895,7 +904,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 	 * key it proves. The maintenance thread dials the endpoint and challenges the node
 	 * without an expected key, then again naming the key it proved, so a node that
 	 * admits challengers can gossip back over this connection (see
-	 * {@link LatticePropagator#setChallengerAdmission}). The key becomes an explicit peer
+	 * {@link LatticeGroupPolicy#shouldAuthenticate}). The key becomes an explicit peer
 	 * at that endpoint, so reconnections challenge for that key. A node that cannot be reached
 	 * or proves no key is retried briefly: after {@value #MAX_ENDPOINT_ATTEMPTS} failed
 	 * attempts the future fails and the intent is dropped.
@@ -1621,11 +1630,21 @@ public class LatticeConnectionManager extends AConnectionManager {
 		}
 	}
 
+	/** Both directions of a connection expose the same serving capability. */
+	Message dataResponse(Message message) throws BadFormatException {
+		LatticePropagator owner=group;
+		if (owner!=null) {
+			Result refusal=owner.readRefusal(message.getConnection());
+			if (refusal!=null) return Message.createResult(refusal.withID(message.getRequestID()));
+		}
+		return message.makeDataResponse(store);
+	}
+
 	private void serveDataRequest(Message message,Semaphore route,Semaphore pool) {
 		try {
 			Message response;
 			try {
-				response = message.makeDataResponse(store);
+				response = dataResponse(message);
 			} finally {
 				// Before the non-blocking send, so a peer holding its reply finds its permits free
 				pool.release();
@@ -1946,12 +1965,24 @@ public class LatticeConnectionManager extends AConnectionManager {
 		return sent;
 	}
 
+	@Override
+	protected boolean allowsBroadcast(Convex peer) {
+		// An unverified client can be registered under a desired peer key.
+		// Only the key it actually proved may grant access.
+		return allowsUpdates(peer.getVerifiedPeer());
+	}
+
+	private boolean allowsUpdates(AccountKey key) {
+		LatticePropagator owner=group;
+		return owner==null || owner.allowsUpdates(key);
+	}
+
 	/** Broadcasts once per remote identity across both physical route forms. */
 	@Override
 	public int broadcast(Message message) {
 		int accepted = super.broadcast(message);
 		for (AConnection route : getSupplementalInboundRoutes()) {
-			if (route.trySendMessage(message)) accepted++;
+			if (allowsUpdates(route.getTrustedKey()) && route.trySendMessage(message)) accepted++;
 		}
 		return accepted;
 	}
@@ -1964,6 +1995,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		Utils.shuffle(routes);
 
 		for (AConnection route : routes) {
+			if (!allowsUpdates(route.getTrustedKey())) continue;
 			boolean sent = true;
 			for (Message message : messages) {
 				if (!route.trySendMessage(message)) {

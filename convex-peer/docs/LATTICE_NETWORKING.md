@@ -41,6 +41,14 @@ filter from the start and refuses a null one. `removePropagator(group)` revokes 
 group's inbound assignments on every listener and closes it without stopping other
 groups.
 
+When groups serve different audiences, use a separate serving store for each.
+`createPropagator(servingStore, groupConfig, filter, policy)` installs the
+projection and access rules before a running node can serve the first request.
+The caller keeps the store open for the lifetime of the group and closes it
+afterwards. A filter controls publication. A reader can also request **any cell
+in the serving store by hash**, including older and acquired cells. Use the
+shared host store only when that disclosure is acceptable.
+
 `LatticeNode` is the standard TCP assembly: the DLFS server, `convex dlfs start` and
 `P2PNode` use it. A host replicated without a listener, such as a Convex DB managed
 instance or the GUI DLFS browser, uses `NodeServer` directly.
@@ -277,12 +285,12 @@ composition gives the node and each group a map of its own.
 
 ## Connection capabilities
 
-Three capabilities remain separate:
+Connection handling has four steps.
 
 1. A physical socket exists.
 2. The application assigns an inbound socket to one publication group.
-3. A valid challenge response under the expected key permits an authenticated
-   outbound route over that socket.
+3. A valid challenge response establishes the remote transport key.
+4. The group may use the verified connection as an outbound route.
 
 Even a compromised node can answer a challenge correctly. Route admission
 never substitutes for [validation on receipt](../../convex-core/docs/LATTICE_APPLICATIONS.md#validation-on-receipt).
@@ -301,7 +309,9 @@ physical inbound socket
         +-- valid challenge response for the expected key and audience
                     |
                     v
-          authenticated outbound route
+          authenticated connection
+                    |
+                    +-- updates allowed or explicit upgrade --> outbound route
 ```
 
 A group holds one upgraded route per key. When another connection proves a key whose
@@ -385,25 +395,71 @@ so a caller can retry or report the checked failures and warn of anything else. 
 kept peer is retried only on a `PeerConnectionException`, and stops with a warning on
 a fault.
 
-A group can also gossip with nodes that connect to it. With
-`setChallengerAdmission(predicate)`, a node that challenges the group over an inbound
-connection, naming the group's transport key, is challenged back if the predicate
-admits its key, and proving it upgrades the connection. The predicate is how the
-application admits keys, as CAD036 requires. A challenge naming no key, or another
-node's, is answered but admits nothing: it could be a replay of one the challenger
-sent elsewhere. Admission spends the group's bandwidth on the node, bounded by the
-listener's connection limit, and grants no trust in the values it sends.
+A group can challenge a node back when its signed challenge names the group's
+transport key. A challenge naming no key or a different node's key grants
+nothing. The two directions of authentication complete independently. Until
+the remote proves its key, access decisions see an unverified connection.
+The application can also explicitly request an authenticated return route with
+`authenticateInboundRoute`, for example for direct messages.
 
 Zero-trust connectivity is still useful. Public complete values can be checked
 by the application lattice regardless of route authentication. Trust controls
 route capability and partial-data acquisition; it never replaces signed lattice
 authorisation.
 
-## Who may push
+## Group access policy
 
-Set a `LatticeGroupPolicy` on each group that should restrict incoming lattice
-values. It applies to pushes over connections opened by either side. The default
-allows any sender subject to the usual protocol checks and application merge rules.
+Each group has one `LatticeGroupPolicy`. It can decide to authenticate a reader
+without automatically sending it every update.
+
+| Decision | When it applies |
+| --- | --- |
+| `shouldAuthenticate(claimedKey)` | Whether to challenge an inbound claimant back. The key is still unproved. |
+| `allowsRead(key)` | Each path query and hash request, including requests on connections this node opened. |
+| `allowsUpdates(key)` | Automatic return-route creation after proof and each outgoing root announcement or delta sequence, including its data chunks. |
+| `allowsPush(key)` | Before acquiring or persisting an incoming push and again before merge. |
+
+The last three decisions receive the proved transport key, or `null` for an
+unverified connection. Route eligibility still applies. Permitting updates
+does not grant reads. A replica that needs to fetch missing cells needs read
+access too. Denying reads alone still permits data in allowed broadcasts.
+
+| Starting policy | Challenge back | Read | Send updates to eligible routes | Accept pushes |
+| --- | --- | --- | --- | --- |
+| `DEFAULT` | No | Yes | Yes | Yes |
+| `PUBLIC` | Yes | Yes | Yes | Yes |
+| `READ_ONLY` | No | Yes | Yes | No |
+| `CLOSED` | No | No | No | No |
+| `members(predicate)` | Matching claimants | Proven members | Proven members | Proven members |
+
+Each `with…` method replaces one decision and returns a new policy. For example,
+to let selected nodes read a projected view on demand, configure a transport
+identity and supply a dedicated store and a current set of reader keys.
+
+```java
+var policy = LatticeGroupPolicy.members(readers::contains)
+    .withUpdates(key -> false)
+    .withPush(key -> false);
+var group = network.createPropagator(viewStore, config, projection, policy);
+network.serveAllInbound(group);
+```
+
+The group consults the current rules on existing connections. Callbacks can run
+concurrently and must be quick and non-blocking. A failure denies that operation
+and reports a group failure. A refused read returns `:TRUST`. Replacing the
+policy does not recall queued messages, cancel work already admitted or create
+new routes. To start automatic updates to a previously unupgraded reader,
+reconnect or explicitly upgrade its authenticated connection.
+
+The deprecated `setChallengerAdmission` replaces just the authentication rule.
+`setPolicy` replaces all rules. These decisions govern the standard lattice
+protocol. Application messages and explicit point sends remain the service's
+responsibility. Transport encryption is separate from access policy.
+
+### Who may push
+
+Push admission applies to connections opened by either side. The default allows
+any sender subject to the usual protocol checks and application merge rules.
 
 ```java
 // Serve a published view and refuse all pushes.
@@ -414,8 +470,7 @@ replicaGroup.setPolicy(LatticeGroupPolicy.DEFAULT.withPush(
     key -> authorizer.safeAuthorises(nodeDID, key)));
 ```
 
-The callback receives the transport key proved on this connection, or `null`
-when no key has been proved. A service can supply its own predicate directly,
+A service can supply its own push predicate directly with other rules at their defaults,
 for example `group.setPolicy(expectedKey::equals)`. Use a current authenticated
 `DIDKeyAuthorizer` snapshot for DID checks. Refresh it outside the dispatcher
 when bindings change. The callback must be fast and may run more than once.
@@ -463,7 +518,7 @@ closes a faulting connection. See [shutdown](SHUTDOWN.md) for delivery limits.
 
 `DATA` only materialises independently addressable cells in the selected serving
 store. It never merges a lattice root. `DATA_REQUEST` is scoped to the same
-store, so one group cannot expose another group's private or filtered cache.
+store. Groups sharing a store also share its hash-addressable contents.
 A peer may also send `DATA_REQUEST` over a route this node opened to it. The
 connection manager serves at most `maxDataRequests` of those at once, 16 by
 default, off the network thread. One route may hold a quarter of them, and at
@@ -488,10 +543,23 @@ it accepts at either scope.
 
 | Operation | How to use it |
 | --- | --- |
-| Pull once | `group.pullPath(peer, path)` acquires the announced value through the group. Use `node.pullPath(group, peer, path)` to also deliver it to the host, sync and read the local result. |
-| Push once | Send `[:LV path value]` for an optimistic push or `[:LV id path value]` for a result. Supply a complete mergeable value at that path. |
+| Pull once | `LatticeTransfer.pullPath(peer, store, path)` acquires the value into a caller-supplied store. `group.pullPath(peer, path)` uses the group's store. `node.pullPath(group, peer, path)` also delivers it to the host, syncs and reads the local result. |
+| Push once | `LatticeTransfer.pushPath(peer, value, path)` requests confirmation for a complete mergeable value that fits in one message. For an optimistic push send `[:LV path value]`. |
 | Keep a group view current | The propagator broadcasts changes to its projected root and can periodically reannounce it. |
 | Keep one path current | An application can send successive path updates and pull the current value after a gap. A single query does not register a remote subscription or narrow the group's broadcasts. |
+
+An application can use a plain client connection without a local node or
+propagator. For example, with `region` and `slot` as CVM keys:
+
+```java
+var received = LatticeTransfer.pullPath(peer, store, region, slot);
+var acknowledgement = LatticeTransfer.pushPath(peer, value, region, slot);
+```
+
+These are independent requests. The pull returns a future for a complete value
+or null if absent, and fails on refusal. The push returns a future for the
+remote `Result`, including any refusal. A path selects what to transfer. Use
+separate group views and stores to control what a reader may retrieve.
 
 In [NodeServerTest](../src/test/java/convex/node/NodeServerTest.java),
 `testRepeatedPathPushAndCatchUpPull` sends two updates to one nested path.

@@ -1466,6 +1466,25 @@ public class NodeServerTest {
 		}
 	}
 
+	@Test
+	public void testReverseHashReadChecksCurrentPolicy() throws Exception {
+		LatticePropagator group=launchTwoRejectGroup(store,1);
+		Blob value=Cells.persist(Blobs.createRandom(400),store);
+		var route=group.getConnectionManager().dataRequestDelivery();
+		ScriptedPeer peer=new ScriptedPeer();
+		group.setPolicy(LatticeGroupPolicy.CLOSED);
+		assertNull(route.apply(dataRequest(1,value,peer)));
+		assertEquals(ErrorCodes.TRUST,peer.awaitResult(1).getErrorCode());
+		var failure=new IllegalStateException("unavailable");
+		group.setPolicy(LatticeGroupPolicy.CLOSED.withRead(key -> { throw failure; }));
+		assertNull(route.apply(dataRequest(2,value,peer)));
+		assertEquals(ErrorCodes.EXCEPTION,peer.awaitResult(2).getErrorCode());
+		assertSame(failure,group.getStatus().lastFailure().cause());
+		group.setPolicy(LatticeGroupPolicy.CLOSED.withRead(peer.getTrustedKey()::equals));
+		assertNull(route.apply(dataRequest(3,value,peer)));
+		assertServed(value,peer.awaitResult(3));
+	}
+
 	private static Message dataRequest(long id, Blob value, AConnection connection) {
 		return Message.createDataRequest(CVMLong.create(id), value.getHash()).withConnection(connection);
 	}
@@ -2994,7 +3013,6 @@ public class NodeServerTest {
 		var outer=Keyword.create("outer");
 		var wanted=Keyword.create("wanted");
 		var sibling=Keyword.create("sibling");
-		var path=Vectors.of(outer,wanted);
 		var lattice=KeyedLattice.create(outer,KeyedLattice.create(
 			wanted,MaxLattice.create(),sibling,MaxLattice.create()));
 		try (var sourceStore=new MemoryStore(); var targetStore=new MemoryStore();
@@ -3014,8 +3032,7 @@ public class NodeServerTest {
 					source.mergeAt(value,outer,wanted);
 					syncAndAwaitPropagator(source);
 					var update=propagator(source).getAnnouncedCursor().get(outer,wanted);
-					var payload=Vectors.create(MessageTag.LATTICE_VALUE,CVMLong.create(i),path,update);
-					var result=peer.message(Message.create(MessageType.LATTICE_VALUE,payload)).get(5,TimeUnit.SECONDS);
+					var result=LatticeTransfer.pushPath(peer,update,outer,wanted).get(5,TimeUnit.SECONDS);
 					assertFalse(result.isError(),result.toString());
 					assertEquals(value,target.getCursor().get(outer,wanted));
 					assertEquals(CVMLong.ONE,target.getCursor().get(outer,sibling));
@@ -3028,6 +3045,8 @@ public class NodeServerTest {
 			syncAndAwaitPropagator(source);
 			assertEquals(CVMLong.create(3),target.getCursor().get(outer,wanted));
 			try (var peer=ConvexRemote.connect(address(source))) {
+				assertEquals(latest,LatticeTransfer.pullPath(peer,targetStore,outer,wanted).get(5,TimeUnit.SECONDS));
+				assertEquals(CVMLong.create(3),target.getCursor().get(outer,wanted),"an application pull does not merge");
 				assertEquals(latest,target.pullPath(propagator(target),peer,outer,wanted).get(5,TimeUnit.SECONDS));
 				assertEquals(CVMLong.ONE,target.getCursor().get(outer,sibling));
 			}

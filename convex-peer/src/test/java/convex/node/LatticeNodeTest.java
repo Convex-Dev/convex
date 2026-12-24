@@ -21,6 +21,8 @@ import convex.core.crypto.AKeyPair;
 import convex.core.crypto.util.Multikey;
 import convex.core.data.ACell;
 import convex.core.data.ASet;
+import convex.core.data.AVector;
+import convex.core.data.Blobs;
 import convex.core.data.Maps;
 import convex.core.data.Ref;
 import convex.core.data.Sets;
@@ -369,6 +371,67 @@ class LatticeNodeTest {
 		}
 	}
 
+	@Test void groupRulesComposeAndReplaceIndependently() {
+		var reader=AKeyPair.generate().getAccountKey();
+		var writer=AKeyPair.generate().getAccountKey();
+		var members=LatticeGroupPolicy.members(java.util.Set.of(reader,writer)::contains);
+		assertFalse(members.allowsRead(null));
+		assertFalse(members.allowsUpdates(null));
+		assertFalse(members.allowsPush(null));
+		assertTrue(members.shouldAuthenticate(reader));
+		assertTrue(members.allowsRead(writer));
+		assertTrue(members.allowsUpdates(reader));
+		assertTrue(members.allowsPush(reader));
+		var policy=members.withRead(reader::equals).withPush(writer::equals)
+			.withUpdates(k -> false).withAuthentication(writer::equals);
+		assertTrue(policy.allowsRead(reader));
+		assertFalse(policy.allowsRead(writer));
+		assertFalse(policy.allowsUpdates(reader));
+		assertFalse(policy.allowsPush(reader));
+		assertTrue(policy.allowsPush(writer));
+		assertFalse(policy.shouldAuthenticate(reader));
+		assertTrue(policy.shouldAuthenticate(writer));
+		assertTrue(members.allowsPush(reader),"the original policy is unchanged");
+	}
+
+	@Test void authenticatedReaderUsesIsolatedViewWithoutReceivingUpdates() throws Exception {
+		var serverKey=AKeyPair.generate();
+		var reader=AKeyPair.generate();
+		var key=reader.getAccountKey();
+		var hidden=Blobs.createRandom(400);
+		var verified=new CompletableFuture<Void>();
+		var policy=LatticeGroupPolicy.members(key::equals)
+			.withUpdates(proved -> { if (key.equals(proved)) verified.complete(null); return false; })
+			.withPush(k -> false);
+		try (var hostStore=new MemoryStore(); var view=new MemoryStore(); var clientStore=new MemoryStore();
+				var server=new LatticeNode<>(LatticeHost.<ASet<ACell>>create(
+					Sets.of(hidden,CVMLong.ONE),hostStore),NodeConfig.port(0)).launch()) {
+			server.setIdentity(DID.forKey(serverKey.getAccountKey()),serverKey);
+			var group=server.createPropagator(view,LatticePropagatorConfig.create(),s -> s.exclude(hidden),policy);
+			server.serveAllInbound(group);
+			assertNotNull(hostStore.refForHash(hidden.getHash()));
+			assertNull(view.refForHash(hidden.getHash()));
+			try (var client=ConvexRemote.connect(server.getHostAddress())) {
+				var query=Message.create(MessageType.LATTICE_QUERY,Vectors.create(MessageTag.LATTICE_QUERY,null,Vectors.empty()));
+				var hashes=Message.createDataRequest(null,hidden.getHash());
+				assertEquals(ErrorCodes.TRUST,client.request(query).get(5,TimeUnit.SECONDS).getErrorCode());
+				assertEquals(ErrorCodes.TRUST,client.request(hashes).get(5,TimeUnit.SECONDS).getErrorCode());
+				client.setKeyPair(reader);
+				client.verifyPeer(serverKey.getAccountKey(),Message.LATTICE_PEER_CHALLENGE_CONTEXT).get(5,TimeUnit.SECONDS);
+				verified.get(5,TimeUnit.SECONDS);
+				assertEquals(Sets.of(1),LatticeTransfer.pullPath(client,clientStore).get(5,TimeUnit.SECONDS));
+				var result=client.request(hashes).get(5,TimeUnit.SECONDS);
+				assertFalse(result.isError());
+				assertNull(result.<AVector<?>>getValue().get(0));
+				assertEquals(ErrorCodes.TRUST,LatticeTransfer.pushPath(client,Sets.of(2)).get(5,TimeUnit.SECONDS).getErrorCode());
+				assertFalse(group.getConnectionManager().hasUpgradedInboundConnection(key));
+				group.setPolicy(LatticeGroupPolicy.CLOSED);
+				assertEquals(ErrorCodes.TRUST,client.request(query).get(5,TimeUnit.SECONDS).getErrorCode());
+				assertEquals(ErrorCodes.TRUST,client.request(hashes).get(5,TimeUnit.SECONDS).getErrorCode());
+			}
+		}
+	}
+
 	/** A node admitting challengers gets a route back to a node that dialled it, so its updates reach that node. */
 	@Test void admittedChallengerReceivesTheDialledNodesUpdates() throws Exception {
 		try (var servedStore=new MemoryStore(); var diallerStore=new MemoryStore()) {
@@ -382,7 +445,7 @@ class LatticeNodeTest {
 				served.setIdentity(DID.forKey(servedKey.getAccountKey()),servedKey);
 				var servedGroup=served.createPropagator();
 				served.serveAllInbound(servedGroup);
-				servedGroup.setChallengerAdmission(key -> true);
+				servedGroup.setPolicy(LatticeGroupPolicy.PUBLIC);
 				dialler.setIdentity(DID.forKey(diallerKey.getAccountKey()),diallerKey);
 				var diallerGroup=dialler.createPropagator();
 				var received=new CompletableFuture<Void>();

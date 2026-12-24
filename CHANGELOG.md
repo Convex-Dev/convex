@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Choose [who may push lattice values](convex-peer/docs/LATTICE_NETWORKING.md#who-may-push) to each replication group while keeping its view available for queries.
+- Choose [who may read, receive updates and push values](convex-peer/docs/LATTICE_NETWORKING.md#group-access-policy) for each lattice replication group.
+- [Pull or push one lattice path](convex-peer/docs/LATTICE_NETWORKING.md#replicating-a-root-or-a-path) from a client without running a local node.
 - Capture [read-only component snapshots](convex-core/docs/LATTICE_APPLICATIONS.md#component-snapshots) with `snapshot()` and reopen retained DLFS versions without publishing edits.
 - Edit [live DLFS entries](convex-dlfs/docs/DLFS_DESIGN.md#live-entries) by path, capture immutable snapshots and save individual files from a working drive.
 - Expose metadata, separate update times and optional aliases in [DLFS entries](convex-dlfs/docs/DLFS_DESIGN.md#entry-semantics).

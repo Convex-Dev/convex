@@ -168,6 +168,11 @@ public abstract class AConnectionManager implements Closeable {
 
 	// ========== Broadcast ==========
 
+	/** Whether an active route should receive this broadcast or sequence. */
+	protected boolean allowsBroadcast(Convex peer) {
+		return true;
+	}
+
 	/**
 	 * Offers a message to every connected peer with a non-blocking send. A peer
 	 * whose outbound queue is full is skipped rather than blocking the caller.
@@ -181,7 +186,7 @@ public abstract class AConnectionManager implements Closeable {
 		Utils.shuffle(peers);
 		int accepted = 0;
 		for (Convex peer : peers) {
-			if (peer == null || !peer.isConnected()) continue;
+			if (peer == null || !peer.isConnected() || !allowsBroadcast(peer)) continue;
 			if (peer.trySend(message)) accepted++;
 		}
 		return accepted;
@@ -199,7 +204,7 @@ public abstract class AConnectionManager implements Closeable {
 		Utils.shuffle(peers);
 		int complete=0;
 		for (Convex peer:peers) {
-			if (peer==null || !peer.isConnected()) continue;
+			if (peer==null || !peer.isConnected() || !allowsBroadcast(peer)) continue;
 			boolean sent=true;
 			for (Message message:messages) {
 				if (!peer.trySend(message)) {

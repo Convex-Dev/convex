@@ -21,6 +21,7 @@ import convex.core.data.ACell;
 import convex.core.data.AString;
 import convex.core.message.ChallengeSigner;
 import convex.core.message.Message;
+import convex.core.store.AStore;
 import convex.core.util.Cleanup;
 import convex.lattice.LatticeHost;
 import convex.net.PeerConnectionException;
@@ -167,8 +168,25 @@ public final class LatticeNode<V extends ACell> implements Closeable {
 	 * @throws IllegalArgumentException if the filter is null
 	 */
 	public LatticePropagator createPropagator(LatticePropagatorConfig config,LatticeFilter<V> filter) {
+		return createPropagator(server.getStore(),config,filter,LatticeGroupPolicy.DEFAULT);
+	}
+
+	/**
+	 * Creates a group with its serving store, projection and access rules in
+	 * place before attachment, even on a running node. Use a separate store for
+	 * each audience: readers can request any cell held there by hash.
+	 *
+	 * @param servingStore caller-owned store, kept open until the group closes
+	 * @param config group limits
+	 * @param filter projection of the host's published value
+	 * @param policy group access decisions
+	 * @return the registered group
+	 */
+	public LatticePropagator createPropagator(AStore servingStore,LatticePropagatorConfig config,
+			LatticeFilter<V> filter,LatticeGroupPolicy policy) {
 		if (filter==null) throw new IllegalArgumentException("Publication filter must not be null");
-		var propagator=new LatticePropagator(server.getStore(),config);
+		var propagator=new LatticePropagator(servingStore,config);
+		propagator.setPolicy(policy);
 		propagator.setTransportSigner(identity.signer());
 		propagator.setPublicationFilter(filter);
 		server.addPropagator(propagator);
@@ -309,8 +327,8 @@ public final class LatticeNode<V extends ACell> implements Closeable {
 
 	/**
 	 * Explicitly serves this group's view to all inbound connections on this node's
-	 * own listener. Assignment grants access to the view, not authentication or an
-	 * outbound gossip route. May be called while running. New assignments use this
+	 * own listener. The group's policy decides access to the view. Assignment alone
+	 * grants no authentication or outbound route. New assignments use this
 	 * group; established sockets keep their existing assignment. Private deployments
 	 * can configure the listener's selector instead.
 	 *
