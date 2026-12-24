@@ -76,8 +76,11 @@ public class TLSTransportTest {
 	@Test
 	public void peerOffersTCPAndTLS() throws Exception {
 		AKeyPair peerKey=AKeyPair.generate();
+		var loopback=java.net.InetAddress.getByName("localhost");
+		assertTrue(loopback.isLoopbackAddress());
 		try (MemoryStore store=new MemoryStore(); MemoryStore acquired=new MemoryStore()) {
 			Map<Keyword,Object> config=Maps.hashMapOf(
+				Keywords.BIND_ADDRESS,loopback.getHostAddress(),
 				Keywords.PORT,0,Config.TLS_PORT,0,Config.TLS_CONTEXT,serverContext,
 				Keywords.KEYPAIR,peerKey,Keywords.STORE,store,Keywords.AUTO_MANAGE,false,
 				Keywords.OUTGOING_CONNECTIONS,0,
@@ -85,6 +88,7 @@ public class TLSTransportTest {
 			try (Server server=API.launchPeer(config);
 					Convex tcp=Convex.connect(server.getHostAddress());
 					ConvexRemote tls=ConvexRemote.connect(endpoint(server.getTLSPort()),Transports.tls(clientContext))) {
+				assertEquals(loopback,server.getHostAddress().getAddress());
 				assertNotEquals(server.getPort(),server.getTLSPort());
 				assertEquals(CVMLong.create(3),tcp.querySync("(+ 1 2)").getValue());
 				assertEquals(CVMLong.create(3),tls.querySync("(+ 1 2)").getValue());

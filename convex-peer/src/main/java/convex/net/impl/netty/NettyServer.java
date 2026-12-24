@@ -215,39 +215,36 @@ public class NettyServer extends AServer {
          .option(ChannelOption.SO_BACKLOG, 128) // Backlog of incoming connection requests
          .childOption(ChannelOption.SO_KEEPALIVE, true);
 
-        Integer port=getPort();
-        ChannelFuture f=null;
-        if (port==null) try {
-          	port=Constants.DEFAULT_PEER_PORT; // use default port in first instance
-        	InetSocketAddress bindAddress=new InetSocketAddress("::",port);
-        	try {
-        		f = b.bind(bindAddress).sync();
-         	} catch (java.nio.channels.UnsupportedAddressTypeException e) {
-        		f= b.bind("0.0.0.0", port).sync();
-        		log.warn("Unable to bind IPv6 address, falling back to IPv4");
-        	}
-        } catch (Exception e) {
-        	// failed so try with random port
-        	log.debug("Default peer port not available, trying random port");
-        	port=0;
-    	}
+		Integer port=getPort();
+		if (port==null) {
+			try {
+				bind(b,Constants.DEFAULT_PEER_PORT);
+				return;
+			} catch (IOException e) {
+				log.debug("Default peer port not available, trying an ephemeral port");
+				port=0;
+			}
+		}
+		bind(b,port);
+	}
 
-        if (f==null) {
-        	InetSocketAddress bindAddress=new InetSocketAddress("::",port);
-        	try {
-        		f = b.bind(bindAddress).sync();
-        	} catch (java.nio.channels.UnsupportedAddressTypeException e) {
-        		f= b.bind("0.0.0.0", port).sync();
-        		log.warn("Unable to bind IPv6 address, falling back to IPv4");
-        	}
-        }
-    	// Check local port
-        InetSocketAddress localAddress=(InetSocketAddress) f.channel().localAddress();
-    	setPort(localAddress.getPort());
-  		log.debug("Netty Server started on port: "+getPort());
-
-   		this.channel.set(f.channel());
-    }
+	private void bind(ServerBootstrap bootstrap,int port) throws IOException,InterruptedException {
+		ChannelFuture bound;
+		if (bindAddress!=null) {
+			bound=bootstrap.bind(new InetSocketAddress(bindAddress,port)).sync();
+		} else {
+			try {
+				bound=bootstrap.bind(new InetSocketAddress("::",port)).sync();
+			} catch (java.nio.channels.UnsupportedAddressTypeException e) {
+				log.warn("Unable to bind IPv6 address, falling back to IPv4");
+				bound=bootstrap.bind("0.0.0.0",port).sync();
+			}
+		}
+		InetSocketAddress localAddress=(InetSocketAddress)bound.channel().localAddress();
+		setPort(localAddress.getPort());
+		channel.set(bound.channel());
+		log.debug("Netty Server started on port {}",getPort());
+	}
 
 	/**
 	 * Wraps the legacy receiveAction Consumer as a Function for backward

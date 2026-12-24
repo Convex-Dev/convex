@@ -48,7 +48,9 @@ public class API {
 	 *
 	 * <ul>
 	 * <li>:keypair (required, AKeyPair) - AKeyPair instance.
-	 * <li>:port (optional, Integer) - Integer port number to use for incoming connections. Zero causes random allocation (also the default).
+	 * <li>:port (optional, Integer) - Use {@link Config#NO_LISTENER} to disable inbound
+	 * listeners, zero for an ephemeral port, or omit to try the default port first.
+	 * Outbound connections and bootstrap sources are independent.
 	 * <li>:tls-port (optional, Integer) - Additional TLS listener port; absent disables TLS, zero allocates a port.
 	 * <li>:tls-context (optional, SSLContext) - TLS listener identity; defaults to the JVM's configured key and trust stores.
 	 * <li>:store (optional, AStore or String filename) - A supplied AStore remains caller-owned;
@@ -61,7 +63,7 @@ public class API {
 	 * <li>:persist (optional, Boolean) - Boolean flag to determine if peer state should be persisted in store at server close. Default true.
 	 * <li>:url (optional, String) - public URL for server. If provided, peer will set its public on-chain address based on this.
 	 * <li>:auto-manage (optional Boolean) - set to true for peer to auto-manage own account. Defaults to true.
-     * <li>:bind-address (optional String) - IP address of the ethernet device to bind too.
+	 * <li>:bind-address (optional String) - Local IP literal for both TCP and TLS. Defaults to all interfaces.
 	 * </ul>
 	 *
 	 * @param peerConfig Configuration map for the new Peer

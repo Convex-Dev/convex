@@ -62,6 +62,55 @@ state, i.e. its own independent network. Further config keys (`:port`,
 throwaway local test network, `API.launchPeer()` with no arguments generates a
 key pair and genesis state automatically.
 
+### Embedding a peer without a listener
+
+An embedding can run consensus, submit transactions and issue queries in
+the same JVM without opening a TCP or TLS listener. This example starts a
+temporary single-peer network with a fresh key and no automatic outbound
+connections. Closing it discards the ledger.
+
+```java
+import java.util.Map;
+import convex.api.Convex;
+import convex.core.crypto.AKeyPair;
+import convex.core.cvm.Keywords;
+import convex.core.store.MemoryStore;
+import convex.peer.API;
+import convex.peer.Config;
+import convex.peer.Server;
+
+try (var store = new MemoryStore();
+     Server peer = API.launchPeer(Map.of(
+         Keywords.KEYPAIR, AKeyPair.generate(),
+         Keywords.STORE, store,
+         Keywords.PORT, Config.NO_LISTENER,
+         Keywords.OUTGOING_CONNECTIONS, 0,
+         Keywords.AUTO_MANAGE, false));
+     var client = Convex.connect(peer)) {
+    System.out.println(client.querySync("(+ 1 2)").getValue());
+}
+```
+
+`Convex.connect(peer)` opens an in-process client without an account or
+signing key. Supply a separate address and key pair for signed transactions.
+The embedding owns the peer's lifetime and any store it supplies.
+
+With `Config.NO_LISTENER` (`-1`), `getPort()`, `getTLSPort()` and
+`getHostAddress()` return null. Configuring a TLS port at the same time
+fails launch. Listener configuration leaves outbound networking independent.
+An explicit bootstrap source or outbound connection can still contact a peer.
+
+For local TCP clients, replace the port setting with `Keywords.PORT, 0`
+and add `Keywords.BIND_ADDRESS, "127.0.0.1"`. Read the assigned port with
+`peer.getPort()`. An explicit IP literal applies to both TCP and optional
+TLS listeners. Omitting the address binds to all interfaces. Port zero
+requests an ephemeral listener. Omitting the port tries the default peer
+port first.
+
+These options require a build with `Config.NO_LISTENER`. The stock 0.8.20
+peer ignores `:bind-address`. Embedders supporting multiple runtime versions
+should check for the marker before launching either configuration.
+
 ### Restoring a peer
 
 Use the desktop **Restore Backup** tab or `Server.fromBackupFile(keyPair, path)`.

@@ -3,6 +3,7 @@ package convex.peer;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Files;
@@ -211,7 +212,6 @@ public class Server implements Closeable {
 	private AServer nio;
 	private NettyServer tls;
 
-	@SuppressWarnings("deprecation")
 	private Server(HashMap<Keyword, Object> config, boolean ownsStore,
 			boolean deleteStoreOnClose) throws ConfigException {
 		this.config = config;
@@ -223,14 +223,6 @@ public class Server implements Closeable {
 		if (deleteStoreOnClose&&(store instanceof EtchStore etchStore)) {
 			TEMPORARY_STORE_FILES.add(etchStore.getFile());
 		}
-		
-		if (Config.USE_NETTY_SERVER) {
-			this.nio=NettyServer.create(this);
-		} else {
-			this.nio= NIOServer.create(this);
-		}
-		nio.setDisconnectAction(verifier::forget);
-
 	}
 
 	private Peer establishPeer() throws ConfigException, LaunchException, InterruptedException {
@@ -658,6 +650,19 @@ public class Server implements Closeable {
 		if (isRunning) return; // in case of double launch
 		isRunning=true;
 		try {
+			Object configuredPort=config.get(Keywords.PORT);
+			Integer port=configuredPort==null?null:Utils.toInt(configuredPort);
+			if (port!=null && (port<Config.NO_LISTENER || port>65535)) throw new ConfigException("Invalid peer port");
+			if (Config.NO_LISTENER.equals(port) && config.get(Config.TLS_PORT)!=null) {
+				throw new ConfigException("Cannot configure a TLS port when peer listeners are disabled");
+			}
+			Object bind=config.get(Keywords.BIND_ADDRESS);
+			InetAddress address=null;
+			if (bind!=null) {
+				address=io.netty.util.NetUtil.createInetAddressFromIpAddressString(bind.toString());
+				if (address==null) throw new ConfigException("Peer bind address must be an IP literal");
+			}
+
 			// Establish Peer state
 			Peer peer = establishPeer();
 
@@ -684,37 +689,7 @@ public class Server implements Closeable {
 				store.flush();
 			}
 
-			Object p = config.get(Keywords.PORT);
-			Integer port = (p == null) ? null : Utils.toInt(p);
-
-			// Before the listeners, which register each connection they accept with it.
-			// Every connection here was opened to this peer: a verified one is a staked peer's own link
-			ingress=new Ingress("Peer server",IngressLimits.defaults(),AConnection::isVerified,
-				e -> requestShutdown("JVM failure in ingress",e,false));
-			if (nio instanceof NettyServer ns) {
-				ns.setIngress(ingress,this::receiveMessage);
-			} else if (nio instanceof NIOServer ns) {
-				ns.setIngress(ingress,this::receiveMessage);
-			}
-			nio.setPort(port);
-			nio.launch();
-			port = nio.getPort(); // Get the actual port (may be auto-allocated)
-
-			Object tlsPort=config.get(Config.TLS_PORT);
-			if (tlsPort!=null) {
-				int securePort=Utils.toInt(tlsPort);
-				if (securePort<0 || securePort>65535) throw new ConfigException("Invalid TLS port");
-				tls=NettyServer.create(this);
-				tls.setDisconnectAction(verifier::forget);
-				tls.setIngress(ingress,this::receiveMessage);
-				tls.setPort(securePort);
-				Object context=config.get(Config.TLS_CONTEXT);
-				if (context!=null && !(context instanceof SSLContext)) {
-					throw new ConfigException("TLS context must be an SSLContext");
-				}
-				tls.setSSLContext(context==null ? Transports.defaultSSLContext() : (SSLContext)context);
-				tls.launch();
-			}
+			if (!Config.NO_LISTENER.equals(port)) launchListeners(port,address);
 
 			// set running status now, so that loops don't immediately terminate
 			isRunning = true;
@@ -737,7 +712,8 @@ public class Server implements Closeable {
 			}
 
 			goLive();
-			log.info( "Peer server started on port "+nio.getPort()+" with peer key: {}",getPeerKey());
+			if (nio==null) log.info("Peer {} started without a listener",getPeerKey());
+			else log.info("Peer {} listening on {}",getPeerKey(),nio.getHostAddress());
 		} catch (ConfigException e) {
 			throw closeAfterFailedLaunch(new LaunchException("Launch failed due to config problem: "+e,e));
 		} catch (IOException e) {
@@ -745,6 +721,46 @@ public class Server implements Closeable {
 		} catch (Throwable e) {
 			closeAfterFailedLaunch(e);
 			throw e;
+		}
+	}
+
+	@SuppressWarnings("deprecation")
+	private void launchListeners(Integer port,InetAddress address) throws ConfigException,IOException,InterruptedException {
+		if (Config.USE_NETTY_SERVER) {
+			this.nio=NettyServer.create(this);
+		} else {
+			this.nio= NIOServer.create(this);
+		}
+		nio.setDisconnectAction(verifier::forget);
+
+		// Before the listeners, which register each connection they accept with it.
+		// Every connection here was opened to this peer: a verified one is a staked peer's own link
+		ingress=new Ingress("Peer server",IngressLimits.defaults(),AConnection::isVerified,
+			e -> requestShutdown("JVM failure in ingress",e,false));
+		if (nio instanceof NettyServer ns) {
+			ns.setIngress(ingress,this::receiveMessage);
+		} else if (nio instanceof NIOServer ns) {
+			ns.setIngress(ingress,this::receiveMessage);
+		}
+		nio.setBindAddress(address);
+		nio.setPort(port);
+		nio.launch();
+
+		Object tlsPort=config.get(Config.TLS_PORT);
+		if (tlsPort!=null) {
+			int securePort=Utils.toInt(tlsPort);
+			if (securePort<0 || securePort>65535) throw new ConfigException("Invalid TLS port");
+			tls=NettyServer.create(this);
+			tls.setDisconnectAction(verifier::forget);
+			tls.setIngress(ingress,this::receiveMessage);
+			tls.setBindAddress(address);
+			tls.setPort(securePort);
+			Object context=config.get(Config.TLS_CONTEXT);
+			if (context!=null && !(context instanceof SSLContext)) {
+				throw new ConfigException("TLS context must be an SSLContext");
+			}
+			tls.setSSLContext(context==null ? Transports.defaultSSLContext() : (SSLContext)context);
+			tls.launch();
 		}
 	}
 
@@ -1127,15 +1143,15 @@ public class Server implements Closeable {
 
 	/**
 	 * Gets the port that this Server is currently accepting connections on
-	 * @return Port number
+	 * @return Port number, or null when running without a listener
 	 */
 	public Integer getPort() {
-		return nio.getPort();
+		return nio==null?null:nio.getPort();
 	}
 
 	/** Returns the number of active inbound client connections. */
 	public int getInboundConnectionCount() {
-		return nio.getClientConnectionCount() + ((tls==null) ? 0 : tls.getClientConnectionCount());
+		return (nio==null?0:nio.getClientConnectionCount()) + ((tls==null) ? 0 : tls.getClientConnectionCount());
 	}
 
 	/** Actual additional TLS listener port, or null when TLS is disabled. */
@@ -1246,7 +1262,7 @@ public class Server implements Closeable {
 		cleanup.run(manager::close);
 
 		// Stop ingress before worker/store shutdown: listeners first, so nothing more is admitted
-		cleanup.run(nio::close);
+		if (nio!=null) cleanup.run(nio::close);
 		if (tls!=null) cleanup.run(tls::close);
 		if (ingress!=null) cleanup.run(ingress::close);
 		// After ingress, so that no new verification starts
@@ -1356,12 +1372,12 @@ public class Server implements Closeable {
 	}
 
 	/**
-	 * Gets the host address for this Server (including port), or null if closed
+	 * Gets the host address for this Server (including port), or null without a listener
 	 *
 	 * @return Host Address
 	 */
 	public InetSocketAddress getHostAddress() {
-		return nio.getHostAddress();
+		return nio==null?null:nio.getHostAddress();
 	}
 
 	/**

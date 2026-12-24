@@ -32,6 +32,10 @@ import convex.etch.EtchStore;
  */
 public class Config {
 
+	/** Set {@link Keywords#PORT} to this value to run without inbound listeners.
+	 * Boxed so embedders linking against an older runtime fail before launch. */
+	public static final Integer NO_LISTENER = -1;
+
 	/**
 	 * Runtime-only launch option for resolving an Etch master key from the
 	 * public-key hint in a v3 header. This is deliberately separate from the

@@ -2,6 +2,7 @@ package convex.net;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.function.Consumer;
 
@@ -23,6 +24,14 @@ public abstract class AServer implements Closeable {
 	}
 
 	private Integer port=null;
+
+	/** Explicit local interface for this listener, or null for the transport default. */
+	protected InetAddress bindAddress;
+
+	/** Selects a local address before launch. A failed explicit bind must never widen to all interfaces. */
+	public void setBindAddress(InetAddress address) {
+		this.bindAddress=address;
+	}
 	
 	@Override
 	public abstract void close();
