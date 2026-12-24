@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -38,6 +39,7 @@ import convex.core.message.Message;
 import convex.core.message.MessageTag;
 import convex.core.message.MessageType;
 import convex.core.store.MemoryStore;
+import convex.etch.EtchStore;
 import convex.lattice.ALocalComponent;
 import convex.lattice.ATimestampedComponent;
 import convex.lattice.IndexComponent;
@@ -139,6 +141,54 @@ public class P2PDiscoveryTest {
 
 		AString publisher() {
 			return RT.ensureString(value().get(Keywords.OWNER));
+		}
+	}
+
+	/** A host checkpoint retains local choices and public claims, independently of live routes. */
+	@Test
+	public void reopenDiscoveryOffline() throws Exception {
+		AccountKey nodeKey=hubKey.getAccountKey();
+		AccountKey principal=peerKey.getAccountKey();
+		AString selected=Strings.create("did:web:directory.example");
+		var publication=P2PLattice.createIdentity(Strings.create("Agent"),Vectors.empty(),
+			Maps.of(Keywords.DESCRIPTION,Strings.create("offer".repeat(200))),1);
+		hubStore=new MemoryStore();
+		hub=P2PNode.create(hubStore,NodeConfig.localNetwork(),hubKey,P2PLattice.ROOT).serveAllInbound();
+		hub.launch();
+		hub.getApplication().p2p(principal,(owner,value) -> peerKey.signData(value)).setIdentity(publication);
+		hub.getNodeServer().getHost().sync();
+		File file;
+		try (var store=EtchStore.createTemp("discovery")) {
+			file=store.getFile();
+			var client=P2PNode.create(store,NodeConfig.port(-1),leafKey,P2PLattice.ROOT);
+			try (var host=client.getNodeServer().getHost(); client) {
+				var selection=new Selection(client,leafKey);
+				selection.select(selected);
+				selection.sync();
+				client.launch();
+				client.connect(nodeKey,hub.getHostAddress()).get(5,TimeUnit.SECONDS);
+				client.propagationGroup().whenAnnounced(value ->
+					RT.getIn(value,P2PLattice.KEY_ID,principal)!=null &&
+					RT.getIn(value,P2PLattice.KEY_P2P,Keywords.NODES,nodeKey)!=null)
+					.get(5,TimeUnit.SECONDS);
+				host.checkpoint();
+				assertNull(client.getApplication().project(client.getApplication().value()).get(LocalLattice.KEY_LOCAL));
+			}
+		}
+
+		// Reopen the actual file. Do not launch the node or dial the previously connected hub.
+		try (var store=EtchStore.create(file)) {
+			var offline=P2PNode.create(store,NodeConfig.port(-1),leafKey,P2PLattice.ROOT);
+			try (var host=offline.getNodeServer().getHost(); offline) {
+				var root=host.cursor().snapshot();
+				var nodes=new P2PRegion(root.path(P2PLattice.KEY_P2P)).nodes();
+				var identities=new P2PIdentities(root.path(P2PLattice.KEY_ID));
+				assertEquals(nodeKey,nodes.get(nodeKey).peerKey());
+				assertEquals(publication,identities.publication(principal).signed().getValue());
+				assertNull(identities.publication(nodeKey));
+				assertEquals(selected,new Selection(offline,leafKey).publisher());
+				assertEquals(Set.of(),offline.propagationGroup().getConnectionManager().getAuthenticatedRouteKeys());
+			}
 		}
 	}
 

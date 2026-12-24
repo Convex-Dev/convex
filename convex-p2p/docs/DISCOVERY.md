@@ -71,6 +71,31 @@ ownership, signatures and conventional fields before comparing timestamps.
 It has no corresponding retention limits. Filtering a display after merge
 leaves acquisition, retention and onward publication unchanged.
 
+## Embedding a node
+
+Keep the lifetime and authority of each kind of data visible in the host API.
+
+| Data | Source | Lifetime and scope |
+| --- | --- | --- |
+| Authenticated connections | Connection manager for the chosen replication group | Live routes, including authenticated inbound connections. Recheck after disconnects and restarts. |
+| Discovered nodes and principals | `P2PRegion` and `P2PIdentities` | Locally retained signed advertisements and publications. The node may replicate them onwards. |
+| Seeds, contact history and blocks | The node's [local state](../README.md#local-state) | Operational choices and observations that can affect dialing and admission after restart. |
+| Personal references and labels | Storage selected by the embedding application for the acting principal | Private choices. Saving a key alone should have no effect on dialing, trust or publication. |
+| Permission to use an operation | The service exposing it | Check the caller and requested action on every invocation. A signed listing provides no grant. |
+
+An adapter can expose connections and discovery as separate reads. Use the
+route keys for the first and the validated node records for the second.
+A client can add its own saved keys to the default view and show discovered
+nodes on request. A saved node with no current route may still be reachable.
+Keep private labels out of shared records and venue-wide change events.
+Excluding a path from replication provides no encryption at rest.
+
+[`reopenDiscoveryOffline`](../src/test/java/convex/p2p/P2PDiscoveryTest.java)
+shows what survives a restart. A leaf acquires signed records through a
+local connection, keeps a separate local reference and checkpoints its
+host. Reopening the Etch file with the same node key restores both kinds
+of data before networking starts. The set of authenticated routes is empty.
+
 ## Reading and observing peers
 
 The **node registry** holds first-party signed descriptions of nodes. A
@@ -165,8 +190,8 @@ var connected = links.getAuthenticatedRouteKeys();
 ```
 
 Refresh on announcement and periodically recheck routes. A route can close
-without a lattice change. Announcements can coalesce. Include route keys
-even when their node record is missing, and show learned nodes without routes.
+without a lattice change. Announcements can coalesce. A connection can
+exist without a node record and a node record can exist without a route.
 For a particular condition, `group.whenAnnounced(predicate)` also checks the
 latest announcement. Keep the predicate short and non-blocking.
 
