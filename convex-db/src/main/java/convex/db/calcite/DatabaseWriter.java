@@ -25,7 +25,9 @@ public interface DatabaseWriter {
 	record RowChange(AVector<ACell> before, AVector<ACell> after) {}
 
 	/**
-	 * Replayable input. UPDATE targets are zero-based column ordinals in SET
+	 * Materialised changes for one execution. They capture neither the query
+	 * predicate nor any earlier reads that informed the caller's decision.
+	 * UPDATE targets are zero-based column ordinals in SET
 	 * order, including assignments that preserve the value. Other operations
 	 * have an empty target list.
 	 */
@@ -41,7 +43,9 @@ public interface DatabaseWriter {
 	 * Apply all changes atomically to the same state the mounted view reads.
 	 * Check the binding and any constraints against the state being changed.
 	 * On failure leave that state unchanged, even inside a caller-owned draft.
-	 * The caller retains control of its enclosing transaction.
+	 * The caller retains control of its enclosing transaction. Signal a
+	 * serialization failure with SQLSTATE 40001 so the caller can restart the
+	 * entire decision. The adapter does not retry the statement on a conflict.
 	 *
 	 * @param table resolved table name
 	 * @param binding immutable definition used to plan and convert these rows

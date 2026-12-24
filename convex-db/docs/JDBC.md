@@ -90,12 +90,34 @@ ordinal, even for `SET item = item`. In this example the writer can use both
 `owner` and `item` to locate the original row and check the new key.
 
 The writer must validate the binding, authority and constraints in its own
-atomic operation. Apply the whole list or leave the working state unchanged,
-so a caller can catch a failure and continue the transaction. A retry can
-reuse the list. The memory cost is proportional to the statement's affected
-rows. A JDBC batch of separate statements still has separate calls.
-See [DatabaseWriterTest](../src/test/java/convex/db/calcite/DatabaseWriterTest.java)
-for a component using a composite key and a private draft.
+atomic operation. Apply the whole list or leave the working state unchanged.
+The memory cost is proportional to the statement's affected rows. A JDBC
+batch of separate statements still has separate calls.
+
+#### Retrying an application transaction
+
+Keep the view and writer on the same private draft from the first read through
+the last write. Include every table the decision depends on in the snapshot.
+Finish consuming results before switching drafts. Only the application can
+decide whether to publish the draft.
+
+For example, an application might count an owner's items and label them
+according to that count. If another writer adds an item, applying the old
+list of row changes misses the new item and uses the wrong label. The list
+contains the effects of one execution. It cannot repeat the count or evaluate
+the predicate again.
+
+If the writer signals a serialization failure with SQLSTATE `40001`, JDBC
+passes it back without retrying. If the application refuses publication after
+SQL succeeds, it handles that conflict itself. In either case, discard the
+failed draft. To retry, start with a fresh snapshot and repeat the reads,
+decision and writes. Prepared statements can be reused across attempts with
+equal table bindings. Between attempts, replace the mount with a
+`ConvexSchema` over the new view and writer, or have both resolve the same
+current draft.
+
+[DatabaseWriterTest](../src/test/java/convex/db/calcite/DatabaseWriterTest.java)
+demonstrates both failures and an explicit retry with a composite-key table.
 
 ## URL Format
 

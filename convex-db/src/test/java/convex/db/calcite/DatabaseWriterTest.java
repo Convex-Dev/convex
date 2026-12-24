@@ -2,7 +2,9 @@ package convex.db.calcite;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.SQLTransactionRollbackException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
@@ -118,6 +120,79 @@ class DatabaseWriterTest {
 		assertTrue(live.value().isEmpty(), "closing JDBC cannot publish an application's draft");
 		draft.sync();
 		assertEquals(draft.value(), live.value());
+	}
+
+	/** The caller's decision depends on the entire set of matching rows. */
+	private static int labelItems(PreparedStatement count, PreparedStatement update) throws SQLException {
+		int n;
+		try (var rows = count.executeQuery()) {
+			assertTrue(rows.next());
+			n = rows.getInt(1);
+		}
+		update.setString(1, n == 1 ? "single" : "multiple");
+		assertEquals(n, update.executeUpdate());
+		return n;
+	}
+
+	@Test void applicationRestartsTheWholeDecisionAfterRefusingPublication() throws Exception {
+		var base = Vectors.<AVector<ACell>>of(Vectors.of(1, 1, "a"));
+		var live = Cursors.root(base);
+		var first = new Items(Cursors.root(base));
+		try (var c = ConvexDriver.connectView("APP", first, first);
+				var count = c.prepareStatement("SELECT COUNT(*) FROM items WHERE owner = 1");
+				var update = c.prepareStatement("UPDATE items SET label = ? WHERE owner = 1")) {
+			// Another writer changes the predicate result without touching our original row.
+			var newer = base.conj(Vectors.of(1, 2, "b"));
+			live.set(newer);
+			assertEquals(1, labelItems(count, update));
+			assertEquals(Vectors.of(Vectors.of(1, 1, "single")), first.value());
+			assertFalse(live.compareAndSet(base, first.value()));
+			assertEquals(newer, live.get());
+
+			// Reuse the plans, but bind both sides to the new attempt before reading again.
+			var nextBase = live.get();
+			var second = new Items(Cursors.root(nextBase));
+			c.unwrap(CalciteConnection.class).getRootSchema().add("APP", new ConvexSchema(second, second, "APP"));
+			assertEquals(2, labelItems(count, update));
+			assertEquals(2, second.value().count());
+			assertTrue(second.value().contains(Vectors.of(1, 1, "multiple")));
+			assertTrue(second.value().contains(Vectors.of(1, 2, "multiple")));
+			assertEquals(Vectors.of(Vectors.of(1, 1, "single")), first.value());
+			assertEquals(newer, live.get());
+			assertTrue(live.compareAndSet(nextBase, second.value()));
+			assertEquals(second.value(), live.get());
+		}
+	}
+
+	@Test void writerConflictReachesTheCallerWithoutReplayingTheStatement() throws Exception {
+		checkWriterConflict(false);
+		checkWriterConflict(true);
+	}
+
+	private static void checkWriterConflict(boolean batch) throws SQLException {
+		var live = new Items();
+		var draft = (Items) live.fork();
+		var attempts = new ArrayList<DatabaseWriter.StatementChanges>();
+		DatabaseWriter writer = (table, binding, changes) -> {
+			if (changes.operation() == DatabaseWriter.Operation.UPDATE) {
+				attempts.add(changes);
+				throw new SQLTransactionRollbackException("Restart the application transaction", "40001");
+			}
+			return draft.apply(table, binding, changes);
+		};
+		try (var c = ConvexDriver.connectView("APP", draft, writer); var s = c.createStatement();
+				var update = c.prepareStatement("UPDATE items SET label = ? WHERE owner = 1")) {
+			s.executeUpdate("INSERT INTO items VALUES (1,1,'a'),(1,2,'b')");
+			var earlierWork = draft.value();
+			update.setString(1, "both");
+			if (batch) update.addBatch();
+			var conflict = assertThrows(SQLException.class, batch ? update::executeBatch : update::executeUpdate);
+			assertEquals("40001", conflict.getSQLState());
+			assertEquals(1, attempts.size());
+			assertEquals(2, attempts.get(0).rows().size());
+			assertEquals(earlierWork, draft.value());
+		}
+		assertTrue(live.value().isEmpty());
 	}
 
 	@Test void grantsAreExplicitAndPreparedWritesFollowTheExecutingMount() throws Exception {
