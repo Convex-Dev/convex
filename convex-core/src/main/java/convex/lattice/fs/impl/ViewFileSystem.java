@@ -129,12 +129,12 @@ public final class ViewFileSystem extends DLFileSystem {
 		destination.checkReceive(target,replaceExisting);
 		AVector<ACell> node;
 		try {
-			node=entry.toNode();
+			node=copyNode(entry,recursive);
 		} catch (UncheckedIOException e) {
 			throw e.getCause();
 		}
 		// A view does not know which stores its entries read from
-		destination.receive(target,node,recursive,replaceExisting,copyAttributes,true);
+		destination.receive(target,node,replaceExisting,copyAttributes,true);
 	}
 
 	@Override public void setTimes(DLPath path,FileTime modified,FileTime accessed,FileTime created) { throw readOnly(); }

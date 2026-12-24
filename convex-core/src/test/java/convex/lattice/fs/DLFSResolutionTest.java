@@ -6,12 +6,14 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
+import java.nio.file.FileSystemLoopException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.ReadOnlyFileSystemException;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -19,6 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 import convex.core.data.AString;
+import convex.core.data.Blob;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
 
@@ -83,6 +86,8 @@ class DLFSResolutionTest {
 
 	@Test void copiesOutOfAReadOnlyViewButNeverIntoOne() throws Exception {
 		var virtual=new DLFSSnapshot() {
+			@Override public Iterable<AString> names() { throw new AssertionError("Shallow copy listed the directory"); }
+			@Override public AString metadata() { return MOUNT; }
 			@Override public CVMLong modified() { return CVMLong.create(123); }
 		};
 		try (var local=DLFS.create();var target=DLFS.create();
@@ -110,6 +115,7 @@ class DLFSResolutionTest {
 			assertEquals("second",Files.readString(target.getPath("/deep/note")));
 			Files.copy(view.getPath("/virtual"),target.getPath("/virtual"),StandardCopyOption.COPY_ATTRIBUTES);
 			assertTrue(Files.isDirectory(target.getPath("/virtual")));
+			assertEquals(MOUNT,target.entry(target.getPath("/virtual")).metadata());
 			assertEquals(123,Files.getLastModifiedTime(target.getPath("/virtual")).toMillis());
 
 			assertThrows(NoSuchFileException.class,() -> Files.copy(view.getPath("/missing"),target.getPath("/x")));
@@ -119,6 +125,64 @@ class DLFSResolutionTest {
 			assertThrows(ReadOnlyFileSystemException.class,() -> Files.move(note,target.getPath("/moved")));
 			assertFalse(Files.exists(local.getPath("/x")));
 			assertEquals("second",Files.readString(source));
+		}
+	}
+
+	@Test void shallowNativeCopyKeepsExtensionsButOmitsChildrenAndTombstones() throws IOException {
+		try (var local=DLFS.create();var target=DLFS.create()) {
+			Files.createFile(local.getPath("/live"));
+			Files.delete(Files.createFile(local.getPath("/gone")));
+			var node=DLFSNode.withMTime(local.getCursor().get(),CVMLong.create(123)).conj(MOUNT);
+			assertFalse(DLFSNode.getTombstones(node).isEmpty());
+			var root=DLFSEntry.directory(Map.of(MOUNT,DLFSEntry.of(node)));
+			try (var view=DLFS.mount(() -> root)) {
+				var copy=target.getPath("/copy");
+				Files.copy(view.getPath("/mount"),copy,StandardCopyOption.COPY_ATTRIBUTES);
+				var copied=target.getNode(copy);
+				assertTrue(DLFSNode.getDirectoryEntries(copied).isEmpty());
+				assertTrue(DLFSNode.getTombstones(copied).isEmpty());
+				assertEquals(MOUNT,copied.get(6));
+				assertEquals(DLFSNode.getMTime(node),DLFSNode.getMTime(copied));
+			}
+		}
+	}
+
+	@Test void onlyRecursiveCopiesFollowVirtualCycles() throws IOException {
+		var loop=new DLFSSnapshot() {
+			@Override public Iterable<AString> names() { return List.of(MOUNT); }
+			@Override public DLFSSnapshot child(AString name) { return MOUNT.equals(name)?this:null; }
+		};
+		try (var view=DLFS.mount(() -> loop);var target=DLFS.create()) {
+			var source=view.getPath("/mount");
+			var copy=target.getPath("/copy");
+			Files.copy(source,copy);
+			assertTrue(Files.isDirectory(copy));
+			assertFalse(Files.exists(copy.resolve("mount")));
+			var existing=Files.writeString(target.getPath("/existing"),"keep");
+			assertThrows(FileSystemLoopException.class,() ->
+				Files.copy(source,existing,StandardCopyOption.REPLACE_EXISTING,DLFSOption.RECURSIVE));
+			assertEquals("keep",Files.readString(existing));
+		}
+	}
+
+	@Test void copiesRenderGeneratedFilesOnceAndOnlyWhenIncluded() throws IOException {
+		var renders=new AtomicInteger();
+		var file=new DLFSSnapshot() {
+			@Override public Blob data() {
+				renders.incrementAndGet();
+				return Blob.wrap(new byte[]{42});
+			}
+		};
+		var directory=DLFSEntry.directory(Map.of(MOUNT,file));
+		try (var view=DLFS.mount(() -> DLFSEntry.directory(Map.of(MOUNT,directory)));var target=DLFS.create()) {
+			var source=view.getPath("/mount");
+			Files.copy(source,target.getPath("/shallow"));
+			assertEquals(0,renders.get());
+			Files.copy(source.resolve("mount"),target.getPath("/file"));
+			assertEquals(1,renders.get());
+			Files.copy(source,target.getPath("/deep"),DLFSOption.RECURSIVE);
+			assertEquals(2,renders.get());
+			assertArrayEquals(new byte[]{42},Files.readAllBytes(target.getPath("/deep/mount")));
 		}
 	}
 

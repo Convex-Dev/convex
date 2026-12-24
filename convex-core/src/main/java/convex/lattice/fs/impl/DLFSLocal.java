@@ -383,10 +383,7 @@ public class DLFSLocal extends DLFileSystem {
 				if (sourceNode==null) throw new UncheckedIOException(new NoSuchFileException(src.toString()));
 				if (src.equals(dst)) return root;
 				checkTransferTarget(root,dst,replaceExisting);
-				AVector<ACell> copiedNode=copyTimes(sourceNode,utime,copyAttributes);
-				if (DLFSNode.isDirectory(sourceNode)&&!recursive) {
-					copiedNode=DLFSNode.withoutChildren(copiedNode);
-				}
+				AVector<ACell> copiedNode=copyTimes(copyNode(sourceNode,recursive),utime,copyAttributes);
 				return DLFSNode.updateEntry(root,dst,copiedNode,utime);
 			});
 		} catch (UncheckedIOException e) {
@@ -445,7 +442,7 @@ public class DLFSLocal extends DLFileSystem {
 		if (snapshot==null) throw new NoSuchFileException(src.toString());
 		// Reject obvious target failures before copying any potentially large stored graph.
 		destination.checkReceive(dst,replaceExisting);
-		destination.receive(dst,snapshot,recursive,replaceExisting,copyAttributes,persister!=null);
+		destination.receive(dst,copyNode(snapshot,recursive),replaceExisting,copyAttributes,persister!=null);
 		try {
 			if (move) {
 				CVMLong deletionTime=currentTimestamp();
@@ -471,13 +468,11 @@ public class DLFSLocal extends DLFileSystem {
 
 	/**
 	 * Installs a node read from another filesystem in one atomic update.
-	 * @param recursive False to install a directory without its children
 	 * @param storeBacked True if the node may hold cells from a store this drive does not own
 	 */
-	void receive(DLPath dst,AVector<ACell> node,boolean recursive,boolean replaceExisting,boolean copyAttributes,boolean storeBacked) throws IOException {
+	void receive(DLPath dst,AVector<ACell> node,boolean replaceExisting,boolean copyAttributes,boolean storeBacked) throws IOException {
 		CVMLong time=currentTimestamp();
-		AVector<ACell> source=(recursive||!DLFSNode.isDirectory(node))?node:DLFSNode.withoutChildren(node);
-		AVector<ACell> copied=copyTimes(source,time,copyAttributes);
+		AVector<ACell> copied=copyTimes(node,time,copyAttributes);
 		// Bind the copy to this drive's store before publication; cells already
 		// there are found, not written again. A heap-only drive needs direct refs,
 		// so closing the source's store cannot lose data.

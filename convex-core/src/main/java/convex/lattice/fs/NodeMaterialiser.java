@@ -35,6 +35,12 @@ final class NodeMaterialiser {
 		this.latest=directory.updated();
 	}
 
+	/** Render one virtual entry. Its data distinguishes a file from a directory in one read. */
+	static AVector<ACell> shallow(DLFSSnapshot entry) {
+		ABlob bytes=entry.data();
+		return bytes==null?attributes(entry,DLFSNode.createDirectory(entry.updated())):file(entry,bytes);
+	}
+
 	static AVector<ACell> materialise(DLFSSnapshot root) {
 		ABlob bytes=root.data();
 		if (bytes!=null) return file(root,bytes);

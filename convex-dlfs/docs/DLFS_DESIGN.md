@@ -350,6 +350,10 @@ deleting that same source value. If the source changes meanwhile, both versions
 remain and the move reports an error. Such moves cannot honour `ATOMIC_MOVE`.
 Different NIO providers use Java's generic copy/move path. Copies of directories
 are shallow unless `DLFSOption.RECURSIVE` is supplied between DLFS drives.
+A shallow copy from a read-only view creates an empty directory with the
+source metadata. It never lists the children or generates their contents.
+This works even when the view contains cycles. A recursive copy of a cyclic
+directory raises `FileSystemLoopException` and leaves the destination unchanged.
 
 ### Upgrading Is One-Way
 

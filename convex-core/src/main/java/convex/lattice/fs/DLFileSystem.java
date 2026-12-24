@@ -331,6 +331,17 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 
 	public abstract void delete(DLPath dlp) throws IOException;
 
+	/** Select the copy depth before rendering a view. Only recursive copies need a finite subtree. */
+	protected static AVector<ACell> copyNode(DLFSSnapshot entry,boolean recursive) {
+		if (entry instanceof NodeEntry nativeEntry) return copyNode(nativeEntry.node(),recursive);
+		return recursive?entry.toNode():NodeMaterialiser.shallow(entry);
+	}
+
+	/** Preserve native extension fields while omitting both children and tombstones on a shallow copy. */
+	protected static AVector<ACell> copyNode(AVector<ACell> node,boolean recursive) {
+		return !recursive && DLFSNode.isDirectory(node)?DLFSNode.withoutChildren(node):node;
+	}
+
 	/**
 	 * Copies a node within this drive.
 	 *
