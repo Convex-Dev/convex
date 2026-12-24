@@ -544,22 +544,36 @@ it accepts at either scope.
 | Operation | How to use it |
 | --- | --- |
 | Pull once | `LatticeTransfer.pullPath(peer, store, path)` acquires the value into a caller-supplied store. `group.pullPath(peer, path)` uses the group's store. `node.pullPath(group, peer, path)` also delivers it to the host, syncs and reads the local result. |
-| Push once | `LatticeTransfer.pushPath(peer, value, path)` requests confirmation for a complete mergeable value that fits in one message. For an optimistic push send `[:LV path value]`. |
+| Push once | `group.pushPath(peer, path)` or `node.pushPath(group, peer, path)` sends the announced value at the same path. `LatticeTransfer.pushPath(peer, value, path)` sends a caller-supplied value that fits in one message. |
 | Keep a group view current | The propagator broadcasts changes to its projected root and can periodically reannounce it. |
 | Keep one path current | An application can send successive path updates and pull the current value after a gap. A single query does not register a remote subscription or narrow the group's broadcasts. |
 
-An application can use a plain client connection without a local node or
-propagator. For example, with `region` and `slot` as CVM keys:
+For example, a `NodeServer` can pull one mailbox or send its published
+version of that mailbox. Each call stands alone. Use
+`node.pull(group, peer)` and `node.push(group, peer)` for the whole view.
 
 ```java
-var received = LatticeTransfer.pullPath(peer, store, region, slot);
-var acknowledgement = LatticeTransfer.pushPath(peer, value, region, slot);
+var local = node.pullPath(group, peer, Mail.KEY_MAIL, did);
+var result = node.pushPath(group, peer, Mail.KEY_MAIL, did);
 ```
 
-These are independent requests. The pull returns a future for a complete value
-or null if absent, and fails on refusal. The push returns a future for the
-remote `Result`, including any refusal. A path selects what to transfer. Use
-separate group views and stores to control what a reader may retrieve.
+A push takes one snapshot of the group's latest announced view. Publication is
+asynchronous, so use `group.whenAnnounced(predicate)` if a particular change
+must be visible first. An absent or nil value returns a local `:MISSING` and
+sends nothing. Replicate a deletion using the application's tombstone.
+
+The caller chooses the recipient of an explicit push. It works with automatic
+updates disabled. The receiver still checks `allowsPush` and applies its usual
+merge rules. For a value larger than one message, use a group-managed peer.
+The receiver must have authenticated the sender on that connection and needs
+read access to fetch any missing cells over it. The future completes with the
+result of the confirmed request.
+
+With a plain client and no local node, an application can acquire the complete
+value with `LatticeTransfer.pullPath(peer, store, Mail.KEY_MAIL, did)` and
+choose what to do with it. The future returns null for an absent value and
+fails on refusal. A path selects what to transfer. Use separate group views
+and stores to control what a reader may retrieve.
 
 In [NodeServerTest](../src/test/java/convex/node/NodeServerTest.java),
 `testRepeatedPathPushAndCatchUpPull` sends two updates to one nested path.

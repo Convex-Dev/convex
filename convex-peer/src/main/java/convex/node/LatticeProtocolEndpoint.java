@@ -424,7 +424,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 
 		if (trusted) {
 			long budget=propagator.getMaxDeltaBroadcastSize();
-			ArrayList<ACell> cells=(bound<=budget) ? collectBranches(result.getValue(),budget) : null;
+			ArrayList<ACell> cells=(bound<=budget) ? LatticeTransfer.collectBranches(result.getValue(),budget) : null;
 			if (cells!=null && !cells.isEmpty()) {
 				try {
 					List<Message> chunks=Message.createDataMessages(cells,singleLimit,budget);
@@ -441,28 +441,6 @@ final class LatticeProtocolEndpoint implements Closeable {
 		// Root only: the result and the value's top cell, always small
 		message.returnMessage(Message.create(MessageType.RESULT,result,
 			Format.encodeMultiCell(result,false,0)));
-	}
-
-	/**
-	 * Collects every non-embedded cell reachable from a value, or returns null if
-	 * their encodings exceed the byte budget.
-	 */
-	private static ArrayList<ACell> collectBranches(ACell value, long byteBudget) {
-		ArrayList<ACell> cells=new ArrayList<>();
-		ArrayList<Ref<?>> stack=new ArrayList<>();
-		HashSet<Ref<?>> seen=new HashSet<>();
-		Cells.visitBranchRefs(value,stack::add);
-		long total=0;
-		while (!stack.isEmpty()) {
-			Ref<?> ref=stack.remove(stack.size()-1);
-			if (!seen.add(ref)) continue;
-			ACell cell=ref.getValue();
-			total+=cell.getEncodingLength();
-			if (total>byteBudget) return null;
-			cells.add(cell);
-			Cells.visitBranchRefs(cell,stack::add);
-		}
-		return cells;
 	}
 
 	private void processData(Message message,ConnectionStats stats)

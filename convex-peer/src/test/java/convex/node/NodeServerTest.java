@@ -3007,6 +3007,77 @@ public class NodeServerTest {
 		}
 	}
 
+	@Test
+	public void testExplicitPushUsesOnlyAnnouncedView() throws Exception {
+		var shared=Keyword.create("shared");
+		var hidden=Keyword.create("hidden");
+		var lattice=KeyedLattice.create(shared,MaxLattice.create(),hidden,MaxLattice.create());
+		try (var targetStore=new MemoryStore();
+				var source=new TestNode<>(lattice,store);
+				var target=new TestNode<>(lattice,targetStore)) {
+			var group=propagator(source);
+			group.setPolicy(LatticeGroupPolicy.CLOSED);
+			group.<Index<Keyword,ACell>>setPublicationFilter(root -> root.dissoc(hidden));
+			allowSingleGroupInbound(target);
+			source.launch();
+			target.launch();
+			source.mergeAt(CVMLong.create(42),hidden);
+			source.mergeAt(CVMLong.ONE,shared);
+			syncAndAwaitPropagator(source);
+			target.mergeAt(CVMLong.create(7),hidden);
+			try (var peer=ConvexRemote.connect(address(target))) {
+				assertThrows(IllegalArgumentException.class,() -> target.push(group,peer));
+				assertEquals(ErrorCodes.MISSING,group.pushPath(peer,hidden).get(5,TimeUnit.SECONDS).getErrorCode());
+				propagator(target).setPolicy(LatticeGroupPolicy.READ_ONLY);
+				assertEquals(ErrorCodes.TRUST,source.push(group,peer).get(5,TimeUnit.SECONDS).getErrorCode());
+				propagator(target).setPolicy(LatticeGroupPolicy.DEFAULT);
+				var result=group.push(peer).get(5,TimeUnit.SECONDS);
+				assertFalse(result.isError(),result.toString());
+				assertEquals(CVMLong.ONE,target.getCursor().get(shared));
+				assertEquals(CVMLong.create(7),target.getCursor().get(hidden));
+			}
+		}
+	}
+
+	@Test
+	public void testExplicitLargePathPushAcquiresFromGroup() throws Exception {
+		// The request must carry the non-embedded path vector even in a partial push.
+		var outer=Keyword.create("a".repeat(90));
+		var inner=Keyword.create("b".repeat(90));
+		assertFalse(Vectors.create(outer,inner).isEmbedded());
+		var lattice=KeyedLattice.create(outer,KeyedLattice.create(inner,SetLattice.create()));
+		var sourceKey=AKeyPair.generate();
+		var targetKey=AKeyPair.generate();
+		try (var targetStore=new MemoryStore(); var servingStore=new MemoryStore();
+				var source=new TestNode<>(lattice,store);
+				var target=new TestNode<>(lattice,targetStore)) {
+			var group=new LatticePropagator(servingStore,smallReplyLimits());
+			group.setTransportKeyPair(sourceKey);
+			group.setPolicy(LatticeGroupPolicy.CLOSED);
+			source.addPropagator(group);
+			var receiver=propagator(target);
+			receiver.setTransportKeyPair(targetKey);
+			receiver.setPolicy(LatticeGroupPolicy.members(sourceKey.getAccountKey()::equals));
+			allowSingleGroupInbound(target);
+			source.launch();
+			target.launch();
+			var route=group.getConnectionManager().connectPeer(targetKey.getAccountKey(),address(target))
+				.get(5,TimeUnit.SECONDS);
+			receiver.getConnectionManager().whenInboundConnectionUpgraded(sourceKey.getAccountKey()).get(5,TimeUnit.SECONDS);
+			var value=branchySet(6);
+			source.mergeAt(value,outer,inner);
+			syncAndAwaitPropagator(source);
+			var before=target.getLocalValue();
+			var denied=source.pushPath(group,route,outer,inner).get(5,TimeUnit.SECONDS);
+			assertEquals(ErrorCodes.TRUST,denied.getErrorCode(),denied.toString());
+			assertEquals(before,target.getLocalValue());
+			group.setPolicy(LatticeGroupPolicy.CLOSED.withRead(targetKey.getAccountKey()::equals));
+			var result=source.pushPath(group,route,outer,inner).get(5,TimeUnit.SECONDS);
+			assertFalse(result.isError(),result.toString());
+			assertEquals(value,target.getCursor().get(outer,inner));
+		}
+	}
+
 	/** Explicit updates and catch-up use the same path, without a subscription or root broadcast. */
 	@Test
 	public void testRepeatedPathPushAndCatchUpPull() throws Exception {
@@ -3031,8 +3102,8 @@ public class NodeServerTest {
 					var value=CVMLong.create(i);
 					source.mergeAt(value,outer,wanted);
 					syncAndAwaitPropagator(source);
-					var update=propagator(source).getAnnouncedCursor().get(outer,wanted);
-					var result=LatticeTransfer.pushPath(peer,update,outer,wanted).get(5,TimeUnit.SECONDS);
+					var result=(i==2 ? LatticeTransfer.pushPath(peer,value,outer,wanted)
+						: source.pushPath(propagator(source),peer,outer,wanted)).get(5,TimeUnit.SECONDS);
 					assertFalse(result.isError(),result.toString());
 					assertEquals(value,target.getCursor().get(outer,wanted));
 					assertEquals(CVMLong.ONE,target.getCursor().get(outer,sibling));

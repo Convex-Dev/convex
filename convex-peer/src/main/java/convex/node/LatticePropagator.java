@@ -30,6 +30,7 @@ import convex.core.data.Vectors;
 import convex.core.exceptions.BadFormatException;
 import convex.core.exceptions.ResultException;
 import convex.core.exceptions.StoreException;
+import convex.core.lang.RT;
 import convex.core.message.Message;
 import convex.core.message.MessageTag;
 import convex.core.message.MessageType;
@@ -1438,6 +1439,32 @@ public class LatticePropagator implements Closeable {
 		// The value may be encoded as an indirect ref; DATA_REQUEST resolution is
 		// safe because announcedCursor advances only after the store is populated.
 		return Message.create(MessageType.LATTICE_VALUE, payload, payload.getEncoding());
+	}
+
+	/** Sends the latest announced root as a confirmed push. See {@link #pushPath}. */
+	public CompletableFuture<Result> push(Convex peer) {
+		return pushPath(peer);
+	}
+
+	/**
+	 * Sends one value from the latest projected, store-backed view to the same
+	 * remote path. The caller chooses the recipient explicitly. The automatic
+	 * update rule does not apply. The receiving group still admits the push, and
+	 * any requests for missing cells are subject to this group's read policy.
+	 *
+	 * @param peer client to send to, managed by this group for missing-cell recovery
+	 * @param path keys from the announced root, empty for the whole view
+	 * @return the receiver's result, or a local {@code :MISSING} without sending
+	 *         if the selected value is absent or nil
+	 */
+	public CompletableFuture<Result> pushPath(Convex peer,ACell... path) {
+		if (peer==null) return CompletableFuture.failedFuture(new IllegalArgumentException("Peer cannot be null"));
+		ACell value=RT.getIn(announcedCursor.get(),path);
+		if (value==null) {
+			return CompletableFuture.completedFuture(Result.error(ErrorCodes.MISSING,"No announced value at path"));
+		}
+		return connectionManager.withPeer(peer.getVerifiedPeer(),true,
+			() -> LatticeTransfer.pushPublished(peer,value,path,maxDeltaMessageSize));
 	}
 
 	// ========== Pull (Fetch from Peers) ==========

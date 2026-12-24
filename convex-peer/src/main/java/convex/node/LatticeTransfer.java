@@ -1,6 +1,7 @@
 package convex.node;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -10,7 +11,9 @@ import convex.api.Convex;
 import convex.core.Result;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
+import convex.core.data.Blob;
 import convex.core.data.Cells;
+import convex.core.data.Format;
 import convex.core.data.Hash;
 import convex.core.data.Ref;
 import convex.core.data.Vectors;
@@ -47,6 +50,33 @@ public final class LatticeTransfer {
 		Objects.requireNonNull(value);
 		AVector<?> payload=Vectors.create(MessageTag.LATTICE_VALUE,null,Vectors.create(path),value);
 		return peer.request(Message.create(MessageType.LATTICE_VALUE,payload));
+	}
+
+	/** Only an announced value has a serving store from which the peer can acquire it. */
+	static CompletableFuture<Result> pushPublished(Convex peer,ACell value,ACell[] path,int limit) {
+		AVector<ACell> envelope=Vectors.create(MessageTag.LATTICE_VALUE,null,Vectors.create(path),value);
+		// The physical connection assigns the ID. Encode only once it is part of the payload.
+		return peer.request(new Message(MessageType.LATTICE_VALUE,envelope,null,null) {
+			@Override public Message withID(ACell id) {
+				AVector<ACell> request=envelope.assoc(1,id);
+				return Message.create(MessageType.LATTICE_VALUE,request,encodePush(request,limit));
+			}
+		});
+	}
+
+	private static Blob encodePush(AVector<ACell> request,int limit) {
+		long budget=limit-request.getEncodingLength();
+		ArrayList<ACell> cells=collectBranches(request,budget);
+		if (cells!=null) {
+			cells.add(request);
+			if (Format.getDeltaEncodingLength(cells)<=limit) return Format.encodeDelta(cells,limit);
+		}
+		// Keep the complete path. Its vector was built here and need not exist in the
+		// serving store. Only branches of the published value may be fetched by hash.
+		cells=collectBranches(request.assoc(3,null),budget);
+		if (cells==null) throw new IllegalArgumentException("Lattice push path exceeds message limit");
+		cells.add(request);
+		return Format.encodeDelta(cells,limit);
 	}
 
 	/**
@@ -110,5 +140,27 @@ public final class LatticeTransfer {
 			// This node's own store failed: a fault, not an outcome of the pull
 			return CompletableFuture.failedFuture(new StoreException("Unable to store a pulled lattice value", e));
 		}
+	}
+
+	/**
+	 * Collects every non-embedded cell reachable from a value, or returns null if
+	 * their encodings exceed the byte budget.
+	 */
+	static ArrayList<ACell> collectBranches(ACell value, long byteBudget) {
+		ArrayList<ACell> cells=new ArrayList<>();
+		ArrayList<Ref<?>> stack=new ArrayList<>();
+		HashSet<Ref<?>> seen=new HashSet<>();
+		Cells.visitBranchRefs(value,stack::add);
+		long total=0;
+		while (!stack.isEmpty()) {
+			Ref<?> ref=stack.remove(stack.size()-1);
+			if (!seen.add(ref)) continue;
+			ACell cell=ref.getValue();
+			total+=cell.getEncodingLength();
+			if (total>byteBudget) return null;
+			cells.add(cell);
+			Cells.visitBranchRefs(cell,stack::add);
+		}
+		return cells;
 	}
 }
