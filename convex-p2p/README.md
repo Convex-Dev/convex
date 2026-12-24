@@ -296,8 +296,8 @@ valid signed NodeInfo that connection delivered. A NAT leaf does not need
 `serveAllInbound()` merely to receive reverse traffic from a peer it connected to and
 authenticated; arbitrary incoming sockets remain denied by default.
 
-For routed point-to-point messages, the leaf declares that same peer as a PoP and the
-public node opts into relay service:
+In this example the leaf advertises the peer as an optional routing hint
+and the public node independently opts into relay service.
 
 ```java
 P2PNode dave = P2PNode.create(daveStore, NodeConfig.port(-1), daveKey)

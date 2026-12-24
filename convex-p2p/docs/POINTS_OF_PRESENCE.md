@@ -1,8 +1,14 @@
 # Points of Presence
 
-Points of Presence (PoPs) give outbound-only P2P nodes a return path. A node
-connects to one or more public nodes, advertises those node keys in its signed
-`NodeInfo`, and can then receive point-to-point messages through a willing PoP.
+A [point of presence](https://docs.convex.world/docs/cad/p2p_discovery#points-of-presence)
+(PoP) is an optional hint that can help a sender find a route quickly.
+An outbound-only node can advertise a hub it connects to. The hub decides
+independently whether to offer relay service. A sender can use a direct
+route or another relay even when the destination lists a PoP.
+
+Treat intermediaries as untrusted. Verify the signed message independently
+of the route it took. Naming a hub gives it no authority to speak for the
+destination and makes no promise of delivery.
 
 Destinations, PoP declarations and envelope signers are node `AccountKey`
 values. A sending node may serve many users or agents. If a message requests
@@ -18,10 +24,10 @@ Two fields extend the existing signed, LWW `NodeInfo` map:
 - `:relay` is a Boolean. Only `true` advertises willingness to forward point
   messages; absence means `false` for compatibility with older records.
 
-An outbound-only node normally publishes an empty `:transports` vector and one
-or more `:pops`. It must then establish the declared connections in the normal
-way. Challenge/response upgrades each connection independently of the
-advertisement.
+An outbound-only node normally publishes an empty `:transports` vector.
+To advertise a return path through a hub, include its key in `:pops` and
+establish the connection in the normal way. Challenge/response upgrades
+each connection independently of the advertisement.
 
 ```java
 P2PNode leaf = P2PNode.create(leafStore, NodeConfig.port(-1), leafKey)

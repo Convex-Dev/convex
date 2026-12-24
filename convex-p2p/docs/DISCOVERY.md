@@ -118,9 +118,11 @@ immutable value. A region, individual identity or node record also supports
 
 ### Contacting a principal
 
-A principal can designate a shared venue to receive messages. The venue
-would declare its own operators. Its node advertisement can also name a
-relay in `:pops`. Keep all three statements separate as described in
+A principal could name a community hub as a point of presence to help
+senders find a route. The sender can use any other suitable route and
+must verify the principal's claims independently. Permission for a venue
+to read messages requires a separate designation. The venue declares its
+own operators and can publish its own routing hints in `:pops`. See
 [CAD056](https://docs.convex.world/docs/cad/p2p_discovery#contact-points-and-node-operators).
 The existing `:nodes` list alone establishes neither an operator nor a
 preferred recipient. Never substitute the principal key for a missing contact.
@@ -274,9 +276,11 @@ Keep references out of `[:p2p :nodes]` to avoid feeding automatic discovery.
 
 ## Sending a message
 
-For two leaves to exchange point messages through the hub, they can declare
-it with `pointsOfPresence(hubKey)` and the hub can enable `relayMessages()`
-before launch. A declaration gives a routing hint. A successful `sendMessage`
+The hub can enable `relayMessages()` before launch. Each leaf can optionally
+advertise the hub with `pointsOfPresence(hubKey)`. In
+[`discoverOffersAndExchangePrivateReplies`](../src/test/java/convex/p2p/PointOfPresenceTest.java)
+both leaves leave their PoP lists empty and still exchange private messages
+through the connected relay. A successful `sendMessage`
 or `sendPrivateMessage` means a first hop accepted the message. Applications
 needing delivery confirmation must arrange an acknowledgement. See
 [Points of Presence](POINTS_OF_PRESENCE.md).
