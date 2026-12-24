@@ -329,6 +329,45 @@ public class ConvexTableTest {
 		}
 	}
 
+	@Test
+	void lateDuplicateLeavesWholeStatementUnwritten() throws SQLException {
+		try (var stmt = conn.createStatement()) {
+			stmt.executeUpdate("INSERT INTO test_table VALUES (1, 'one', 7), (2, 'two', 8), (12, 'twelve', 12)");
+			var initial = db.value();
+			assertLateDuplicate(stmt);
+			assertEquals(initial, db.value(), "even the first move and its tombstone must be absent");
+		}
+	}
+
+	@Test
+	void lateDuplicateKeepsEarlierWorkInTransaction() throws SQLException {
+		try (var stmt = conn.createStatement()) {
+			stmt.executeUpdate("INSERT INTO test_table VALUES (1, 'one', 7), (2, 'two', 8)");
+			conn.setAutoCommit(false);
+			stmt.executeUpdate("INSERT INTO test_table VALUES (12, 'twelve', 12)");
+			assertLateDuplicate(stmt);
+			assertEquals(2, db.tables().getRowCount("test_table"), "no premature publication");
+			conn.commit();
+			assertEquals(3, db.tables().getRowCount("test_table"));
+			assertNotNull(db.tables().selectByKey("test_table", CVMLong.create(12)));
+			assertNull(db.tables().selectByKey("test_table", CVMLong.create(11)));
+		}
+	}
+
+	private static void assertLateDuplicate(Statement stmt) throws SQLException {
+		// Moving 1 to 11 succeeds in isolation. Moving 2 to 12 then collides.
+		assertDuplicateKey(assertThrows(SQLException.class, () ->
+			stmt.executeUpdate("UPDATE test_table SET id = id + 10 WHERE id < 3")));
+		try (var rows = stmt.executeQuery("SELECT id, amount FROM test_table ORDER BY id")) {
+			for (int[] expected : new int[][] {{1, 7}, {2, 8}, {12, 12}}) {
+				assertTrue(rows.next());
+				assertEquals(expected[0], rows.getInt(1));
+				assertEquals(expected[1], rows.getInt(2));
+			}
+			assertFalse(rows.next());
+		}
+	}
+
 	/** An UPDATE that moves a row to a key the table holds is the same violation. */
 	@Test
 	void testUpdateToAnExistingKeyIsAUniqueViolation() throws Exception {

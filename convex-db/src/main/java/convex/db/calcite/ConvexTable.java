@@ -226,6 +226,10 @@ public class ConvexTable extends AbstractQueryableTable
 	public long executeUpdate(Enumerable<?> input, int columnCount, int[] updateIndices) {
 		schema.requireWritable();
 		try {
+			// A late failure must leave even an open JDBC transaction unchanged.
+			// Consume Calcite's input once, outside the retryable publication.
+			var draft = schema.getDatabase().fork();
+			var tables = draft.tables();
 			boolean pkBeingUpdated = false;
 			for (int idx : updateIndices) {
 				if (idx == 0) {
@@ -263,15 +267,16 @@ public class ConvexTable extends AbstractQueryableTable
 				// deleting first would publish a tombstone that can tie with, and outlive, the
 				// new row on a replica.
 				if (pkBeingUpdated && !oldPk.equals(newPk)) {
-					if (schema.getTables().selectByKey(tableName, newPk) != null) {
+					if (tables.selectByKey(tableName, newPk) != null) {
 						throw uniqueViolation(new convex.db.lattice.DuplicateKeyException(toCells(updatedRow)));
 					}
-					schema.getTables().deleteByKey(tableName, oldPk);
+					tables.deleteByKey(tableName, oldPk);
 				}
-				if (insertRow(updatedRow)) {
+				if (tables.insert(tableName, toCells(updatedRow))) {
 					count++;
 				}
 			}
+			if (count > 0) draft.sync();
 			return count;
 		} catch (ExceptionInInitializerError e) {
 			throw wrapTypeError(e, "UPDATE");
@@ -281,16 +286,19 @@ public class ConvexTable extends AbstractQueryableTable
 	public long executeDelete(Enumerable<?> input) {
 		schema.requireWritable();
 		try {
+			var draft = schema.getDatabase().fork();
+			var tables = draft.tables();
 			long count = 0;
 			for (Object value : input) {
 				Object[] row=normaliseRow(value);
 				if (row != null && row.length > 0) {
 					ACell pk = toCell(row[0], 0);
-					if (schema.getTables().deleteByKey(tableName, pk)) {
+					if (tables.deleteByKey(tableName, pk)) {
 						count++;
 					}
 				}
 			}
+			if (count > 0) draft.sync();
 			return count;
 		} catch (ExceptionInInitializerError e) {
 			throw wrapTypeError(e, "DELETE");
@@ -313,11 +321,6 @@ public class ConvexTable extends AbstractQueryableTable
 			message += ": " + cause.getMessage();
 		}
 		return new RuntimeException(message, e);
-	}
-
-	private boolean insertRow(Object[] row) {
-		if (row == null || row.length < 1) return false;
-		return schema.getTables().insert(tableName, toCells(row));
 	}
 
 	/**

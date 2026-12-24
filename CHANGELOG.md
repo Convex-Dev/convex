@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep earlier rows intact when a multi-row SQL `UPDATE` hits a duplicate key, including inside a transaction.
 - Fork [DLFS file and directory snapshots](convex-dlfs/docs/DLFS_DESIGN.md#live-entries) as writable working copies.
 - Reject moves from read-only DLFS drives before they can overwrite a destination on another drive.
 - Copy a directory from a read-only DLFS view without listing or rendering its children unless the copy is recursive.
