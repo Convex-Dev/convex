@@ -49,14 +49,16 @@ public class PgAttributeTable extends AbstractTable implements ScannableTable {
 	public Enumerable<Object[]> scan(DataContext root) {
 		List<Object[]> rows = new ArrayList<>();
 
-		if (convexSchema != null && convexSchema.getTables() != null) {
+		if (convexSchema != null) {
 			// Reset counter to match pg_class
 			tableOidCounter.set(16384);
 
-			for (String tableName : convexSchema.getTables().getTableNames()) {
+			for (String tableName : convexSchema.getView().getTableNames()) {
 				int tableOid = tableOidCounter.incrementAndGet();
-				String[] columns = convexSchema.getTables().getColumnNames(tableName);
-				ConvexColumnType[] types = convexSchema.getTables().getColumnTypes(tableName);
+				var table = convexSchema.getView().getTableView(tableName);
+				if (table == null) continue;
+				String[] columns = table.getBinding().columnNames();
+				ConvexColumnType[] types = table.getBinding().columnTypes();
 
 				if (columns != null) {
 					for (int i = 0; i < columns.length; i++) {

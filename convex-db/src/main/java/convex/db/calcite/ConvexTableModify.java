@@ -18,7 +18,7 @@ import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.TableModify;
 import org.apache.calcite.rex.RexNode;
 
-import convex.db.lattice.SQLTable;
+import convex.db.lattice.TableView;
 
 /**
  * Relational expression for modifying a ConvexTable.
@@ -73,7 +73,7 @@ public class ConvexTableModify extends TableModify implements EnumerableRel {
 
 		// Rows are written only while the table has the binding this plan is built for
 		ConvexTable planned = getTable().unwrap(ConvexTable.class);
-		SQLTable.Binding binding = planned.bind(getTable(), implementor.getTypeFactory());
+		TableView.Binding binding = planned.bind(getTable(), implementor.getTypeFactory());
 
 		final Expression tableExp = Expressions.call(
 			Expressions.call(
@@ -83,7 +83,7 @@ public class ConvexTableModify extends TableModify implements EnumerableRel {
 				Expressions.constant(schemaName),
 				Expressions.constant(tableName)),
 			"bound",
-			implementor.stash(binding, SQLTable.Binding.class));
+			implementor.stash(binding, TableView.Binding.class));
 
 		// Generate code based on operation
 		final Expression countExp;

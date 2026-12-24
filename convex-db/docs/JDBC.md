@@ -25,6 +25,44 @@ Application Code
 All three access methods share the same underlying cursor chain. Writes via JDBC
 are immediately visible to the lattice API and vice versa.
 
+## Custom database views
+
+Use [DatabaseView](LATTICE-DB-ARCHITECTURE.md#reading-a-database-component)
+to query a component directly, without registering it or creating a standard
+database. For example, given a `DatabaseView labels` exposing a table named
+`LABELS` with columns `ID` and `LABEL`, the following opens a read-only connection.
+
+```java
+try (var c = ConvexDriver.connectView("CUSTOM", labels);
+     var s = c.createStatement();
+     var rows = s.executeQuery("SELECT label FROM labels WHERE id = 2")) {
+    while (rows.next()) System.out.println(rows.getString(1));
+}
+```
+
+Unquoted identifiers fold to upper case on this connection. SQL writes are
+refused with SQLSTATE `25006`. The application owns the component's transaction
+scope. Starting a JDBC transaction on the view is unsupported (`0A000`).
+
+For a join, mount the same view on an existing Convex JDBC connection.
+Here `main` is a standard `SQLDatabase` containing an `ORDERS` table.
+
+```java
+try (var c = ConvexDriver.connect(main); var s = c.createStatement()) {
+    var root = c.unwrap(org.apache.calcite.jdbc.CalciteConnection.class).getRootSchema();
+    root.add("CUSTOM", new ConvexSchema(labels, "CUSTOM"));
+    try (var rows = s.executeQuery(
+            "SELECT l.label, o.amount FROM orders o JOIN custom.labels l ON o.id = l.id")) {
+        while (rows.next()) System.out.println(rows.getString(1));
+    }
+}
+```
+
+Use the same name for the mount and its `ConvexSchema`. A custom view stays
+read-only on a writable connection. A transaction on the standard database
+forks only that database. Joining independent components gives no guarantee
+of an atomic snapshot across them.
+
 ## URL Format
 
 Follows standard JDBC conventions (H2, Derby, HSQLDB style):

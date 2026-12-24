@@ -3,20 +3,11 @@ package convex.db.calcite;
 import java.util.ArrayList;
 import java.util.List;
 
-import convex.core.data.ABlob;
 import convex.core.data.ACell;
-import convex.core.data.AVector;
-import convex.core.data.Index;
-import convex.db.lattice.SQLRow;
-import convex.db.lattice.SQLSchema;
-import convex.db.lattice.SQLTable;
+import convex.db.lattice.DatabaseView;
+import convex.db.lattice.TableView;
 
-/**
- * Enumerator that performs a full table scan from a lattice Index.
- *
- * <p>Rows are returned in Index key order (sorted by PK).
- * Pre-collects via forEach for O(n) traversal instead of O(n*depth) entryAt().
- */
+/** Enumerator over the visible rows of a database table. */
 public class ConvexTableEnumerator extends ConvexEnumerator {
 
 	private final List<ACell[]> rows;
@@ -25,25 +16,18 @@ public class ConvexTableEnumerator extends ConvexEnumerator {
 	/**
 	 * Creates an enumerator for a full table scan.
 	 */
-	public ConvexTableEnumerator(SQLSchema tables, String tableName) {
-		SQLTable table = tables.getLiveTable(tableName);
-		if (table == null) {
-			this.rows = List.of();
-			return;
-		}
-		Index<ABlob, AVector<ACell>> rawRows = table.getRows();
-		if (rawRows == null) {
-			this.rows = List.of();
-			return;
-		}
-		// Single-pass tree traversal, skip tombstones, unwrap values
-		List<ACell[]> collected = new ArrayList<>((int) Math.min(rawRows.count(), Integer.MAX_VALUE));
-		rawRows.forEach((k, v) -> {
-			if (SQLRow.isLive(v)) {
-				collected.add(SQLRow.getValues(v).toCellArray());
-			}
-		});
-		this.rows = collected;
+	public ConvexTableEnumerator(DatabaseView tables, String tableName) {
+		TableView table = tables.getTableView(tableName);
+		this.rows = table == null ? List.of() : collect(table);
+	}
+
+	/** Materialises the logical scan for the current enumerable execution pipeline. */
+	public static List<ACell[]> collect(TableView table) {
+		// A component may have no estimate or a very large one.
+		int capacity = (int) Math.clamp(table.getRowCount(), 0, 65536);
+		List<ACell[]> result = new ArrayList<>(capacity);
+		table.forEachRow(row -> result.add(row.toCellArray()));
+		return result;
 	}
 
 	@Override

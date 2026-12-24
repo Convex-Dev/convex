@@ -22,13 +22,13 @@ import org.apache.calcite.sql.SqlKind;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.prim.CVMBool;
-import convex.db.calcite.ConvexSchema;
 import convex.db.calcite.ConvexTable;
 import convex.db.calcite.ConvexType;
 import convex.db.calcite.convention.ConvexConvention;
 import convex.db.calcite.convention.ConvexEnumerable;
 import convex.db.calcite.convention.ConvexRel;
 import convex.db.calcite.eval.ConvexExpressionEvaluator;
+import convex.db.lattice.TableView;
 
 /**
  * Filter in CONVEX convention.
@@ -36,7 +36,7 @@ import convex.db.calcite.eval.ConvexExpressionEvaluator;
  * <p>Filters ACell[] rows using CVM-native comparisons. When the filter
  * is a primary key equality ({@code WHERE id = literal} or {@code WHERE id = ?param})
  * over a ConvexTableScan, the filter is pushed down to {@code selectByKey()}
- * for O(log n) index lookup instead of a full table scan.
+ * when the table offers a point lookup for that key.
  *
  * <p>Dynamic parameters from PreparedStatements are resolved via the
  * DataContext passed through the ConvexRel execution pipeline.
@@ -57,7 +57,7 @@ public class ConvexFilter extends Filter implements ConvexRel {
 	@Override
 	public RelOptCost computeSelfCost(RelOptPlanner planner, RelMetadataQuery mq) {
 		if (canPushdownPrimaryKey()) {
-			// PK pushdown: O(log n) index lookup, returns at most 1 row
+			// An equality on the entire primary key returns at most one row
 			return planner.getCostFactory().makeCost(1, 1, 0);
 		}
 		double rowCount = mq.getRowCount(this);
@@ -68,8 +68,8 @@ public class ConvexFilter extends Filter implements ConvexRel {
 	 * Returns true if this filter can be resolved via primary key index lookup.
 	 */
 	private boolean canPushdownPrimaryKey() {
-		if (!(getInput() instanceof ConvexTableScan)) return false;
-		return hasPrimaryKeyEquality(condition);
+		return getInput() instanceof ConvexTableScan scan && scan.hasFirstColumnKey()
+				&& hasPrimaryKeyEquality(condition);
 	}
 
 	/**
@@ -114,13 +114,13 @@ public class ConvexFilter extends Filter implements ConvexRel {
 	/**
 	 * Attempts primary key pushdown. If the condition is an equality check
 	 * on column 0 (the primary key) with a literal or bound parameter value,
-	 * and the input is a table scan, uses selectByKey() for O(log n) lookup.
+	 * and the input is a keyed table scan, uses the component's point lookup.
 	 *
 	 * @param ctx DataContext for resolving dynamic parameters (may be null)
 	 * @return ConvexEnumerable with the matching row, or null if pushdown not applicable
 	 */
 	private ConvexEnumerable tryPrimaryKeyLookup(DataContext ctx) {
-		if (!(getInput() instanceof ConvexTableScan scan)) return null;
+		if (!(getInput() instanceof ConvexTableScan scan) || !scan.hasFirstColumnKey()) return null;
 
 		ACell pkValue = extractPrimaryKeyEquality(condition, ctx);
 		if (pkValue == null) return null;
@@ -130,9 +130,9 @@ public class ConvexFilter extends Filter implements ConvexRel {
 		convexTable = convexTable.executingTable(ctx);
 
 		// The lookup reads the scan's table, so only under the binding the scan was planned against
-		convexTable.boundTable(scan.getBinding());
-		ConvexSchema schema = convexTable.getSchema();
-		AVector<ACell> row = schema.getTables().selectByKey(convexTable.getTableName(), pkValue);
+		TableView view = convexTable.boundTable(scan.getBinding());
+		if (!(view instanceof TableView.Keyed keyed)) return null;
+		AVector<ACell> row = keyed.selectByKey(pkValue);
 		if (row == null) return ConvexEnumerable.empty();
 
 		return ConvexEnumerable.of(Collections.singletonList(row.toCellArray()));

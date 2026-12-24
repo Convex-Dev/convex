@@ -1,0 +1,205 @@
+package convex.db.calcite;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+
+import org.apache.calcite.jdbc.CalciteConnection;
+import org.junit.jupiter.api.Test;
+
+import convex.core.data.ACell;
+import convex.core.data.AVector;
+import convex.core.data.Vectors;
+import convex.core.data.prim.CVMLong;
+import convex.db.ConvexDB;
+import convex.db.calcite.pgcatalog.PgAttributeTable;
+import convex.db.calcite.pgcatalog.PgClassTable;
+import convex.db.calcite.pgcatalog.PgTablesTable;
+import convex.db.jdbc.ConvexDriver;
+import convex.db.lattice.DatabaseView;
+import convex.db.lattice.RowLWW;
+import convex.db.lattice.TableView;
+import convex.lattice.ALatticeComponent;
+import convex.lattice.cursor.Cursors;
+
+/** A second lattice component with no SQLDatabase, table entries, row index or global registration. */
+class DatabaseViewTest {
+
+	private record Definition(List<Integer> primaryKey, int revision) implements TableView.Binding {
+		@Override public String[] columnNames() { return new String[] {"ID", "LABEL"}; }
+		@Override public ConvexColumnType[] columnTypes() {
+			return new ConvexColumnType[] {ConvexColumnType.of(ConvexType.INTEGER), ConvexColumnType.of(ConvexType.VARCHAR)};
+		}
+	}
+
+	private static class Labels extends ALatticeComponent<AVector<AVector<ACell>>> implements DatabaseView {
+		Definition definition = new Definition(List.of(0), 1);
+		int scans, lookups;
+
+		Labels() {
+			super(Cursors.root(Vectors.empty()));
+			add(1, "one");
+			add(2, "two");
+		}
+
+		void add(long id, String label) {
+			cursor().updateAndGet(rows -> rows.conj(Vectors.of(id, label)));
+		}
+
+		@Override public String[] getTableNames() { return new String[] {"LABELS"}; }
+
+		@Override public TableView getTableView(String name) {
+			if (!"LABELS".equals(name)) return null;
+			var rows = value();
+			var binding = definition;
+			return new TableView.Keyed() {
+				@Override public Binding getBinding() { return binding; }
+				@Override public void forEachRow(Consumer<AVector<ACell>> action) {
+					scans++;
+					rows.forEach(action);
+				}
+				@Override public AVector<ACell> selectByKey(ACell key) {
+					lookups++;
+					for (var row : rows) if (key.equals(row.get(0))) return row;
+					return null;
+				}
+			};
+		}
+	}
+
+	@Test void directAndPreparedReadsUseTheSameComponent() throws Exception {
+		var labels = new Labels();
+		var snapshot = labels.getTableView("LABELS");
+		assertNull(labels.getTableView("MISSING"));
+		try (var c = ConvexDriver.connectView("CUSTOM", labels);
+				var byKey = c.prepareStatement("SELECT label FROM labels WHERE id = ?");
+				var scan = c.prepareStatement("SELECT label FROM labels ORDER BY id")) {
+			assertTrue(c.isReadOnly());
+			byKey.setLong(1, 2);
+			try (var r = byKey.executeQuery()) {
+				assertTrue(r.next());
+				assertEquals("two", r.getString(1));
+				assertFalse(r.next());
+			}
+			assertEquals(1, labels.lookups);
+			assertEquals(0, labels.scans);
+			labels.add(3, "three");
+			assertNull(((TableView.Keyed) snapshot).selectByKey(CVMLong.create(3)));
+			try (var r = scan.executeQuery()) {
+				List<String> result = new ArrayList<>();
+				while (r.next()) result.add(r.getString(1));
+				assertEquals(List.of("one", "two", "three"), result);
+			}
+			assertEquals(1, labels.scans);
+			labels.definition = new Definition(List.of(0), 2);
+			assertThrows(SQLException.class, scan::executeQuery);
+			assertThrows(SQLException.class, byKey::executeQuery);
+			assertEquals(1, labels.scans);
+			assertEquals(2, labels.lookups);
+		}
+	}
+
+	@Test void aKeyPrefixDoesNotIdentifyOneRow() throws Exception {
+		var labels = new Labels();
+		labels.definition = new Definition(List.of(0, 1), 1);
+		labels.add(1, "uno");
+		try (var c = ConvexDriver.connectView("CUSTOM", labels); var s = c.createStatement();
+				var r = s.executeQuery("SELECT label FROM labels WHERE id = 1 ORDER BY label")) {
+			assertTrue(r.next());
+			assertEquals("one", r.getString(1));
+			assertTrue(r.next());
+			assertEquals("uno", r.getString(1));
+			assertFalse(r.next());
+			assertEquals(0, labels.lookups);
+		}
+	}
+
+	@Test void joinWithStandardTablesAndRejectWritesToCustomSchema() throws Exception {
+		var db = ConvexDB.create(RowLWW::merge).database("MAIN");
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+			s.execute("CREATE TABLE orders (id INTEGER, amount INTEGER)");
+			s.execute("INSERT INTO orders VALUES (2, 42)");
+			var root = c.unwrap(CalciteConnection.class).getRootSchema();
+			root.add("CUSTOM", new ConvexSchema(new Labels(), "CUSTOM"));
+			try (var r = s.executeQuery("SELECT l.label, o.amount FROM orders o JOIN custom.labels l ON o.id = l.id")) {
+				assertTrue(r.next());
+				assertEquals("two", r.getString(1));
+				assertEquals(42, r.getInt(2));
+				assertFalse(r.next());
+			}
+			for (String sql : List.of("DELETE FROM custom.labels", "INSERT INTO custom.labels VALUES (3, 'three')",
+					"CREATE TABLE custom.x (id INTEGER)", "DROP TABLE custom.labels")) {
+				assertEquals("25006", assertThrows(SQLException.class, () -> s.execute(sql)).getSQLState(), sql);
+			}
+		}
+	}
+
+	@Test void restoringTheMainSchemaLeavesOtherMountsAlone() throws Exception {
+		var db = ConvexDB.create(RowLWW::merge).database("MAIN");
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+			var root = c.unwrap(CalciteConnection.class).getRootSchema();
+			root.add("CUSTOM", new ConvexSchema(new Labels(), "CUSTOM"));
+			c.setReadOnly(true);
+			c.setSchema("CUSTOM");
+			c.setReadOnly(false);
+			c.setSchema("MAIN");
+			s.execute("CREATE TABLE orders (id INTEGER)");
+			c.setAutoCommit(false);
+			s.execute("INSERT INTO orders VALUES (1)");
+			c.setSchema("CUSTOM");
+			c.setAutoCommit(true);
+			assertEquals(1, db.tables().getRowCount("ORDERS"));
+			try (var r = s.executeQuery("SELECT COUNT(*) FROM custom.labels")) {
+				assertTrue(r.next());
+				assertEquals(2, r.getInt(1));
+			}
+		}
+	}
+
+	@Test void optionalLookupCanBeOmittedEvenWithAKey() throws Exception {
+		var labels = new Labels() {
+			@Override public TableView getTableView(String name) {
+				TableView keyed = super.getTableView(name);
+				if (keyed == null) return null;
+				return new TableView() {
+					@Override public Binding getBinding() { return keyed.getBinding(); }
+					@Override public void forEachRow(Consumer<AVector<ACell>> action) { keyed.forEachRow(action); }
+				};
+			}
+		};
+		try (var c = ConvexDriver.connectView("CUSTOM", labels); var s = c.createStatement();
+				var r = s.executeQuery("SELECT label FROM labels WHERE id = 2")) {
+			assertTrue(r.next());
+			assertEquals("two", r.getString(1));
+			assertFalse(r.next());
+			assertEquals(1, labels.scans);
+			assertEquals(0, labels.lookups);
+		}
+	}
+
+	@Test void catalogUsesTheLogicalDefinitionWithoutScanning() {
+		var labels = new Labels();
+		var schema = new ConvexSchema(labels, "CUSTOM");
+		assertEquals("LABELS", new PgTablesTable(schema).scan(null).single()[1]);
+		assertEquals("LABELS", new PgClassTable(schema).scan(null).single()[1]);
+		var attributes = new PgAttributeTable(schema).scan(null).toList();
+		assertEquals(List.of("ID", "LABEL"), attributes.stream().map(row -> row[1]).toList());
+		assertEquals(0, labels.scans);
+		assertEquals(0, labels.lookups);
+	}
+
+	@Test void aViewDoesNotGrantTransactionsOrWrites() throws Exception {
+		try (var c = ConvexDriver.connectView("CUSTOM", new Labels()); var s = c.createStatement()) {
+			assertEquals("25006", assertThrows(SQLException.class, () -> s.execute("DELETE FROM labels")).getSQLState());
+			assertEquals("25006", assertThrows(SQLException.class, () -> c.setReadOnly(false)).getSQLState());
+			assertEquals("0A000", assertThrows(SQLException.class, () -> c.setAutoCommit(false)).getSQLState());
+		}
+	}
+}

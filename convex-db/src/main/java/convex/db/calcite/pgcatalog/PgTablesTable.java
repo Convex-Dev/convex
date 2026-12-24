@@ -46,8 +46,8 @@ public class PgTablesTable extends AbstractTable implements ScannableTable {
 	public Enumerable<Object[]> scan(DataContext root) {
 		List<Object[]> rows = new ArrayList<>();
 
-		if (convexSchema != null && convexSchema.getTables() != null) {
-			for (String tableName : convexSchema.getTables().getTableNames()) {
+		if (convexSchema != null) {
+			for (String tableName : convexSchema.getView().getTableNames()) {
 				rows.add(new Object[]{
 					"public",       // schemaname
 					tableName,      // tablename

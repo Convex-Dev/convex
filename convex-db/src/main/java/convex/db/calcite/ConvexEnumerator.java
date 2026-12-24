@@ -12,7 +12,7 @@ import convex.core.data.ACell;
  * <p>Implements Calcite's {@code Enumerator} interface with CVM-native types.
  * Concrete implementations provide different access strategies:
  * <ul>
- *   <li>{@link ConvexTableEnumerator} — full table scan from lattice Index
+ *   <li>{@link ConvexTableEnumerator} — full scan of a logical table view
  *   <li>Future: range scan, index lookup, streaming, etc.
  * </ul>
  */

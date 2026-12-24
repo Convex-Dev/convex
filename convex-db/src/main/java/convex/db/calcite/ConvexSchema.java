@@ -2,29 +2,25 @@ package convex.db.calcite;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 import org.apache.calcite.schema.Schema;
 import org.apache.calcite.schema.Table;
 import org.apache.calcite.schema.impl.AbstractSchema;
 
 import convex.db.calcite.pgcatalog.PgCatalogSchema;
+import convex.db.lattice.DatabaseView;
 import convex.db.lattice.SQLDatabase;
 import convex.db.lattice.SQLSchema;
 
 /**
- * Calcite Schema backed by a Convex {@link SQLDatabase}.
- *
- * <p>Provides the bridge between Calcite's SQL query engine and Convex's
- * lattice-based table storage. Tables created via DDL are persisted to
- * the underlying lattice cursor tree.
- *
- * <p>This schema is mutable - tables can be added and removed via SQL DDL
- * statements when used with Calcite's DDL executor.
+ * Calcite schema over a {@link DatabaseView}. A standard {@link SQLDatabase}
+ * also supplies transactions, DML and DDL.
  */
 public class ConvexSchema extends AbstractSchema {
 
 	private final SQLDatabase database;
-	private final SQLSchema tables;
+	private final DatabaseView view;
 	private final String name;
 
 	/**
@@ -35,12 +31,24 @@ public class ConvexSchema extends AbstractSchema {
 	 */
 	public ConvexSchema(SQLDatabase database, String name) {
 		this.database = database;
-		this.tables = database.tables();
-		this.name = name;
+		this.view = database.tables();
+		this.name = Objects.requireNonNull(name);
+	}
+
+	/** Mounts a custom database for reads under the given Calcite schema name. */
+	public ConvexSchema(DatabaseView view, String name) {
+		this.database = null;
+		this.view = Objects.requireNonNull(view);
+		this.name = Objects.requireNonNull(name);
+	}
+
+	/** The logical database used for all queries and metadata. */
+	public DatabaseView getView() {
+		return view;
 	}
 
 	/**
-	 * Gets the underlying SQLDatabase.
+	 * Gets the underlying SQLDatabase, or null for a custom read view.
 	 *
 	 * @return The SQLDatabase backing this schema
 	 */
@@ -50,20 +58,20 @@ public class ConvexSchema extends AbstractSchema {
 
 	/** Refuses SQL writes before evaluating rows or changing the catalogue. */
 	public void requireWritable() {
-		if (database.isReadOnly()) {
+		if (database == null || database.isReadOnly()) {
 			throw new RuntimeException(new java.sql.SQLException("Database binding is read-only", "25006"));
 		}
 	}
 
 	@Override
 	public boolean isMutable() {
-		return true; // Allow DDL modifications
+		return database != null;
 	}
 
 	@Override
 	protected Map<String, Table> getTableMap() {
 		Map<String, Table> tableMap = new HashMap<>();
-		String[] tableNames = tables.getTableNames();
+		String[] tableNames = view.getTableNames();
 		for (String tableName : tableNames) {
 			tableMap.put(tableName, new ConvexTable(this, tableName));
 		}
@@ -81,9 +89,11 @@ public class ConvexSchema extends AbstractSchema {
 	 * Gets the underlying SQLSchema instance.
 	 *
 	 * @return SQLSchema backing store
+	 * @throws UnsupportedOperationException for a custom view. Use {@link #getView()} for reads.
 	 */
 	public SQLSchema getTables() {
-		return tables;
+		if (database != null && view instanceof SQLSchema tables) return tables;
+		throw new UnsupportedOperationException("No standard SQL table store for this view");
 	}
 
 	/**
@@ -103,7 +113,8 @@ public class ConvexSchema extends AbstractSchema {
 	 * @return true if table was created, false if it already exists
 	 */
 	public boolean createTable(String tableName, String... columnNames) {
-		return tables.createTable(tableName, columnNames);
+		requireWritable();
+		return getTables().createTable(tableName, columnNames);
 	}
 
 	/**
@@ -115,7 +126,8 @@ public class ConvexSchema extends AbstractSchema {
 	 * @return true if table was dropped, false if it didn't exist
 	 */
 	public boolean dropTable(String tableName) {
-		return tables.dropTable(tableName);
+		requireWritable();
+		return getTables().dropTable(tableName);
 	}
 
 	/**
@@ -125,7 +137,7 @@ public class ConvexSchema extends AbstractSchema {
 	 * @return true if table exists
 	 */
 	public boolean tableExists(String tableName) {
-		return tables.tableExists(tableName);
+		return view.getTableView(tableName) != null;
 	}
 
 	/**

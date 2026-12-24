@@ -30,17 +30,17 @@ import convex.core.data.AVector;
 import convex.core.data.Vectors;
 import convex.db.calcite.convention.ConvexConvention;
 import convex.db.calcite.rel.ConvexTableScan;
-import convex.db.lattice.SQLTable;
+import convex.db.lattice.TableView;
 
 /**
- * Calcite Table backed by Convex lattice storage.
+ * Calcite adapter for a logical table in a database view.
  *
  * <p>Implements TranslatableTable so Calcite uses our ConvexTableScan
  * directly — all queries go through the ConvexConvention pipeline
  * (ConvexFilter, ConvexSort, etc.) rather than Calcite's Enumerable
- * table scan. This ensures PK lookups use the index, not full scans.
+ * table scan. A keyed view can handle a point lookup directly.
  *
- * <p>Implements ModifiableTable for INSERT, UPDATE, DELETE operations.
+ * <p>Implements ModifiableTable for the standard writable database.
  */
 public class ConvexTable extends AbstractQueryableTable
 		implements TranslatableTable, ModifiableTable {
@@ -56,11 +56,16 @@ public class ConvexTable extends AbstractQueryableTable
 
 	@Override
 	public RelDataType getRowType(RelDataTypeFactory typeFactory) {
-		return rowType(schema.getTables().getBinding(tableName), typeFactory);
+		return rowType(binding(), typeFactory);
+	}
+
+	private TableView.Binding binding() {
+		TableView table = schema.getView().getTableView(tableName);
+		return table == null ? null : table.getBinding();
 	}
 
 	/** The row type of a table with the given binding: no columns if it has none. */
-	private static RelDataType rowType(SQLTable.Binding binding, RelDataTypeFactory typeFactory) {
+	private static RelDataType rowType(TableView.Binding binding, RelDataTypeFactory typeFactory) {
 		RelDataTypeFactory.Builder builder = typeFactory.builder();
 		if (binding != null) {
 			String[] columnNames = binding.columnNames();
@@ -96,8 +101,8 @@ public class ConvexTable extends AbstractQueryableTable
 	 * @param typeFactory Type factory of the plan
 	 * @throws StalePlanException if the table changed while the statement was planned
 	 */
-	public SQLTable.Binding bind(RelOptTable planned, RelDataTypeFactory typeFactory) {
-		SQLTable.Binding binding = schema.getTables().getBinding(tableName);
+	public TableView.Binding bind(RelOptTable planned, RelDataTypeFactory typeFactory) {
+		TableView.Binding binding = binding();
 		if (binding == null || !rowType(binding, typeFactory).equals(planned.getRowType())) {
 			throw new StalePlanException(tableName);
 		}
@@ -112,8 +117,8 @@ public class ConvexTable extends AbstractQueryableTable
 	 * @param planned Binding the plan was built for
 	 * @throws StalePlanException if the table has been dropped, or its schema or version changed
 	 */
-	public SQLTable boundTable(SQLTable.Binding planned) {
-		SQLTable table = schema.getTables().getLiveTable(tableName);
+	public TableView boundTable(TableView.Binding planned) {
+		TableView table = schema.getView().getTableView(tableName);
 		if (table == null || !planned.equals(table.getBinding())) {
 			throw new StalePlanException(tableName);
 		}
@@ -132,38 +137,26 @@ public class ConvexTable extends AbstractQueryableTable
 	 * @param planned Binding the plan was built for
 	 * @throws StalePlanException if the table has been dropped, or its schema or version changed
 	 */
-	public ConvexTable bound(SQLTable.Binding planned) {
+	public ConvexTable bound(TableView.Binding planned) {
+		schema.requireWritable();
 		boundTable(planned);
 		return this;
 	}
 
 	public ConvexColumnType[] getColumnTypes() {
-		return schema.getTables().getColumnTypes(tableName);
+		TableView.Binding binding = binding();
+		return binding == null ? null : binding.columnTypes();
 	}
 
-	/**
-	 * Returns table statistics for the Calcite cost-based optimiser.
-	 *
-	 * <p>Provides:
-	 * <ul>
-	 *   <li>Row count from the table's live count (O(1))
-	 *   <li>Primary key declaration (column 0 is unique)
-	 * </ul>
-	 * Neither the PK sort order nor column cardinality is declared (#795).
-	 */
+	/** Advertise only the row count and uniqueness the component actually guarantees. */
 	@Override
 	public Statistic getStatistic() {
-		// Row count: O(1) from tracked live count
-		Double rowCount = null;
-		SQLTable table = schema.getTables().getLiveTable(tableName);
-		if (table != null) {
-			rowCount = (double) table.getRowCount();
-		}
-
-		// PK is column 0
-		List<ImmutableBitSet> keys = List.of(ImmutableBitSet.of(0));
-
-		return Statistics.of(rowCount, keys);
+		TableView table = schema.getView().getTableView(tableName);
+		if (table == null) return Statistics.UNKNOWN;
+		long count = table.getRowCount();
+		List<Integer> key = table.getBinding().primaryKey();
+		List<ImmutableBitSet> keys = key.isEmpty() ? List.of() : List.of(ImmutableBitSet.of(key));
+		return Statistics.of(count < 0 ? null : (double) count, keys, List.of(), List.of());
 	}
 
 	@Override

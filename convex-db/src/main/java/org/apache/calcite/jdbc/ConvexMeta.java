@@ -154,17 +154,16 @@ public class ConvexMeta extends CalciteMetaImpl {
 			if (!autoCommit) {
 				throw new RuntimeException(new SQLException("Cannot change read-only mode during a transaction", "25001"));
 			}
-			String name = getSchemaName();
-			ConvexSchema schema = name == null ? null : findConvexSchema(name);
-			if (schema != null) {
-				if (requestedReadOnly) {
+			if (requestedReadOnly) {
+				String name = getSchemaName();
+				ConvexSchema schema = name == null ? null : findConvexSchema(name);
+				if (schema != null && schema.getDatabase() != null) {
 					writableSchema = schema;
-					schema = new ConvexSchema(schema.getDatabase().readOnly(), name);
-				} else if (writableSchema != null) {
-					schema = writableSchema;
-					writableSchema = null;
+					calciteConnection.getRootSchema().add(name, new ConvexSchema(schema.getDatabase().readOnly(), name));
 				}
-				calciteConnection.getRootSchema().add(name, schema);
+			} else if (writableSchema != null) {
+				calciteConnection.getRootSchema().add(writableSchema.getName(), writableSchema);
+				writableSchema = null;
 			}
 			readOnly = requestedReadOnly;
 		}
@@ -185,14 +184,16 @@ public class ConvexMeta extends CalciteMetaImpl {
 
 	/** Forks the SQLDatabase and swaps the connection's schema to the fork. */
 	private void beginTransaction() {
-		SQLDatabase db = findDatabase();
-		if (db == null) return;
-
 		String schemaName = getSchemaName();
 		if (schemaName == null) return;
 
 		ConvexSchema currentSchema = findConvexSchema(schemaName);
 		if (currentSchema == null) return;
+		SQLDatabase db = currentSchema.getDatabase();
+		if (db == null) {
+			throw new RuntimeException(new java.sql.SQLFeatureNotSupportedException(
+					"Transactions on a database view are controlled by the application", "0A000"));
+		}
 
 		originalSchema = currentSchema;
 		txDatabase = db.fork();
@@ -205,10 +206,8 @@ public class ConvexMeta extends CalciteMetaImpl {
 	private void endTransaction() {
 		if (txDatabase == null) return;
 
-		String schemaName = getSchemaName();
-		if (schemaName != null && originalSchema != null) {
-			calciteConnection.getRootSchema().add(schemaName, originalSchema);
-		}
+		// The caller may have selected another mounted schema during the transaction.
+		calciteConnection.getRootSchema().add(originalSchema.getName(), originalSchema);
 		txDatabase = null;
 		originalSchema = null;
 	}
@@ -219,13 +218,6 @@ public class ConvexMeta extends CalciteMetaImpl {
 		} catch (Exception e) {
 			return null;
 		}
-	}
-
-	private SQLDatabase findDatabase() {
-		String schemaName = getSchemaName();
-		if (schemaName == null) return null;
-		ConvexSchema schema = findConvexSchema(schemaName);
-		return (schema != null) ? schema.getDatabase() : null;
 	}
 
 	private ConvexSchema findConvexSchema(String schemaName) {

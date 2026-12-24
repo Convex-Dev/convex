@@ -55,6 +55,33 @@ connecting to a database that does not exist, or reading it, creates no state. T
 first changed write creates the database, and the table store within it, through
 the parents' entry views.
 
+## Reading a database component
+
+`DatabaseView` and `TableView` in `convex.db.lattice` are the read interfaces
+shared by direct clients and Calcite. The standard `SQLSchema` implements
+`DatabaseView`. An application can implement it on another lattice component,
+or adapt a component it already owns. The component retains its own cursor,
+state format, merge policy and transaction scope.
+
+* `getTableNames()` lists visible tables. `getTableView(name)` opens a live
+  table by its stored name, returning null for absence. Each returned view
+  presents the definition and rows from one consistent state.
+* `TableView.Binding` describes the columns in row order using
+  `ConvexColumnType` and optionally declares the primary key by column ordinal.
+  Its equality determines when a prepared plan can be reused. Include every
+  change that affects how a plan interprets rows. The standard binding uses
+  schema and format version as specified by [CAD 039](https://docs.convex.world/docs/cad/convex_sql).
+* `forEachRow` visits visible rows as vectors of cells. A table can omit
+  the row count and point lookup. Implement `TableView.Keyed` to offer direct
+  lookup by logical key. The current optimizer uses it for equality on a
+  complete single-column key at position zero. Other cases use a scan.
+
+Calcite resolves the table again on execution and checks the binding before
+reading it. Keep caller visibility and transaction state out of the plan.
+Scans, lookups and counts must agree for the same view. An application that
+needs one snapshot across multiple tables supplies views over that snapshot.
+See [custom JDBC views](JDBC.md#custom-database-views) for mounting examples.
+
 ## Clock
 
 Writes are stamped with a clock the application supplies, a `Supplier<CVMLong>`
