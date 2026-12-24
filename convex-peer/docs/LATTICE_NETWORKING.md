@@ -288,7 +288,7 @@ Even a compromised node can answer a challenge correctly. Route admission
 never substitutes for [validation on receipt](../../convex-core/docs/LATTICE_APPLICATIONS.md#validation-on-receipt).
 
 Inbound assignment does not authenticate the remote. It only selects which
-bounded endpoint may handle public protocol messages. An unverified connection
+bounded endpoint may handle public protocol messages. By default an unverified connection
 may submit a complete lattice value; it cannot trigger missing-cell acquisition.
 
 An assigned connection can later be upgraded:
@@ -399,6 +399,40 @@ by the application lattice regardless of route authentication. Trust controls
 route capability and partial-data acquisition; it never replaces signed lattice
 authorisation.
 
+## Who may push
+
+Set a `LatticeGroupPolicy` on each group that should restrict incoming lattice
+values. It applies to pushes over connections opened by either side. The default
+allows any sender subject to the usual protocol checks and application merge rules.
+
+```java
+// Serve a published view and refuse all pushes.
+publicGroup.setPolicy(LatticeGroupPolicy.READ_ONLY);
+
+// Accept pushes from keys currently authorised for a particular node DID.
+replicaGroup.setPolicy(LatticeGroupPolicy.DEFAULT.withPush(
+    key -> authorizer.safeAuthorises(nodeDID, key)));
+```
+
+The callback receives the transport key proved on this connection, or `null`
+when no key has been proved. A service can supply its own predicate directly,
+for example `group.setPolicy(expectedKey::equals)`. Use a current authenticated
+`DIDKeyAuthorizer` snapshot for DID checks. Refresh it outside the dispatcher
+when bindings change. The callback must be fast and may run more than once.
+See [CAD043](https://docs.convex.world/docs/cad/did) for node identities.
+
+A policy change applies to existing connections. A refused confirmed push
+returns `:TRUST` and counts towards the group's consecutive rejection limit.
+An optimistic push gets no reply. A callback failure refuses the push, reports
+a local failure through `nextFailure()` and leaves the sender's rejection count
+unchanged. Restore the default with `group.setPolicy(LatticeGroupPolicy.DEFAULT)`.
+
+`READ_ONLY` describes incoming pushes only. Queries, hash requests, outgoing
+updates, explicit pulls and trusted `DATA` staging retain their usual behaviour.
+The policy grants no confidentiality. A group can retain cells already staged
+or acquired when permission changes. Applications still decide which data to
+merge and verify its owners independently of the sender.
+
 ## Inbound pipeline
 
 Once the listener assigns a socket, all work belongs to that group:
@@ -412,12 +446,13 @@ Once the listener assigns a socket, all work belongs to that group:
    the connection is trusted; unverified values must already be complete.
 3. Protocol handlers deal with queries, values, DATA, challenges and application
    extensions.
-4. The complete value is persisted in the group's store.
-5. The endpoint gives only `(path, completeValue)` to `NodeServer`.
+4. The group checks push admission before acquiring missing cells or persisting
+   a pushed value in its serving store.
+5. The endpoint checks the current policy again before giving only
+   `(path, completeValue)` to `NodeServer`.
 6. `NodeServer` hands the value to its host, whose applications take what they
    want from it under their own lattices, then publishes the host root to the
-   node store. Which values are wanted is the applications' decision alone; the
-   propagator group filters only what it serves.
+   node store. The applications decide which values they want.
 7. The node schedules a non-blocking update for every attached group.
 
 After a normal disconnect, already admitted frames still count against the
@@ -651,7 +686,7 @@ routes never closes listener-owned sockets.
 
 ## Extension rule
 
-Application protocols belong in application wrappers. Use ingress/publication
-filters, the post-merge listener, the extension-message handler and authenticated
+Application protocols belong in application wrappers. Use the group policy,
+publication filter, post-merge listener, extension-message handler and authenticated
 route APIs. Do not add application paths, record parsers, discovery side effects
 or connection policy to `NodeServer`.

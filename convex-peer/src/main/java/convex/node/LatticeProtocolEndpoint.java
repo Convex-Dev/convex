@@ -316,7 +316,9 @@ final class LatticeProtocolEndpoint implements Closeable {
 			return true;
 		} catch (MissingDataException e) {
 			if (!acquired && connection!=null && connection.isTrusted()) {
-				beginLatticeAcquisition(message,stats);
+				// Only a lattice push can initiate acquisition, even when the
+				// incomplete envelope has yet to reveal its message type.
+				if (admitPush(message,stats)) beginLatticeAcquisition(message,stats);
 				return false;
 			}
 			recordDecodeError(connection,stats);
@@ -537,7 +539,26 @@ final class LatticeProtocolEndpoint implements Closeable {
 		}
 	}
 
+	private boolean admitPush(Message message,ConnectionStats stats) {
+		LatticeGroupPolicy policy=propagator.getPolicy();
+		if (policy==LatticeGroupPolicy.DEFAULT) return true;
+		AConnection connection=message.getConnection();
+		try {
+			if (policy.allowsPush(connection==null ? null : connection.getTrustedKey())) return true;
+		} catch (Throwable e) {
+			Utils.checkRequestFailure(e);
+			propagator.recordFailure("push policy",e);
+			returnLatticeResult(message,Result.error(ErrorCodes.EXCEPTION,"Push policy failed"));
+			return false;
+		}
+		recordMergeReject(connection,stats);
+		returnLatticeResult(message,Result.error(ErrorCodes.TRUST,"Lattice push refused"));
+		return false;
+	}
+
 	private void prepareLatticeValue(Message message,ConnectionStats stats) {
+		// Even reading the value slot can require acquisition of an indirect cell.
+		if (!admitPush(message,stats)) return;
 		try {
 			Message complete=completeLatticeMessage(message);
 			processLatticeValue(complete,stats);
@@ -591,6 +612,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 		ACell value=payload.value();
 
 		ACell[] path=payload.path().toCellArray();
+		if (!admitPush(message,stats)) return;
 		NodeServer.MergeOutcome outcome=node.mergeInbound(path,value);
 		if (!outcome.accepted()) {
 			if (outcome.senderFault()) {

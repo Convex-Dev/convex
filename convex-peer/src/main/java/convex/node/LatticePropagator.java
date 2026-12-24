@@ -105,6 +105,7 @@ public class LatticePropagator implements Closeable {
 	private Predicate<Message> applicationMessageHandler;
 	private InboundLatticeListener inboundLatticeListener;
 	private Predicate<AccountKey> challengerAdmission;
+	private volatile LatticeGroupPolicy policy=LatticeGroupPolicy.DEFAULT;
 
 	/** Background publication worker. */
 	private Thread propagationThread;
@@ -426,6 +427,22 @@ public class LatticePropagator implements Closeable {
 		} catch (IOException e) {
 			throw new StoreException("Unable to update propagation view",e);
 		}
+	}
+
+	/** @return the current access policy for this group */
+	public LatticeGroupPolicy getPolicy() {
+		return policy;
+	}
+
+	/**
+	 * Replaces this group's access policy, including for established connections.
+	 * A push in flight is checked against the current policy before merge. Data
+	 * already acquired into the serving store may remain there.
+	 *
+	 * @param policy new policy, or {@link LatticeGroupPolicy#DEFAULT} to restore the default
+	 */
+	public void setPolicy(LatticeGroupPolicy policy) {
+		this.policy=java.util.Objects.requireNonNull(policy);
 	}
 
 	/**

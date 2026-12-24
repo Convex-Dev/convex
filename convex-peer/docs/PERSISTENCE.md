@@ -141,15 +141,17 @@ boundary for filtered public views.
 Inbound protocol work happens in the selected propagator group:
 
 1. bounded queue admission;
-2. complete-value decode or trusted acquisition into the serving store;
-3. `NodeServer.mergeInbound(path, value)`, which hands the value to the host and
-   its applications, each taking what it wants;
+2. [push admission](LATTICE_NETWORKING.md#who-may-push) before persisting a
+   pushed value or acquiring missing cells into the serving store;
+3. a fresh admission check before `NodeServer.mergeInbound(path, value)` hands
+   the completed value to the host and its applications, each taking what it wants;
 4. host `sync()` if the merge changed the published root; and
 5. asynchronous notification of every attached group.
 
-An unverified connection cannot acquire partial trees. A complete public value
-can still be merged under zero trust, but only if a receiving application takes
-it and its lattice accepts it.
+An unverified connection cannot acquire partial trees. By default it can still
+push a complete public value for an application to validate and merge. Revoking
+permission during acquisition prevents delivery at step 3. Cells already acquired
+or staged by separate `DATA` messages may remain in the serving store.
 
 The response to a correlated update follows step 4. This means the sender learns
 whether host publication succeeded without being coupled to optional propagator

@@ -55,10 +55,12 @@
  *   <li>An application transport assigns the connection to one selected
  *       propagator group.</li>
  *   <li>That group's endpoint performs a bounded queue offer.</li>
- *   <li>Untrusted input is decoded without a store. Trusted partial input may
- *       acquire missing cells into that propagator's store.</li>
+ *   <li>Untrusted input is decoded without a store. The group's
+ *       {@link convex.node.LatticeGroupPolicy} decides who may push before a
+ *       trusted partial value can trigger acquisition into the serving store.</li>
  *   <li>The complete value is persisted in the group's store.</li>
- *   <li>The node hands the value to its host, whose applications take what they
+ *   <li>After checking the current push policy again, the node hands the value
+ *       to its host, whose applications take what they
  *       want from it under their own lattices.
  *       Host-root publication completes before each propagator group is
  *       notified independently.</li>
