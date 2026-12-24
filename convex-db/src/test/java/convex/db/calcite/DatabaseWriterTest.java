@@ -16,12 +16,14 @@ import org.junit.jupiter.api.Test;
 
 import convex.core.data.ACell;
 import convex.core.data.AVector;
+import convex.core.data.Keyword;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.db.ConvexDB;
 import convex.db.jdbc.ConvexDriver;
 import convex.db.lattice.DatabaseView;
 import convex.db.lattice.RowLWW;
+import convex.db.lattice.SQLDatabase;
 import convex.db.lattice.TableView;
 import convex.lattice.ALatticeComponent;
 import convex.lattice.cursor.AForkableCursor;
@@ -220,14 +222,90 @@ class DatabaseWriterTest {
 		}
 	}
 
-	@Test void standardInsertChecksForAKeyTakenAfterConversion() throws Exception {
+	@Test void standardUpdatesKeepUnassignedCellsInTheirStoredForm() throws Exception {
+		var db = ConvexDB.create(RowLWW::merge).database("STANDARD");
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+			s.execute("CREATE TABLE t (id INTEGER, payload ANY, n INTEGER)");
+			var keyword = Keyword.create("foo");
+			var vector = Vectors.of(3, 4);
+			db.tables().insert("T", 1, keyword, 0);
+			db.tables().insert("T", 2, vector, 0);
+			assertEquals(2, s.executeUpdate("UPDATE t SET n = n + 1"));
+			assertEquals(Vectors.of(1, keyword, 1), db.tables().selectByKey("T", CVMLong.ONE));
+			assertEquals(Vectors.of(2, vector, 1), db.tables().selectByKey("T", CVMLong.create(2)));
+			assertEquals(1, s.executeUpdate("UPDATE t SET id = 3, n = 2 WHERE id = 2"));
+			assertNull(db.tables().selectByKey("T", CVMLong.create(2)));
+			assertEquals(Vectors.of(3, vector, 2), db.tables().selectByKey("T", CVMLong.create(3)));
+			assertEquals(1, s.executeUpdate("UPDATE t SET payload = 'changed' WHERE id = 1"));
+			assertEquals(Vectors.of(1, "changed", 1), db.tables().selectByKey("T", CVMLong.ONE));
+		}
+	}
+
+	@Test void standardInsertRefusesAReplacementTableDuringTheWrite() throws Exception {
 		var hook = new AtomicReference<Runnable>();
+		var db = withWriteHook(hook);
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+			s.execute("CREATE TABLE t (id INTEGER, n INTEGER)");
+			try (var insert = c.prepareStatement("INSERT INTO t VALUES (1, 7), (2, 8)")) {
+				hook.set(() -> {
+					db.tables().dropTable("T");
+					db.tables().createTable("T", new String[] {"ID", "LABEL"},
+						new ConvexType[] {ConvexType.INTEGER, ConvexType.VARCHAR});
+				});
+				var failure = assertThrows(SQLException.class, insert::executeUpdate);
+				Throwable cause = failure;
+				while (cause != null && !(cause instanceof StalePlanException)) cause = cause.getCause();
+				assertInstanceOf(StalePlanException.class, cause);
+				assertTrue(db.tables().selectAll("T").isEmpty());
+			}
+		}
+	}
+
+	@Test void standardKeyMoveCannotOverwriteAConcurrentInsert() throws Exception {
+		var hook = new AtomicReference<Runnable>();
+		var db = withWriteHook(hook);
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+			s.execute("CREATE TABLE t (id INTEGER, n INTEGER)");
+			s.executeUpdate("INSERT INTO t VALUES (1, 7), (2, 8)");
+			hook.set(() -> db.tables().insert("T", 12, 99));
+			assertEquals("23000", assertThrows(SQLException.class, () ->
+				s.executeUpdate("UPDATE t SET id = id + 10 WHERE id < 3")).getSQLState());
+			assertEquals(Vectors.of(1, 7), db.tables().selectByKey("T", CVMLong.ONE));
+			assertEquals(Vectors.of(2, 8), db.tables().selectByKey("T", CVMLong.create(2)));
+			assertNull(db.tables().selectByKey("T", CVMLong.create(11)));
+			assertEquals(Vectors.of(12, 99), db.tables().selectByKey("T", CVMLong.create(12)));
+		}
+	}
+
+	@Test void standardStatementRefusesConflictingRowEditsWithoutReplaying() throws Exception {
+		var hook = new AtomicReference<Runnable>();
+		var db = withWriteHook(hook);
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+			s.execute("CREATE TABLE t (id INTEGER, n INTEGER)");
+			s.executeUpdate("INSERT INTO t VALUES (1, 7)");
+			hook.set(() -> db.tables().insert("T", 1, 99));
+			assertEquals("40001", assertThrows(SQLException.class, () ->
+				s.executeUpdate("UPDATE t SET n = n + 1")).getSQLState());
+			assertEquals(Vectors.of(1, 99), db.tables().selectByKey("T", CVMLong.ONE));
+			hook.set(() -> db.tables().insert("T", 1, 100));
+			assertEquals("40001", assertThrows(SQLException.class, () ->
+				s.executeUpdate("DELETE FROM t WHERE n = 99")).getSQLState());
+			assertEquals(Vectors.of(1, 100), db.tables().selectByKey("T", CVMLong.ONE));
+		}
+	}
+
+	private static SQLDatabase withWriteHook(AtomicReference<Runnable> hook) {
 		var clock = new AtomicLong();
-		var db = ConvexDB.create(RowLWW::merge, () -> {
+		return ConvexDB.create(RowLWW::merge, () -> {
 			var action = hook.getAndSet(null);
 			if (action != null) action.run();
 			return CVMLong.create(clock.incrementAndGet());
 		}).database("STANDARD");
+	}
+
+	@Test void standardInsertChecksForAKeyTakenAfterConversion() throws Exception {
+		var hook = new AtomicReference<Runnable>();
+		var db = withWriteHook(hook);
 		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
 			s.execute("CREATE TABLE t (id INTEGER, n INTEGER)");
 			// The clock runs after key encoding, immediately before the atomic insert.

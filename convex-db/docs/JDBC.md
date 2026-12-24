@@ -362,9 +362,25 @@ Connection conn2 = DriverManager.getConnection(
 
 ## Transaction Support
 
+For a single writer with multiple readers, keep one writer connection and
+give each reader its own [read-only connection](#read-only-access). Use a
+manual transaction on a reader when several queries must see the same snapshot.
+
+An `UPDATE` keeps the original CVM cells in columns outside its `SET` list,
+including when moving a row to a new key. This matters for `ANY` columns whose
+SQL representation can lose information. An `INSERT` checks the table binding
+and key availability together. A duplicate key fails the statement with
+`23000` and leaves all its rows unchanged.
+
+If the working database changes while an `UPDATE` or `DELETE` is applying
+its edits, publication can fail with `40001` even for changes to another table.
+Restart the decision on a fresh snapshot. This check covers one statement.
+The database's merge policy still governs the commit of an outer transaction
+and the reconciliation of replicas.
+
 JDBC transactions use the lattice fork/sync model:
 
-- `setAutoCommit(false)` → forks the `SQLDatabase` (snapshot isolation)
+- `setAutoCommit(false)` → forks the `SQLDatabase` for a private snapshot
 - `commit()` → syncs the fork back, merging with the database's rule
 - `rollback()` → discards the fork
 

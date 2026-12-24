@@ -26,6 +26,7 @@ import convex.core.util.Utils;
 import convex.db.ConvexDB;
 import convex.lattice.AMapComponent;
 import convex.lattice.LatticeContext;
+import convex.lattice.MergeConflictException;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
 
@@ -237,6 +238,21 @@ public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, AC
 	 */
 	public SQLDatabase fork() {
 		return rebind(storage.fork());
+	}
+
+	/**
+	 * Publishes a fork whose edits depend on the database state it started from.
+	 * Use this when merging concurrent edits could invalidate a check on the draft.
+	 * An unchanged fork takes the destination as usual.
+	 *
+	 * @throws MergeConflictException if the fork and destination both changed
+	 */
+	public void syncIfUnchanged() {
+		syncChildren();
+		storage.reconcile((base, own, other) -> {
+			if (!Utils.equals(base, other) && !Utils.equals(base, own)) throw new MergeConflictException();
+			return reconciler().merge(base, own, other);
+		});
 	}
 
 	/**

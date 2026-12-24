@@ -371,7 +371,7 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	 * @return The number of rows written, 0 if the table is not live
 	 */
 	public long insertRows(List<Row> rows, CVMLong timestamp) {
-		return write(rows, timestamp, false);
+		return write(rows, timestamp, false, null);
 	}
 
 	/**
@@ -386,16 +386,24 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	 * @throws DuplicateKeyException if a key is taken, with nothing written
 	 */
 	public long insertNewRows(List<Row> rows) {
-		return write(rows, clock.get(), true);
+		return insertNewRows(rows, null);
+	}
+
+	long insertNewRows(List<Row> rows, TableView.Binding expected) {
+		return write(rows, clock.get(), true, expected);
 	}
 
 	@SuppressWarnings("unchecked")
-	private long write(List<Row> rows, CVMLong timestamp, boolean newOnly) {
+	private long write(List<Row> rows, CVMLong timestamp, boolean newOnly, TableView.Binding expected) {
 		long[] written = new long[1];
 		Row[] taken = new Row[1];
 		cursor().updateAndGet(state -> {
 			written[0] = 0;
 			taken[0] = null;
+			if (expected != null && !expected.equals(binding(state))) {
+				written[0] = -1;
+				return state;
+			}
 			if (state == null || state.get(POS_SCHEMA) == null) return state;
 			requireSupportedVersion(state);
 			Index<ABlob, AVector<ACell>> index = (Index<ABlob, AVector<ACell>>) state.get(POS_ROWS);

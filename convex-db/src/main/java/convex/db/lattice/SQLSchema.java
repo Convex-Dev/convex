@@ -411,6 +411,15 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 		return table.insertNewRows(keyed(rows));
 	}
 
+	/**
+	 * As {@link #insertNew(AString, Iterable)}, checking the binding used to
+	 * encode the rows in the same atomic change as the uniqueness check.
+	 * @return Number inserted, or -1 if the table no longer has the expected binding
+	 */
+	public long insertNew(AString tableName, Iterable<AVector<ACell>> rows, TableView.Binding expected) {
+		return table(tableName).insertNewRows(keyed(rows), Objects.requireNonNull(expected));
+	}
+
 	/** Rows with their primary keys encoded. */
 	private static java.util.List<SQLTable.Row> keyed(Iterable<AVector<ACell>> rows) {
 		java.util.List<SQLTable.Row> keyed = new java.util.ArrayList<>();
