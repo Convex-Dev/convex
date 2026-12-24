@@ -116,15 +116,7 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 	}
 
 	@Override protected AForkableCursor<AVector<ACell>> entryCursor(DLPath path) {
-		// Only this implementation knows the physical route. Each directory
-		// stores an Index in slot zero. PathCursor handles scoped persistence
-		// without treating the switch of representation as a filesystem edit.
-		ACell[] keys=new ACell[2*path.getNameCount()];
-		for (int i=0;i<path.getNameCount();i++) {
-			keys[2*i]=CVMLong.create(DLFSNode.POS_DIR);
-			keys[2*i+1]=path.getCVMName(i);
-		}
-		return directory.path(keys);
+		return nodeCursor(directory,path);
 	}
 
 	/** The immutable CAD028 directory node, independent of the drive's identity. */
@@ -229,8 +221,6 @@ public final class DLFSDrive extends ADLFSDrive<AHashMap<Keyword,ACell>>
 			super(DLFS.provider(),null,root,drive.persister,drive.location,clock);
 			this.drive=drive;
 		}
-
-		@Override public boolean isReadOnly() { return drive.isReadOnly(); }
 
 		@Override public void merge(AVector<ACell> incoming) {
 			checkOpen();

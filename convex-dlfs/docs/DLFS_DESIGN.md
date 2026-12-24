@@ -345,7 +345,9 @@ root and region/owner/drive path in `DLFSLocation`; forks have distinct identiti
 Opaque cursor projections cannot infer aliases: lower-level adapters must retain
 and pass the same logical location when constructing views.
 
-Cross-drive moves publish a snapshot at the destination before conditionally
+Moves from a read-only DLFS drive to another DLFS drive fail before creating
+or replacing the destination. Use `Files.copy` to recover historical contents.
+Cross-drive moves from writable sources publish a snapshot at the destination before conditionally
 deleting that same source value. If the source changes meanwhile, both versions
 remain and the move reports an error. Such moves cannot honour `ATOMIC_MOVE`.
 Different NIO providers use Java's generic copy/move path. Copies of directories
@@ -572,7 +574,26 @@ Use `frozen.copy()` for an independent writable drive with no sync destination.
 Merging an old record into the current drive applies normal reconciliation
 and can preserve later edits and deletions.
 
-Fork or transact on the drive and resolve entries on that working copy.
+To edit just one native [CAD028](https://docs.convex.world/docs/cad/dlfs)
+node, fork the file or directory snapshot. The fork starts with the same
+immutable node. A file can change its bytes and metadata. A directory
+becomes the root for its descendants, including creates, moves and deletes.
+
+```java
+var original = drive.resolve("docs").snapshot();
+var work = original.fork();
+work.resolve(Strings.create("notes")).setData(Blob.fromHex("6869"));
+var revised = work.snapshot();
+```
+
+The detached fork has no parent name, signer or blob persister. It uses
+the local clock for edits. Nested forks can sync into the working copy.
+The original snapshot refuses publication. To rename or delete the captured
+entry itself, fork its parent directory. To keep the drive's clock and
+incremental persistence for large writes, fork the drive and resolve the
+entry there.
+
+For an edit to publish back to the live drive, fork or transact on the drive.
 A live entry bound outside the callback still edits its original drive.
 Ordinary edits wrap IO failures in `UncheckedIOException`. Streaming methods
 report `IOException`. Use a private fork for one-shot input because an
@@ -627,6 +648,17 @@ record and native update path. A `DLFSView<V>` renders a cursor over any
 application state as a live read-only drive. For a single file or directory
 without a mount, use `DLFSEntryComponent<V>` with a function from the captured
 value to a `DLFSSnapshot`.
+
+A virtual entry can be lazy or cyclic. Forking a detached virtual projection
+is unsupported. Fork the backing component if it supports edits, or explicitly
+export a finite subtree with `toNode()` to work on a native copy.
+
+An adapter backed by host files or another external service must define
+how it captures a stable version or refuse capture. A cursor snapshot alone
+cannot freeze an external resource. Lattice transactions can retry an edit
+and cannot undo external effects. Keep host writes out of projections and
+retryable callbacks. Make any external publication an explicit operation
+with its own authority and failure handling.
 
 Use `subtree` to give a directory its own root. The mount follows the path
 through changes, including deletion and recreation. Closing it leaves the

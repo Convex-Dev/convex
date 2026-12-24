@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fork [DLFS file and directory snapshots](convex-dlfs/docs/DLFS_DESIGN.md#live-entries) as writable working copies.
+- Reject moves from read-only DLFS drives before they can overwrite a destination on another drive.
 - Copy a directory from a read-only DLFS view without listing or rendering its children unless the copy is recursive.
 - Persist the full tree in `MemoryStore` before replacing the root. An incomplete update leaves the previous root available. ([CAD048](https://docs.convex.world/docs/cad/stores#root))
 - Relay and receive [private point messages](convex-p2p/docs/POINTS_OF_PRESENCE.md#private-bodies) with ciphertexts larger than 4 KiB.

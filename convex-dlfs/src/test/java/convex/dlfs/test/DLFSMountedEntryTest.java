@@ -8,6 +8,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.ProviderMismatchException;
 import java.nio.file.ReadOnlyFileSystemException;
+import java.nio.file.StandardCopyOption;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -31,6 +32,7 @@ import convex.lattice.NoSuchPathException;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.MissingValueException;
 import convex.lattice.cursor.ReadOnlyCursorException;
+import convex.lattice.fs.ConditionFailedException;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSCondition;
 import convex.lattice.fs.DLFSEntry;
@@ -39,6 +41,20 @@ import convex.lattice.fs.DLFSSnapshot;
 import convex.lattice.fs.DLFSView;
 
 class DLFSMountedEntryTest {
+	@Test void movingFromAHistoricalDriveCannotReplaceALiveFile() throws Exception {
+		try (var drive=DLFSDrive.create()) {
+			var path=drive.resolve("note").path();
+			Files.writeString(path,"old");
+			try (var historical=drive.snapshot()) {
+				Files.writeString(path,"new");
+				var source=historical.resolve("note").path();
+				assertThrows(ReadOnlyFileSystemException.class,() -> Files.move(source,path,StandardCopyOption.REPLACE_EXISTING));
+				assertEquals("new",Files.readString(path));
+				assertEquals("old",Files.readString(source));
+			}
+		}
+	}
+
 	@Test void detachedSnapshotSharesNativeStateAndSurvivesClosingItsParent() throws Exception {
 		var name=Strings.create("note");
 		DLFSEntry snapshot;
@@ -76,6 +92,11 @@ class DLFSMountedEntryTest {
 		var absent=file.snapshot();
 		assertFalse(absent.exists());
 		assertThrows(MissingValueException.class,absent::value);
+		var work=absent.fork();
+		work.setData(Blob.EMPTY);
+		assertTrue(work.exists());
+		assertFalse(absent.exists());
+		assertThrows(ReadOnlyCursorException.class,work::sync);
 		assertFalse(file.exists());
 		assertThrows(MissingValueException.class,file::value);
 		var docs=drive.createDirectory("docs");
@@ -97,6 +118,78 @@ class DLFSMountedEntryTest {
 		assertFalse(moved.exists());
 		assertSame(drive,docs.resolve(".."));
 		assertThrows(ProviderMismatchException.class,() -> drive.resolve(drive.copy().path()));
+	}
+
+	@Test void fileForkEditsTheNodeAndCommitsOnlyCompletedWrites() throws Exception {
+		var drive=DLFSDrive.create(() -> CVMLong.ONE);
+		var file=drive.createFile("note");
+		file.setData(Blob.fromHex("ab"));
+		file.setMetadata(CVMLong.TWO);
+		var frozen=file.snapshot();
+		drive.close();
+		var work=frozen.fork();
+		assertFalse(work.isReadOnly());
+		assertSame(frozen.value(),work.value());
+		work.setData(Blob.fromHex("cd"));
+		assertEquals(CVMLong.TWO,work.metadata());
+		var modified=work.modified();
+		work.setMetadata(CVMLong.ONE);
+		assertEquals(modified,work.modified());
+		var edited=work.value();
+		assertThrows(ReadOnlyCursorException.class,work::sync);
+		assertSame(edited,work.value());
+		try (var writer=work.newWriter(DLFSCondition.ABSENT)) {
+			writer.write(0);
+			assertThrows(ConditionFailedException.class,writer::commit);
+		}
+		assertSame(edited,work.value());
+		try (var writer=work.newWriter(DLFSCondition.ANY)) {
+			writer.write(1);
+			assertSame(edited,work.value());
+			assertSame(edited,writer.commit());
+		}
+		var saved=work.snapshot();
+		assertThrows(ReadOnlyFileSystemException.class,() -> saved.newWriter(DLFSCondition.ANY));
+		var nested=work.fork();
+		nested.write(new ByteArrayInputStream(new byte[]{2}));
+		nested.sync();
+		assertEquals(Blob.fromHex("02"),work.data());
+		assertEquals(Blob.fromHex("01"),saved.data());
+		assertEquals(Blob.fromHex("ab"),frozen.data());
+		assertEquals(CVMLong.TWO,frozen.metadata());
+	}
+
+	@Test void directoryForkResolvesLiveDescendantsWithinTheCapturedRoot() throws Exception {
+		var drive=DLFSDrive.create();
+		var dir=drive.createDirectory("dir");
+		dir.createFile("note").setData(Blob.fromHex("ab"));
+		var frozen=dir.snapshot();
+		var work=frozen.fork();
+		assertFalse(work.isReadOnly());
+		assertSame(frozen.value(),work.value());
+		var note=Strings.create("note");
+		var file=work.resolve(note);
+		assertEquals(Blob.fromHex("ab"),file.data());
+		file.setData(Blob.fromHex("cd"));
+		assertEquals(Blob.fromHex("cd"),work.child(note).data());
+		work.setMetadata(CVMLong.TWO);
+		work.createDirectory("sub");
+		work.move("note","sub/moved");
+		assertFalse(file.exists());
+		var sub=Strings.create("sub");
+		var moved=Strings.create("moved");
+		var saved=work.snapshot();
+		assertTrue(saved.isReadOnly());
+		assertTrue(saved.resolve(sub,moved).isReadOnly());
+		var nested=work.fork();
+		nested.resolve(sub,moved).delete();
+		nested.sync();
+		assertFalse(work.resolve(sub,moved).exists());
+		assertThrows(ReadOnlyCursorException.class,work::sync);
+		assertEquals(CVMLong.TWO,work.metadata());
+		assertEquals(Blob.fromHex("cd"),saved.resolve(sub,moved).data());
+		assertEquals(Blob.fromHex("ab"),frozen.resolve(note).data());
+		assertSame(frozen.value(),dir.value());
 	}
 
 	@Test void componentRoutesAreLiteralAndKeepRequestPositions() {
@@ -157,6 +250,7 @@ class DLFSMountedEntryTest {
 		var frozen=dir.snapshot();
 		assertTrue(frozen.isDirectory());
 		assertSame(frozen,frozen.snapshot());
+		assertThrows(UnsupportedOperationException.class,frozen::fork);
 		assertEquals(1,captures.get());
 		assertTrue(dir.exists());
 		assertThrows(ReadOnlyFileSystemException.class,() -> dir.setData(Blob.EMPTY));

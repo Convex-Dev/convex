@@ -7,6 +7,7 @@ import java.util.function.Function;
 
 import convex.core.data.ACell;
 import convex.core.data.AVector;
+import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.ATransformCursor;
 import convex.lattice.cursor.ReadOnlyCursorException;
@@ -66,6 +67,16 @@ public abstract class ADLFSDrive<V extends ACell> extends ADLFSMountedEntry<V> i
 
 			@Override protected V write(V state,AVector<ACell> node) { throw new ReadOnlyCursorException(); }
 		};
+	}
+
+	/** Physical path for a CAD028 directory tree, including scoped persistence. */
+	protected static AForkableCursor<AVector<ACell>> nodeCursor(AForkableCursor<AVector<ACell>> directory,DLPath path) {
+		ACell[] keys=new ACell[2*path.getNameCount()];
+		for (int i=0;i<path.getNameCount();i++) {
+			keys[2*i]=CVMLong.create(DLFSNode.POS_DIR);
+			keys[2*i+1]=path.getCVMName(i);
+		}
+		return directory.path(keys);
 	}
 
 	@Override public abstract ADLFSDrive<V> rebind(AForkableCursor<V> cursor);

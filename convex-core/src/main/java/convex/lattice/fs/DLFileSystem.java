@@ -234,7 +234,7 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable {
 		// The unfinished blob lives outside the component cursor. Persist its
 		// branches as it grows so Etch can release them before the atomic install.
 		// Persisting the drive at the end would miss this peak in working memory.
-		return new DLFileWriter(this,path,condition,BlobOutputStream.create(getContentPersister()));
+		return new DLFileWriter(BlobOutputStream.create(getContentPersister()),data -> install(path,data,condition));
 	}
 
 	/**

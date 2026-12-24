@@ -12,6 +12,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.ReadOnlyFileSystemException;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
 import java.util.Set;
@@ -107,6 +108,8 @@ public class DLFSLocal extends DLFileSystem {
 		this.location=java.util.Objects.requireNonNull(location);
 		this.clock=java.util.Objects.requireNonNull(clock);
 	}
+
+	@Override public boolean isReadOnly() { return rootCursor.isReadOnly(); }
 
 	@Override public boolean isSameDrive(DLFileSystem other) {
 		return other instanceof DLFSLocal local && location.equals(local.location);
@@ -248,7 +251,7 @@ public class DLFSLocal extends DLFileSystem {
 					installed.set(null);
 					return root;
 				}
-				AVector<ACell> updated=DLFSNode.withContentTime(node.assoc(DLFSNode.POS_DATA,prepared),operationTime);
+				AVector<ACell> updated=DLFSNode.withData(node,prepared,operationTime);
 				installed.set(updated);
 				return DLFSNode.updateNode(root,path,updated,operationTime);
 			});
@@ -273,17 +276,11 @@ public class DLFSLocal extends DLFileSystem {
 				var parent=requireParent(root,target);
 				var existing=existingChild(parent,target);
 				if (!condition.test(existing)) throw new UncheckedIOException(new ConditionFailedException(target.toString()));
-				AVector<ACell> base;
-				if (existing==null) {
-					base=DLFSNode.createEmptyFile(operationTime);
-				} else if (DLFSNode.isRegularFile(existing)) {
-					base=existing;
-				} else {
+				if (DLFSNode.isDirectory(existing)) {
 					throw new UncheckedIOException(new FileSystemException(target.toString(),null,"Is a directory"));
 				}
 				replaced.set(existing);
-				// Editing the existing entry keeps its metadata and unknown trailing fields
-				AVector<ACell> updated=DLFSNode.withContentTime(base.assoc(DLFSNode.POS_DATA,data),operationTime);
+				AVector<ACell> updated=DLFSNode.withData(existing,data,operationTime);
 				return DLFSNode.updateNode(root,target,updated,operationTime);
 			});
 		} catch (UncheckedIOException e) {
@@ -399,6 +396,9 @@ public class DLFSLocal extends DLFileSystem {
 	@Override
 	public void move(DLPath source, DLPath target, boolean replaceExisting) throws IOException {
 		checkOpen();
+		// A cross-drive move publishes the destination before deleting the
+		// source. Reject a known read-only source before either step.
+		if (isReadOnly()) throw new ReadOnlyFileSystemException();
 		if (!target.getFileSystem().isOpen()) throw new ClosedFileSystemException();
 		if (!isSameDrive(target.getFileSystem())) {
 			transfer(source,target,true,replaceExisting,true,true);
@@ -462,6 +462,7 @@ public class DLFSLocal extends DLFileSystem {
 	/** Fails if the target cannot currently accept an entry. The install checks again. */
 	void checkReceive(DLPath dst,boolean replaceExisting) throws IOException {
 		checkOpen();
+		if (isReadOnly()) throw new ReadOnlyFileSystemException();
 		try { checkTransferTarget(rootCursor.get(),dst,replaceExisting); }
 		catch (UncheckedIOException e) { throw e.getCause(); }
 	}

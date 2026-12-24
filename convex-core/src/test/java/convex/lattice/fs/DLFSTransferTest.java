@@ -9,6 +9,7 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.FileSystemException;
 import java.nio.file.Path;
+import java.nio.file.ReadOnlyFileSystemException;
 import java.nio.file.StandardCopyOption;
 
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,26 @@ import java.util.function.UnaryOperator;
 
 public class DLFSTransferTest {
 	@TempDir Path temporary;
+
+	@Test void aReadOnlySourceCannotPublishTheFirstHalfOfAMove() throws Exception {
+		try (var live=DLFS.create(); var target=DLFS.create()) {
+			Files.writeString(live.getPath("/file"),"source");
+			var existing=target.getPath("/existing");
+			Files.writeString(existing,"keep");
+			var before=target.getCursor().get();
+			try (var frozen=new DLFSLocal(DLFS.provider(),null,live.getCursor().snapshot())) {
+				assertTrue(frozen.isReadOnly());
+				var source=frozen.getPath("/file");
+				var missing=target.getPath("/missing");
+				assertThrows(ReadOnlyFileSystemException.class,() -> Files.move(source,existing,StandardCopyOption.REPLACE_EXISTING));
+				assertThrows(ReadOnlyFileSystemException.class,() -> Files.move(source,missing));
+				assertSame(before,target.getCursor().get());
+				Files.copy(source,missing);
+				assertEquals("source",Files.readString(missing));
+				assertEquals("keep",Files.readString(existing));
+			}
+		}
+	}
 
 	/** A copy is saved through the destination's persister, even when it shares the source's store. */
 	@Test

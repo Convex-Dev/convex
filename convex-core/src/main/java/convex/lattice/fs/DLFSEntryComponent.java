@@ -7,6 +7,7 @@ import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AString;
 import convex.core.data.AVector;
+import convex.core.data.Path;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.ALatticeComponent;
 import convex.lattice.NoSuchPathException;
@@ -29,6 +30,20 @@ public class DLFSEntryComponent<V extends ACell> extends ALatticeComponent<V> im
 	}
 
 	@Override public DLFSEntryComponent<V> snapshot() { return rebind(storage.snapshot()); }
+
+	@Override public DLFSEntryComponent<V> fork() { return rebind(storage.fork()); }
+
+	@Override public DLFSEntryComponent<?> resolve(AString... segments) {
+		return (DLFSEntryComponent<?>)super.resolve(segments);
+	}
+
+	@Override public DLFSEntryComponent<?> resolve(Path path) {
+		return (DLFSEntryComponent<?>)super.resolve(path);
+	}
+
+	@Override public DLFSEntryComponent<?> resolve(AString[] segments,int start,int end) {
+		return (DLFSEntryComponent<?>)super.resolve(segments,start,end);
+	}
 
 	// One cursor read fixes the source for this operation and all its descendants.
 	// Keep component allocation off the ordinary read path.
@@ -82,6 +97,20 @@ public class DLFSEntryComponent<V extends ACell> extends ALatticeComponent<V> im
 
 		@Override public DLFSSnapshot entry() { return version; }
 		@Override public DLFSEntryComponent<AVector<ACell>> snapshot() { return this; }
+
+		@Override public DLFSEntryComponent<AVector<ACell>> fork() {
+			// A fork reads its initial value. Never implicitly export an arbitrary
+			// virtual tree (which might be cyclic) just to obtain working storage.
+			if (version!=null && !(version instanceof NodeEntry)) {
+				throw new UnsupportedOperationException("Fork the backing component or explicitly export with toNode()");
+			}
+			return super.fork();
+		}
+
+		@Override public DLFSEntryComponent<AVector<ACell>> rebind(AForkableCursor<AVector<ACell>> cursor) {
+			return DLFSNode.isDirectory(cursor.getOrDefault(null))
+				?new DetachedDirectory(cursor):new DetachedFile(cursor);
+		}
 
 		// Walk the fixed projection directly. No mount or intermediate component
 		// is needed, and a missing suffix stays missing for this version.

@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Objects;
 import java.util.Set;
 
 import convex.core.data.ABlob;
@@ -460,6 +461,14 @@ public class DLFSNode {
 		AVector<ACell> result=node;
 		while (result.count()<=POS_MTIME) result=result.conj(null);
 		return result.assoc(POS_MTIME,modified);
+	}
+
+	/** Create or update a file, preserving metadata and opaque extension fields. */
+	public static AVector<ACell> withData(AVector<ACell> file,ABlob data,CVMLong operationTime) {
+		Objects.requireNonNull(operationTime);
+		if (file==null) file=createEmptyFile(operationTime);
+		else if (!isRegularFile(file)) throw new IllegalArgumentException("Expected a DLFS file");
+		return withContentTime(file.assoc(POS_DATA,Objects.requireNonNull(data)),operationTime);
 	}
 
 	/** A content edit changes mtime and utime, preserving opaque fields. */
