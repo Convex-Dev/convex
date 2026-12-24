@@ -1,6 +1,9 @@
 package convex.p2p;
 
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.function.BiFunction;
 
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
@@ -17,8 +20,8 @@ import convex.core.data.SignedData;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.lattice.generic.KeyedLattice;
-import convex.lattice.generic.LWWLattice;
 import convex.lattice.generic.OwnerMapLattice;
 import convex.lattice.generic.ReservedLattice;
 import convex.lattice.generic.SignedLattice;
@@ -59,7 +62,7 @@ import convex.social.Social;
  *   P2PLattice.ROOT (KeyedLattice)                 infrastructure floor
  *   ├── :p2p → KeyedLattice                        shared node registry
  *   │     └── :nodes → OwnerLattice(LWWLattice)      node key → Signed(NodeInfo)
- *   ├── :id  → OwnerLattice(LWWLattice)            principal key → Signed(IdentityInfo)
+ *   ├── :id  → OwnerLattice(TimestampOrder)        principal key → Signed(IdentityInfo)
  *   └── :kad → ReservedLattice                     reserved, nothing merges yet
  *
  *   P2PLattice.NODE_ROOT                           what a node serves by default
@@ -143,7 +146,7 @@ public class P2PLattice {
 	/** Identity field: display name for this P2P user. */
 	public static final Keyword ID_NAME = Keywords.NAME;
 
-	/** Identity field: {@code AVector} of node {@link AccountKey}s this user operates. */
+	/** Identity field: node keys the principal lists, in published order. */
 	public static final Keyword ID_NODES = Keywords.NODES;
 
 	/** Identity field: optional additional metadata map. */
@@ -172,7 +175,7 @@ public class P2PLattice {
 	 * Its identity record is independent of any node advertisement.
 	 */
 	public static final OwnerMapLattice<ACell,ACell> ID_LATTICE =
-		OwnerMapLattice.create(LWWLattice.INSTANCE,(owner,key) -> key.equals(owner));
+		OwnerMapLattice.create(IdentityInfo.ORDER,(owner,key) -> key!=null && key.equals(owner));
 
 	/**
 	 * {@code :kad} — reserved for Kademlia routing state. Each node will keep its own
@@ -349,6 +352,27 @@ public class P2PLattice {
 		return (AHashMap<Keyword, ACell>) signed.getValue();
 	}
 
+	/** Reads one immutable owner map, including keys decoded as ordinary blobs. */
+	static <T> Map<AccountKey,T> validated(ACell source,BiFunction<AccountKey,ACell,T> parse) {
+		if (!(source instanceof AHashMap<?,?> records)) return Map.of();
+		Map<AccountKey,T> result=new HashMap<>();
+		for (long i=0; i<records.count(); i++) {
+			var entry=records.entryAt(i);
+			AccountKey key=RT.ensureAccountKey(entry.getKey());
+			if (key==null) continue;
+			T record=parse.apply(key,entry.getValue());
+			if (record!=null) result.put(key,record);
+		}
+		return Map.copyOf(result);
+	}
+
+	static boolean keywordFields(AHashMap<?,?> record) {
+		for (long i=0; i<record.count(); i++) {
+			if (!(record.entryAt(i).getKey() instanceof Keyword)) return false;
+		}
+		return true;
+	}
+
 	// ========== Identity helpers ==========
 
 	/**
@@ -359,7 +383,7 @@ public class P2PLattice {
 	 * merges are reproducible and testable.
 	 *
 	 * @param name Display name for this identity (may be null)
-	 * @param nodes Node {@link AccountKey}s operated by this identity (may be null)
+	 * @param nodes Node {@link AccountKey}s listed by this principal (may be null)
 	 * @param metadata Additional metadata (may be null)
 	 * @param timestamp Timestamp in millis, used for LWW ordering
 	 * @return IdentityInfo map

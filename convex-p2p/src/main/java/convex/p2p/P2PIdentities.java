@@ -1,5 +1,6 @@
 package convex.p2p;
 
+import java.util.Map;
 import java.util.function.BiFunction;
 
 import convex.core.data.ACell;
@@ -30,6 +31,17 @@ public final class P2PIdentities extends OwnedMap<ACell,ACell> {
 		super(P2PLattice.ID_LATTICE,cursor);
 	}
 
+	/** Validated publications held here, excluding withdrawals, keyed by principal. */
+	public Map<AccountKey,IdentityInfo> publications() {
+		return P2PLattice.validated(cursor().getOrDefault(null),IdentityInfo::parse);
+	}
+
+	/** The principal's validated publication, or null if absent, invalid or withdrawn. */
+	public IdentityInfo publication(AccountKey owner) {
+		ACell records=cursor().getOrDefault(null);
+		return records instanceof AHashMap<?,?> map ? IdentityInfo.parse(owner,map.get(owner)) : null;
+	}
+
 	/**
 	 * Returns the component at one principal's identity slot, wrapped in its signing boundary.
 	 *
@@ -40,6 +52,11 @@ public final class P2PIdentities extends OwnedMap<ACell,ACell> {
 	public P2PIdentity identity(AccountKey owner,BiFunction<ACell,ACell,SignedData<ACell>> signer) {
 		if (owner==null) throw new IllegalArgumentException("User key must not be null");
 		return new P2PIdentity(authoringCursor(owner,value -> (signer==null)?null:signer.apply(owner,value)),owner);
+	}
+
+	@Override
+	public P2PIdentities snapshot() {
+		return rebind(storage.snapshot());
 	}
 
 	@Override

@@ -10,7 +10,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.ASet;
@@ -20,21 +19,17 @@ import convex.core.data.AccountKey;
 import convex.core.data.Cells;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
-import convex.core.data.Sets;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
-import convex.core.data.prim.CVMBool;
-import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.core.util.MergeFunction;
 import convex.core.util.Utils;
-import convex.lattice.LocalLattice;
 
 /**
  * The P2P application's validated view of the node registry at {@code [:p2p :nodes]}.
  *
- * <p>This is the only class that reads the NodeInfo schema. It publishes this node's
+ * <p>This directory publishes this node's
  * own signed record through the node-record component, validates and indexes the
  * records of other nodes, and recognises the one update shape that may claim an
  * identity for inbound route authentication. It reads and writes the lattice only.
@@ -55,7 +50,7 @@ final class NodeDirectory {
 	static final AVector<ACell> REGISTRY_PATH=Vectors.of(P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
 
 	private final P2PApplication application;
-	private final ConcurrentHashMap<AccountKey,NodeRecord> records=
+	private final ConcurrentHashMap<AccountKey,NodeInfo> records=
 		new ConcurrentHashMap<>();
 	/** The registry the index was last brought up to. */
 	private AHashMap<ACell,SignedData<ACell>> indexed=Maps.empty();
@@ -164,10 +159,10 @@ final class NodeDirectory {
 	 * longer held leave the index.
 	 */
 	@SuppressWarnings({"unchecked","rawtypes"})
-	synchronized List<NodeRecord> refresh() {
+	synchronized List<NodeInfo> refresh() {
 		AHashMap<ACell,SignedData<ACell>> nodes=application.registry().records();
 		if (nodes.equals(indexed)) return List.of();
-		List<NodeRecord> changed=new ArrayList<>();
+		List<NodeInfo> changed=new ArrayList<>();
 		AccountKey ownKey=ownKey();
 		((AHashMap)indexed).mergeDifferences(nodes,new MergeFunction<ACell>() {
 			@Override public ACell merge(ACell a,ACell b) {
@@ -176,12 +171,12 @@ final class NodeDirectory {
 			@Override public ACell merge(Object key,ACell a,ACell b) {
 				AccountKey peerKey=(key instanceof ACell cell)?RT.ensureAccountKey(cell):null;
 				if (peerKey==null || Cells.equals(a,b)) return a;
-				NodeRecord updated=(b instanceof SignedData<?> signed)?parseRecord(peerKey,signed):null;
+				NodeInfo updated=NodeInfo.parse(peerKey,b);
 				if (updated==null) {
 					records.remove(peerKey);
 					return a;
 				}
-				NodeRecord existing=records.put(peerKey,updated);
+				NodeInfo existing=records.put(peerKey,updated);
 				boolean newer=(existing==null || updated.timestamp()>existing.timestamp());
 				if (newer && !peerKey.equals(ownKey)) changed.add(updated);
 				return a;
@@ -192,13 +187,13 @@ final class NodeDirectory {
 	}
 
 	/** Returns a defensive snapshot used by the transient PoP route planner. */
-	Map<AccountKey,NodeRecord> records() {
+	Map<AccountKey,NodeInfo> records() {
 		return new HashMap<>(records);
 	}
 
 	/** Whether a signed record is a valid NodeInfo for its owner. */
 	static boolean isValid(AccountKey peerKey,SignedData<?> signed) {
-		return parseRecord(peerKey,signed)!=null;
+		return NodeInfo.parse(peerKey,signed)!=null;
 	}
 
 	private static boolean isRegistryPath(ACell[] path) {
@@ -208,72 +203,10 @@ final class NodeDirectory {
 	}
 
 	/** Returns the owner of one valid complete NodeInfo update, otherwise null. */
-	@SuppressWarnings("unchecked")
 	private static AccountKey singleValidatedOwner(ACell value) {
 		if (!(value instanceof AHashMap<?,?> raw) || raw.count()!=1) return null;
-		AHashMap<ACell,ACell> map=(AHashMap<ACell,ACell>)raw;
-		Map.Entry<ACell,ACell> entry=map.entrySet().iterator().next();
+		var entry=raw.entryAt(0);
 		AccountKey key=RT.ensureAccountKey(entry.getKey());
-		if (key==null || !(entry.getValue() instanceof SignedData<?> signed)) return null;
-		return parseRecord(key,signed)==null ? null : key;
+		return NodeInfo.parse(key,entry.getValue())==null ? null : key;
 	}
-
-	/** Strictly validates a signed NodeInfo and normalises its routing fields. */
-	@SuppressWarnings({"unchecked","rawtypes"})
-	private static NodeRecord parseRecord(AccountKey peerKey,SignedData<?> signed) {
-		if (signed==null || !peerKey.equals(signed.getAccountKey())
-				|| !signed.checkSignature()) return null;
-		if (!(signed.getValue() instanceof AHashMap<?,?> rawInfo)) return null;
-		AHashMap<Keyword,ACell> info=(AHashMap<Keyword,ACell>)rawInfo;
-
-		AVector<?> rawTransports=RT.ensureVector(info.get(Keywords.TRANSPORTS));
-		if (rawTransports==null) return null;
-		for (long i=0; i<rawTransports.count(); i++) {
-			if (RT.ensureString(rawTransports.get(i))==null) return null;
-		}
-		AVector<AString> transports=(AVector)rawTransports;
-
-		ACell rawType=info.get(Keywords.TYPE);
-		ACell rawVersion=info.get(Keywords.VERSION);
-		AString type=RT.ensureString(rawType);
-		AString version=RT.ensureString(rawVersion);
-		if ((rawType!=null && type==null) || (rawVersion!=null && version==null)) return null;
-
-		ACell rawRegions=info.get(Keywords.REGIONS);
-		ASet<Keyword> regions=Sets.empty();
-		if (rawRegions!=null) {
-			if (!(rawRegions instanceof ASet<?> regionSet)) return null;
-			for (ACell region:regionSet) {
-				if (!(region instanceof Keyword) || LocalLattice.KEY_LOCAL.equals(region)) return null;
-			}
-			regions=(ASet<Keyword>)regionSet;
-		}
-
-		ACell declaredPops=info.get(Keywords.POPS);
-		AVector<?> rawPops=(declaredPops==null)?Vectors.empty():RT.ensureVector(declaredPops);
-		if (rawPops==null) return null;
-		if (rawPops.count()>P2PLattice.MAX_POINTS_OF_PRESENCE) return null;
-		HashSet<AccountKey> unique=new HashSet<>();
-		AVector<AccountKey> pops=Vectors.empty();
-		for (long i=0; i<rawPops.count(); i++) {
-			AccountKey pop=RT.ensureAccountKey(rawPops.get(i));
-			if (pop==null || pop.equals(peerKey) || !unique.add(pop)) return null;
-			pops=pops.conj(pop);
-		}
-
-		ACell rawRelay=info.get(Keywords.RELAY);
-		if (rawRelay!=null && !(rawRelay instanceof CVMBool)) return null;
-		boolean relay=(rawRelay instanceof CVMBool flag) && flag.booleanValue();
-		CVMLong timestamp=RT.ensureLong(info.get(Keywords.TIMESTAMP));
-		if (timestamp==null) return null;
-		return new NodeRecord(peerKey,transports,type,version,regions,pops,relay,timestamp.longValue());
-	}
-
-	/**
-	 * Immutable validated NodeInfo projection retained for P2P discovery and relay
-	 * routing. Possession of a record does not authenticate a live connection.
-	 */
-	record NodeRecord(AccountKey peerKey,AVector<AString> transports,AString type,
-		AString version,ASet<Keyword> regions,AVector<AccountKey> pointsOfPresence,
-		boolean relay,long timestamp) {}
 }

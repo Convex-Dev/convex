@@ -27,15 +27,15 @@ none of the application regions from `Lattice.ROOT`:
 P2PLattice.ROOT (KeyedLattice)
 ├── :p2p → KeyedLattice                        shared node registry
 │     └── :nodes → OwnerLattice(LWWLattice)      node key → Signed(NodeInfo)
-├── :id  → OwnerLattice(LWWLattice)            principal key → Signed(IdentityInfo)
+├── :id  → OwnerLattice(TimestampOrder)        principal key → Signed(IdentityInfo)
 └── :kad → ReservedLattice                     reserved, nothing merges yet
 ```
 
 **`:p2p`** — the shared node registry. Each node publishes a signed, LWW `NodeInfo`
 (transports, PoPs, relay willingness, regions of interest, software version, timestamp)
 under its node `AccountKey` at `[:p2p :nodes <nodeKey>]`. The record format belongs to
-this module: `NodeDirectory` publishes and validates this application-owned path while
-the generic propagation layer transports it without interpreting its schema. Each
+this module. `P2PRegion.nodes()` and the routing index use the same validation
+rules. The propagation layer carries the records without interpreting them. Each
 node keeps only the records it wants: its `NodeRegistry` component defines the
 registry's merge, keeping the records of nodes it routes to or was told to connect to,
 plus a bounded sample of others ([retention](../convex-peer/docs/P2P_DESIGN.md#retention)).
@@ -45,6 +45,9 @@ holds up to 16 distinct remote node keys. Advertised regions exclude `:local`.
 **`:id`** — each principal, such as a person, organisation or agent, can
 publish a signed record about itself. A principal may name zero or more
 nodes. Its identity can remain the same when it changes nodes or goes offline.
+`P2PIdentities.publications()` returns validated publications keyed by principal.
+See [reading and observing peers](docs/DISCOVERY.md#reading-and-observing-peers)
+for a consistent snapshot of both regions.
 
 **`:kad`** — reserved for Kademlia routing. Each node will keep its own signed routing
 view under its node key, shareable with others (`P2P_DESIGN.md` §4.3). The view's

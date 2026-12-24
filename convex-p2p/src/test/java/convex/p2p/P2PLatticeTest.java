@@ -210,6 +210,8 @@ public class P2PLatticeTest {
 		relay.merge(old);
 		relay.mergeAt(old.get(KEY),KEY);
 		assertEquals(withdrawn,relay.get(KEY));
+		assertEquals(0,relay.publications().size());
+		assertNull(relay.publication(KEY));
 		assertNull(P2PLattice.getIdentity(relay.value(),KEY).get(P2PLattice.ID_NAME));
 
 		// A replica with no retained version cannot distinguish an old record from a first publication.
@@ -221,6 +223,7 @@ public class P2PLatticeTest {
 			P2PLattice.createIdentity(Strings.create("new"),null,null,3L));
 		relay.merge(next);
 		assertEquals(next.get(KEY),relay.get(KEY));
+		assertEquals(next.get(KEY),relay.publication(KEY).signed());
 	}
 
 	// ===== Reserved :kad region =====

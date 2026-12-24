@@ -24,7 +24,7 @@ public final class P2PNodeRecord extends ALatticeComponent<ACell> implements Tra
 		return owner;
 	}
 
-	/** Returns the published node information, or {@code null}. */
+	/** Raw working record, or null. For discovery use {@link P2PRegion#nodeInfo}. */
 	@SuppressWarnings("unchecked")
 	public AHashMap<Keyword,ACell> getNodeInfo() {
 		return (AHashMap<Keyword,ACell>) cursor().getOrDefault(null);
@@ -42,6 +42,11 @@ public final class P2PNodeRecord extends ALatticeComponent<ACell> implements Tra
 	 */
 	public P2PNodeRecord fork() {
 		return rebind(storage.fork());
+	}
+
+	@Override
+	public P2PNodeRecord snapshot() {
+		return rebind(storage.snapshot());
 	}
 
 	@Override

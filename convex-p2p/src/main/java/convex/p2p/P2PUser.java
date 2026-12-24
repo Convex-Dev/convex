@@ -115,11 +115,11 @@ public class P2PUser {
 	}
 
 	/**
-	 * Convenience for the common case: publish name and operated node keys with an
+	 * Convenience for the common case: publish name and listed node keys with an
 	 * explicit timestamp.
 	 *
 	 * @param name Display name (may be null)
-	 * @param nodes Node keys this user operates (may be null)
+	 * @param nodes Node keys this user lists (may be null)
 	 * @param timestamp Timestamp in millis, used for LWW ordering
 	 * @throws IllegalStateException if the user's signer is unavailable
 	 */

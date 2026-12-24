@@ -639,11 +639,11 @@ public class P2PNode implements Closeable {
 
 	/** Offers the application's refreshed directory as this node's connection candidates. */
 	private void refreshDiscovery() {
-		for (NodeDirectory.NodeRecord record:application.directory().refresh()) offer(record);
+		for (NodeInfo record:application.directory().refresh()) offer(record);
 	}
 
 	/** Offers a node as a connection candidate at the transports this node does not refuse; never a blocked node. */
-	private void offer(NodeDirectory.NodeRecord record) {
+	private void offer(NodeInfo record) {
 		Blocklist blocklist=application.blocklist();
 		if (blocklist.isBlocked(record.peerKey())) return;
 		propagator.getConnectionManager().updateDiscoveredPeer(record.peerKey(),
@@ -1148,14 +1148,14 @@ public class P2PNode implements Closeable {
 
 	/** Offers a node as a candidate where this node knows it: its record's transports, else its contact address. */
 	private void offerKnown(AccountKey key) {
-		NodeDirectory.NodeRecord record=application.directory().records().get(key);
+		NodeInfo record=application.directory().records().get(key);
 		if (record!=null) offer(record);
 		offerContact(key);
 	}
 
 	/** Transports this node knows for a node: its record's, else the address it found its key at. */
 	private AVector<AString> knownTransports(AccountKey key) {
-		NodeDirectory.NodeRecord record=application.directory().records().get(key);
+		NodeInfo record=application.directory().records().get(key);
 		if (record!=null && record.transports().count()>0) return record.transports();
 		ContactRecords contacts=application.contacts();
 		AString address=(contacts==null)?null:ContactRecords.address(contacts.get(key));
@@ -1223,9 +1223,9 @@ public class P2PNode implements Closeable {
 		boolean added=blocklist.block(address);
 		application.syncHost();
 		LatticeConnectionManager manager=propagator.getConnectionManager();
-		Map<AccountKey,NodeDirectory.NodeRecord> records=application.directory().records();
+		Map<AccountKey,NodeInfo> records=application.directory().records();
 		Set<AccountKey> affected=new HashSet<>();
-		for (NodeDirectory.NodeRecord record:records.values()) {
+		for (NodeInfo record:records.values()) {
 			if (blocklist.dialable(record.transports())!=record.transports()) affected.add(record.peerKey());
 		}
 		for (AccountKey key:manager.getAuthenticatedRouteKeys()) {
@@ -1233,7 +1233,7 @@ public class P2PNode implements Closeable {
 		}
 		for (AccountKey key:affected) {
 			drop(key);
-			NodeDirectory.NodeRecord record=records.get(key);
+			NodeInfo record=records.get(key);
 			if (record!=null) offer(record);
 		}
 		return added;
@@ -1265,15 +1265,15 @@ public class P2PNode implements Closeable {
 	 */
 	public boolean unblock(AString address) {
 		Blocklist blocklist=application.blocklist();
-		List<NodeDirectory.NodeRecord> refused=new ArrayList<>();
-		for (NodeDirectory.NodeRecord record:application.directory().records().values()) {
+		List<NodeInfo> refused=new ArrayList<>();
+		for (NodeInfo record:application.directory().records().values()) {
 			if (blocklist.dialable(record.transports())!=record.transports()) refused.add(record);
 		}
 		boolean removed=blocklist.unblock(address);
 		application.syncHost();
 		LatticeConnectionManager manager=propagator.getConnectionManager();
 		Set<AccountKey> routes=manager.getAuthenticatedRouteKeys();
-		for (NodeDirectory.NodeRecord record:refused) {
+		for (NodeInfo record:refused) {
 			AccountKey key=record.peerKey();
 			if (routes.contains(key) || named.contains(key)) continue;
 			// The same record again is no newer, so the candidate is replaced

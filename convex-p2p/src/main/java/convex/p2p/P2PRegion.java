@@ -1,5 +1,6 @@
 package convex.p2p;
 
+import java.util.Map;
 import java.util.function.BiFunction;
 
 import convex.core.data.ABlobLike;
@@ -40,6 +41,17 @@ public class P2PRegion extends AMapComponent<Keyword,ACell,Index<Keyword,ACell>>
 		super(cursor);
 	}
 
+	/** Validated advertisements held here, keyed by node. Routes may change independently. */
+	public Map<AccountKey,NodeInfo> nodes() {
+		return P2PLattice.validated(cursor().getOrDefault(null,P2PLattice.KEY_NODES),NodeInfo::parse);
+	}
+
+	/** The node's validated advertisement, or null if absent or invalid. */
+	public NodeInfo nodeInfo(AccountKey key) {
+		ACell records=cursor().getOrDefault(null,P2PLattice.KEY_NODES);
+		return records instanceof AHashMap<?,?> map ? NodeInfo.parse(key,map.get(key)) : null;
+	}
+
 	/**
 	 * Returns the component at one node's record, wrapped in its signing boundary.
 	 *
@@ -65,6 +77,11 @@ public class P2PRegion extends AMapComponent<Keyword,ACell,Index<Keyword,ACell>>
 	protected Index<Keyword,ACell> mergeAtPath(ACell value,ACell... path) {
 		Index<Keyword,ACell> reduced=LatticeComponent.reduce(P2PLattice.P2P_LATTICE,value,path);
 		return (reduced==null)?cursor().getOrDefault(null):merge(reduced);
+	}
+
+	@Override
+	public P2PRegion snapshot() {
+		return rebind(storage.snapshot());
 	}
 
 	@Override

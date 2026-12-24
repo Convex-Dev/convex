@@ -37,6 +37,7 @@ import convex.core.lang.RT;
 import convex.core.message.Message;
 import convex.core.message.MessageType;
 import convex.core.store.MemoryStore;
+import convex.lattice.cursor.Root;
 import convex.node.NodeConfig;
 
 /** End-to-end point messaging through one public PoP and two NAT leaves. */
@@ -137,26 +138,30 @@ public class PointOfPresenceTest {
 		assertTrue(privateMessage.encrypted());
 	}
 
-	// Application-specific example. Each leaf advertises one public offer under
-	// its own node key. The two display names deliberately collide.
+	// Two principals with the same display name sign different offers.
+	// Each offer names a contact node using this application's own convention.
 	private static final Keyword OFFER=Keyword.intern("offer");
+	private static final Keyword CONTACT=Keyword.intern("contact");
 
 	private static void publish(P2PNode leaf,AString offer) {
-		var user=leaf.p2p();
+		var principal=AKeyPair.generate();
+		var user=leaf.getApplication().p2p(principal.getAccountKey(),(owner,value) -> principal.signData(value));
 		user.setIdentity(P2PLattice.createIdentity(Strings.create("Agent"),
-			Vectors.of(user.getUserKey()),Maps.of(OFFER,offer),1L));
+			Vectors.empty(),Maps.of(OFFER,offer,CONTACT,leaf.p2p().getUserKey()),1L));
 		user.sync();
 		leaf.getNodeServer().getHost().sync();
 	}
 
 	private static AccountKey findOffer(ACell root,AString offer) {
-		if (!(RT.getIn(root,P2PLattice.KEY_ID) instanceof AHashMap<?,?> identities)) return null;
-		for (var entry:identities.entrySet()) {
-			if (!(entry.getValue() instanceof SignedData<?> signed)) continue;
-			AccountKey signer=signed.getAccountKey();
-			if (!signer.equals(entry.getKey()) || !signed.checkSignature()) continue;
-			if (Vectors.of(signer).equals(RT.getIn(signed.getValue(),P2PLattice.ID_NODES))
-					&& offer.equals(RT.getIn(signed.getValue(),P2PLattice.ID_METADATA,OFFER))) return signer;
+		var snapshot=Root.create(root).snapshot();
+		var identities=new P2PIdentities(snapshot.path(P2PLattice.KEY_ID));
+		var region=new P2PRegion(snapshot.path(P2PLattice.KEY_P2P));
+		for (var publication:identities.publications().values()) {
+			var metadata=publication.metadata();
+			if (metadata==null || !offer.equals(metadata.get(OFFER))) continue;
+			AccountKey contact=RT.ensureAccountKey(metadata.get(CONTACT));
+			if (contact==null || contact.equals(publication.owner())) continue;
+			if (region.nodeInfo(contact)!=null) return contact;
 		}
 		return null;
 	}

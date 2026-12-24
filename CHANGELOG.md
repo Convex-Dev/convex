@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [Look up and enumerate validated node advertisements and principal publications](convex-p2p/docs/DISCOVERY.md#reading-and-observing-peers) from a live lattice or a snapshot.
 - Choose [who may read, receive updates and push values](convex-peer/docs/LATTICE_NETWORKING.md#group-access-policy) for each lattice replication group.
 - [Pull or push one lattice path](convex-peer/docs/LATTICE_NETWORKING.md#replicating-a-root-or-a-path) from a client without running a local node.
 - Capture [read-only component snapshots](convex-core/docs/LATTICE_APPLICATIONS.md#component-snapshots) with `snapshot()` and reopen retained DLFS versions without publishing edits.

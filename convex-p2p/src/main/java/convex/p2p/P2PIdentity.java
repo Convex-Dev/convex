@@ -26,7 +26,7 @@ public final class P2PIdentity extends ALatticeComponent<ACell> implements Trans
 		return owner;
 	}
 
-	/** Returns the published identity record, or {@code null}. */
+	/** Raw working record, or null. For discovery use {@link P2PIdentities#publication}. */
 	@SuppressWarnings("unchecked")
 	public AHashMap<Keyword,ACell> getIdentity() {
 		return (AHashMap<Keyword,ACell>) cursor().getOrDefault(null);
@@ -37,7 +37,7 @@ public final class P2PIdentity extends ALatticeComponent<ACell> implements Trans
 		cursor().set(identity);
 	}
 
-	/** Publishes name and operated-node keys with an explicit timestamp. */
+	/** Publishes a name and list of node keys with an explicit timestamp. */
 	public void setIdentity(AString name, AVector<ACell> nodes, long timestamp) {
 		setIdentity(P2PLattice.createIdentity(name,nodes,null,timestamp));
 	}
@@ -49,6 +49,11 @@ public final class P2PIdentity extends ALatticeComponent<ACell> implements Trans
 	 */
 	public P2PIdentity fork() {
 		return rebind(storage.fork());
+	}
+
+	@Override
+	public P2PIdentity snapshot() {
+		return rebind(storage.snapshot());
 	}
 
 	@Override

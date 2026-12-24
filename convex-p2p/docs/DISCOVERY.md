@@ -67,9 +67,8 @@ with both nodes even if the reader only wanted a route to A.
 
 The node registry checks foreign NodeInfo fields and bounds record size
 and the number of unpinned records it retains. The identity map checks
-ownership and signatures but has no corresponding IdentityInfo field
-checks or retention limits. Limiting the node registry does not limit the
-number of identities naming a node. Filtering a display after merge also
+ownership, signatures and conventional fields before comparing timestamps.
+It has no corresponding retention limits. Filtering a display after merge
 leaves acquisition, retention and onward publication unchanged.
 
 ## Reading and observing peers
@@ -80,14 +79,60 @@ from private contacts and from currently usable routes. A discovery hub
 can pass on records without recommending their subjects or offering to
 relay point messages.
 
-For a known key, `node.p2p(key).node().getNodeInfo()` and
-`node.p2p(key).getIdentity()` read independent records. Either may be absent.
-The identity record describes the principal that owns it. Matching display
-names or advertised aliases do not establish a binding to another identity.
+Take one [component snapshot](../../convex-core/docs/LATTICE_APPLICATIONS.md#component-snapshots)
+at the common root to read both regions consistently. Given a `P2PNode node`
+and the two keys of interest, a reader can use the following views.
 
-An agent naming a node gives the node no authority to act on its behalf.
-See [nodes and identities](../README.md#nodes-and-identities) for how a
-single node can serve many agents.
+```java
+var root = node.getCursor().snapshot();
+var region = new P2PRegion(root.path(P2PLattice.KEY_P2P));
+var identities = new P2PIdentities(root.path(P2PLattice.KEY_ID));
+
+Map<AccountKey, NodeInfo> nodes = region.nodes();
+Map<AccountKey, IdentityInfo> publications = identities.publications();
+
+// For individual lookups, skip enumeration.
+NodeInfo ad = region.nodeInfo(nodeKey);
+IdentityInfo publication = identities.publication(principalKey);
+```
+
+Both maps are immutable. Lookups return null for absent or invalid entries.
+The views check the signature against the slot key and validate the
+record, including its signed 64-bit timestamp. A signed timestamp alone
+withdraws the publication. Its slot stays in the lattice to suppress older
+versions while retained. Discovery omits it. Raw working views such as
+`node.p2p(key).getIdentity()` can still see that record.
+
+`NodeInfo` exposes the node key, transports, points of presence, relay flag,
+regions, software type, version and timestamp. `IdentityInfo` exposes the
+owner, timestamp, optional name and metadata, listed keys in published order
+and the complete signed envelope. Check application metadata before use.
+The current direct-key format requires a `:nodes` vector on live publications,
+which can be empty. Older senders using `createIdentity` already provide it.
+Malformed records formerly admitted by the generic timestamp rule are
+ignored. The proposed expiry and DID owner rules remain open.
+
+Use `node.getCursor()` directly for live views. Each enumeration reads one
+immutable value. A region, individual identity or node record also supports
+`snapshot()`. Separate calls can capture different revisions.
+
+### Contacting a principal
+
+A principal can designate a shared venue to receive messages. The venue
+would declare its own operators. Its node advertisement can also name a
+relay in `:pops`. Keep all three statements separate as described in
+[CAD056](https://docs.convex.world/docs/cad/p2p_discovery#contact-points-and-node-operators).
+The existing `:nodes` list alone establishes neither an operator nor a
+preferred recipient. Never substitute the principal key for a missing contact.
+
+[PointOfPresenceTest](../src/test/java/convex/p2p/PointOfPresenceTest.java)
+uses an application-specific `:contact` in each principal's signed offer.
+The reader checks the named node's advertisement and sends to the chosen
+node key with `node.sendPrivateMessage(nodeKey, value)`. Routing can use a
+relay. The destination node can read the message. Protect principal-only
+content separately and check authority for each operation. A reply signed
+by the node establishes who sent it at the node level. It cannot establish
+that the principal signed the reply.
 
 On a live view, `setIdentity` writes signed data into the host's working state.
 On a draft, call `draft.sync()` to reconcile with its parent first. To publish
@@ -95,11 +140,7 @@ after a change, call `node.getNodeServer().getHost().sync()` or let the service'
 scheduled host sync do so. Otherwise a later unrelated publication can be the
 first time peers see the edit.
 
-`P2PRegion` and `P2PIdentities` support component views and forks. The validated
-NodeInfo index is internal. The public per-key getters expose maps, with no
-public enumeration of parsed records or subscription covering both records and
-routes. Owner verification covers the signed payload. Check application fields
-before using them, especially identity metadata.
+### Observing announcements and routes
 
 For the single propagation group assembled by `P2PNode`, an embedding can use
 the following operations.
