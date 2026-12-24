@@ -124,7 +124,9 @@ public final class DLFSDirectory extends ADLFSDrive<AVector<ACell>> {
 			cursor().updateAndGet(root -> {
 				var parent=requireParent(root,target);
 				var existing=existingChild(parent,target);
-				if (!condition.test(existing)) throw new UncheckedIOException(new ConditionFailedException(target.toString()));
+				if (!condition.test(existing)) {
+					throw new UncheckedIOException(new ConditionFailedException(target.toString(),existing==null));
+				}
 				if (DLFSNode.isDirectory(existing)) {
 					throw new UncheckedIOException(new FileSystemException(target.toString(),null,"Is a directory"));
 				}

@@ -119,6 +119,32 @@ public class DLFSInstallTest {
 		assertNull(fs.getNode(fs.getPath("/other")));
 	}
 
+	@Test public void fileConditionsReportTheEntryAtCommitEvenAfterAnotherWrite() throws IOException {
+		var fs=DLFS.createLocal();
+		var file=fs.getPath("/file");
+		var dir=fs.getPath("/dir");
+		Files.createDirectory(dir);
+		for (var condition:new DLFSCondition[]{DLFSCondition.ABSENT,DLFSCondition.REGULAR_FILE,
+				DLFSCondition.ABSENT_OR_REGULAR_FILE}) {
+			var failure=assertThrows(ConditionFailedException.class,() -> fs.install(dir,content(1),condition));
+			assertFalse(failure.wasAbsent());
+			assertTrue(Files.isDirectory(dir));
+		}
+		assertNull(fs.install(file,content(1),DLFSCondition.ABSENT_OR_REGULAR_FILE));
+		assertNotNull(fs.install(file,content(2),DLFSCondition.ABSENT_OR_REGULAR_FILE));
+		assertNotNull(fs.install(file,content(3),DLFSCondition.REGULAR_FILE));
+		try (var replace=fs.newWriter(file,DLFSCondition.REGULAR_FILE)) {
+			replace.write(4);
+			Files.delete(file);
+			var missing=assertThrows(ConditionFailedException.class,replace::commit);
+			assertNull(fs.install(file,content(5),DLFSCondition.ABSENT));
+			assertTrue(missing.wasAbsent());
+		}
+		var conflict=assertThrows(ConditionFailedException.class,() -> fs.install(file,content(6),DLFSCondition.ABSENT));
+		Files.delete(file);
+		assertFalse(conflict.wasAbsent());
+	}
+
 	@Test public void testConditionAcrossViews() throws IOException {
 		var cursor=Cursors.root(DLFSLattice.INSTANCE.zero());
 		DLFSLocal a=new DLFSLocal(DLFS.provider(),"a",cursor);

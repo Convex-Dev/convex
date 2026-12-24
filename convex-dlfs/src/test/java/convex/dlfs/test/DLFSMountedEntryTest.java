@@ -122,6 +122,11 @@ class DLFSMountedEntryTest {
 
 	@Test void fileForkEditsTheNodeAndCommitsOnlyCompletedWrites() throws Exception {
 		var drive=DLFSDrive.create(() -> CVMLong.ONE);
+		var missing=drive.resolve("missing").snapshot().fork();
+		try (var writer=missing.newWriter(DLFSCondition.REGULAR_FILE)) {
+			assertTrue(assertThrows(ConditionFailedException.class,writer::commit).wasAbsent());
+		}
+		assertFalse(missing.exists());
 		var file=drive.createFile("note");
 		file.setData(Blob.fromHex("ab"));
 		file.setMetadata(CVMLong.TWO);
@@ -140,7 +145,7 @@ class DLFSMountedEntryTest {
 		assertSame(edited,work.value());
 		try (var writer=work.newWriter(DLFSCondition.ABSENT)) {
 			writer.write(0);
-			assertThrows(ConditionFailedException.class,writer::commit);
+			assertFalse(assertThrows(ConditionFailedException.class,writer::commit).wasAbsent());
 		}
 		assertSame(edited,work.value());
 		try (var writer=work.newWriter(DLFSCondition.ANY)) {
@@ -304,11 +309,11 @@ class DLFSMountedEntryTest {
 			};
 			var owner=AKeyPair.createSeeded(194);
 			var signatures=new AtomicInteger();
-			var region=DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),persister,value -> {
+			var region=DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),persister,null,() -> CVMLong.ONE);
+			var draft=region.draftDrives(owner.getAccountKey(),value -> {
 				signatures.incrementAndGet();
 				return owner.signData(value);
-			},() -> CVMLong.ONE);
-			var draft=region.draftDrives(owner.getAccountKey());
+			});
 			var file=draft.component().createDrive("home").resolve("stream");
 			byte[] block=new byte[8192];
 			new Random(1).nextBytes(block);

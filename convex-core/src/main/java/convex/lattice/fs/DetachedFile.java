@@ -39,7 +39,7 @@ final class DetachedFile extends DLFSEntryComponent<AVector<ACell>> {
 	private AVector<ACell> install(ABlob data,DLFSCondition condition) {
 		var time=Utils.getCurrentTimestampCell();
 		return storage.getAndUpdate(file -> {
-			if (!condition.test(file)) throw new UncheckedIOException(new ConditionFailedException(null));
+			if (!condition.test(file)) throw new UncheckedIOException(new ConditionFailedException(null,file==null));
 			return DLFSNode.withData(file,data,time);
 		});
 	}

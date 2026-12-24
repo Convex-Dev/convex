@@ -243,10 +243,17 @@ itself does not advance that timestamp.
 ### Publishing Files
 
 `DLFileSystem.install(path, blob, condition)` publishes complete content in one
-atomic update of the drive root: readers see the old file or the new one, never part
-of either. The condition tests the file's current entry inside that update
-(`DLFSCondition.ANY`, `ABSENT`, `matching(entryHash)`, or any other test of the
-entry); if it fails, `ConditionFailedException` is thrown and nothing changes.
+atomic update of the drive root. Readers see the old file or the new one.
+The condition tests the current entry inside that update, at commit for a
+streamed write. Use `DLFSCondition.ABSENT` to create a new file,
+`REGULAR_FILE` to replace an existing file, or `ABSENT_OR_REGULAR_FILE`
+to allow either. All three reject a directory. `ANY` skips the precondition
+and reports a directory as a filesystem error. `matching(entryHash)` and
+custom predicates also run inside the update.
+
+A failed condition leaves the drive unchanged. Catch `ConditionFailedException`
+and use `wasAbsent()` to distinguish a missing entry from a conflicting entry
+at the failed check. A fresh lookup could already see another writer's edit.
 Install returns the entry it replaced, or null if it created the file. An existing
 entry keeps its metadata and unknown trailing fields, as CAD028 requires; the
 content is saved to the drive's store before the update, so a retry under contention
@@ -339,6 +346,13 @@ different component views of that working drive. Components retain the working
 root and region/owner/drive path in `DLFSLocation`; forks have distinct identities.
 Opaque cursor projections cannot infer aliases: lower-level adapters must retain
 and pass the same logical location when constructing views.
+
+For path comparisons across open handles use `sourceFs.localPath(target)`.
+It returns an absolute, normalised `DLPath` on the source handle, or null for
+an independent drive. The destination need not exist. Convert both paths to
+the same handle before testing equality or containment with `startsWith`.
+Keep the permissions and root restrictions of each original endpoint.
+Pass the original paths to `Files.move` or `Files.copy` directly.
 
 Moves from a read-only DLFS drive to another DLFS drive fail before creating
 or replacing the destination. Use `Files.copy` to recover historical contents.
@@ -991,6 +1005,24 @@ The default verifier requires the owner's `AccountKey` to match the signing key.
 Custom owner identities supply a verifier, for example one backed by a local DID
 resolver. The same bound rule checks incoming envelopes and locally produced
 signatures. The wire structure does not depend on how that authority is resolved.
+
+Keep one region per working root. A service that receives updates without
+a default signer can open each owner's registry with a signer scoped to
+that view.
+
+```java
+var region = DLFSRegion.connect(regionCursor, persister);
+var live = region.drives(owner, keyPair::signData);
+var draft = region.draftDrives(owner, keyPair::signData);
+draft.component().getOrCreateDrive("home").resolve("notes").setData(blob);
+draft.sync();
+```
+
+Repeated live openings of the same owner and drive share a working location,
+including through separate NIO handles. Each draft has its own location and
+keeps edits unsigned until a signature is requested or the wrapper publishes.
+The region retains its verifier, clock and persister. Supplying a signer here
+leaves the region's own authoring policy and other views unchanged.
 
 Live edits cross one `SignedCursor` at the owner's slot. Its signer is an explicit
 function, normally `keyPair::signData` for a single-key application. Incoming

@@ -111,7 +111,17 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 
 	/** Opens an unsigned drive-map view through this region's one signing boundary. */
 	public DLFSDrives drives(ACell owner) {
-		var drivesCursor=authoringCursor(owner,value -> signer==null?null:signer.apply(owner,value));
+		return drives(owner,value -> signer==null?null:signer.apply(owner,value));
+	}
+
+	/**
+	 * Open this owner's live registry with a signer scoped to the returned view.
+	 * All live views share the region's location and verifier. The region itself
+	 * retains its original signing policy, including when it only receives updates.
+	 */
+	public DLFSDrives drives(ACell owner,
+			Function<AHashMap<AString,AVector<ACell>>,SignedData<AHashMap<AString,AVector<ACell>>>> author) {
+		var drivesCursor=authoringCursor(owner,author);
 		return new DLFSDrives(drivesCursor,persister,location.child(owner),ownerDID(owner),clock,files,payloadReconciler);
 	}
 
@@ -124,7 +134,16 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 	 * or publish the reconciled registry into this region on sync.
 	 */
 	public SignedWrapper<AHashMap<AString,AVector<ACell>>,DLFSDrives> draftDrives(ACell owner) {
-		return draft(owner,value -> signer==null?null:signer.apply(owner,value),
+		return draftDrives(owner,value -> signer==null?null:signer.apply(owner,value));
+	}
+
+	/**
+	 * Open an independent unsigned draft with its own candidate signer. Only
+	 * requesting a signature or publishing the wrapper can invoke the signer.
+	 */
+	public SignedWrapper<AHashMap<AString,AVector<ACell>>,DLFSDrives> draftDrives(ACell owner,
+			Function<AHashMap<AString,AVector<ACell>>,SignedData<AHashMap<AString,AVector<ACell>>>> author) {
+		return draft(owner,author,
 			cursor -> new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),ownerDID(owner),clock,files,payloadReconciler));
 	}
 

@@ -79,7 +79,8 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	protected boolean isSameFile(DLPath first,DLPath second) throws IOException {
 		checkAccess(first);
 		second.getFileSystem().checkAccess(second);
-		return isSameDrive(second.getFileSystem()) && first.absoluteNormal().equals(localPath(second));
+		DLPath local=localPath(second);
+		return local!=null && first.absoluteNormal().equals(local);
 	}
 
 	/** Resolve a path in this mount, reusing the parsed names and normalised path. */
@@ -89,8 +90,20 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 		return path.absoluteNormal();
 	}
 
-	/** The caller has established that the other handle addresses the same drive. */
-	protected final DLPath localPath(DLPath path) {
+	/**
+	 * Return an absolute, normalised path on this handle, or null if the path
+	 * belongs to another working drive. Both handles must be open. No entry
+	 * lookup is needed, so a proposed destination can be compared with a source
+	 * or an authorised subtree before it exists. Permissions remain the caller's
+	 * responsibility.
+	 */
+	public final DLPath localPath(DLPath path) {
+		checkOpen();
+		var other=path.getFileSystem();
+		if (other!=this) {
+			other.checkOpen();
+			if (!isSameDrive(other)) return null;
+		}
 		return path.absoluteNormal().on(this);
 	}
 

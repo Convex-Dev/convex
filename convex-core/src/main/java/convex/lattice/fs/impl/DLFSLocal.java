@@ -8,7 +8,6 @@ import static convex.lattice.fs.impl.DLFSDirectory.resolveValidUnchecked;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.channels.SeekableByteChannel;
-import java.nio.file.ClosedFileSystemException;
 import java.nio.file.DirectoryStream.Filter;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
@@ -295,14 +294,12 @@ public class DLFSLocal extends DLFileSystem {
 
 	@Override
 	public void copy(DLPath source,DLPath target,boolean recursive,boolean replaceExisting,boolean copyAttributes) throws IOException {
-		checkOpen();
-		if (!target.getFileSystem().isOpen()) throw new ClosedFileSystemException();
-		if (!isSameDrive(target.getFileSystem())) {
+		DLPath dst=localPath(target);
+		if (dst==null) {
 			transfer(source,target,recursive,replaceExisting,false,copyAttributes);
 			return;
 		}
 		DLPath src=lookupPath(source);
-		DLPath dst=localPath(target);
 		if (src.getNameCount()==0) throw new FileSystemException(src.toString(),dst.toString(),"Cannot copy the DLFS root");
 		if (dst.getNameCount()==0) throw new FileAlreadyExistsException(dst.toString());
 
@@ -332,12 +329,12 @@ public class DLFSLocal extends DLFileSystem {
 		// A cross-drive move publishes the destination before deleting the
 		// source. Reject a known read-only source before either step.
 		if (isReadOnly()) throw new ReadOnlyFileSystemException();
-		if (!target.getFileSystem().isOpen()) throw new ClosedFileSystemException();
-		if (!isSameDrive(target.getFileSystem())) {
+		DLPath dst=localPath(target);
+		if (dst==null) {
 			transfer(source,target,true,replaceExisting,true,true);
 			return;
 		}
-		directory.move(lookupPath(source),localPath(target),replaceExisting);
+		directory.move(lookupPath(source),dst,replaceExisting);
 	}
 
 	/** Copies one immutable snapshot, then conditionally removes precisely that source. */

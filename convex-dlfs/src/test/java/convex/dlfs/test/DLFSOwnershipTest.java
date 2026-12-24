@@ -2,7 +2,10 @@ package convex.dlfs.test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.ClosedFileSystemException;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -43,6 +46,78 @@ public class DLFSOwnershipTest {
 
 	private static DLFSRegion author() {
 		return DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,ALICE::signData,CLOCK);
+	}
+
+	@Test void explicitAuthorsShareLiveLocationsWithoutGivingTheRelayASigner() throws Exception {
+		var region=DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,null,CLOCK);
+		var owner=ALICE.getAccountKey();
+		var alice=region.drives(owner,ALICE::signData);
+		var drive=alice.createDrive("home");
+		var first=drive.fileSystem();
+		var other=region.drives(owner,ALICE::signData).drive("home").fileSystem();
+		assertNotSame(first,other);
+		assertTrue(first.isSameDrive(other));
+		assertTrue(first.isSameDrive(region.drives(owner).drive("home").fileSystem()));
+		var dir=first.getPath("/docs");
+		Files.createDirectory(dir);
+		var source=first.getPath("/docs/before");
+		Files.writeString(source,"one");
+		var destination=other.getPath("docs/temp/../after");
+		assertNotEquals(dir,other.getPath("/docs"));
+		assertSame(dir,first.localPath(dir));
+		assertEquals(dir,first.localPath(other.getPath("/docs")));
+		assertTrue(first.localPath(destination).startsWith(dir));
+		assertEquals(first.getPath("/docs/after"),first.localPath(destination));
+		assertFalse(first.localPath(other.getPath("/docs/../outside")).startsWith(dir));
+		Files.move(source,destination,StandardCopyOption.ATOMIC_MOVE);
+		assertFalse(Files.exists(source));
+		assertEquals("one",Files.readString(destination));
+		assertEquals(CLOCK.get(),drive.timestamp());
+
+		var bob=region.drives(BOB.getAccountKey(),BOB::signData).createDrive("home");
+		for (var distinct:new DLFSDrive[]{bob,alice.createDrive("archive"),drive.fork(),drive.snapshot(),
+				region.fork().drives(owner,ALICE::signData).drive("home")}) {
+			assertFalse(first.isSameDrive(distinct.fileSystem()));
+			assertNull(first.localPath(distinct.fileSystem().getPath("/docs")));
+		}
+		assertThrows(AtomicMoveNotSupportedException.class,() ->
+			Files.move(destination,bob.fileSystem().getPath("/after"),StandardCopyOption.ATOMIC_MOVE));
+		var before=region.value();
+		assertThrows(IllegalStateException.class,() -> region.drives(owner).createDrive("unsigned"));
+		assertThrows(IllegalStateException.class,() -> region.drives(owner,BOB::signData).createDrive("wrong-key"));
+		assertSame(before,region.value());
+		other.close();
+		assertThrows(ClosedFileSystemException.class,() -> first.localPath(destination));
+		assertThrows(ClosedFileSystemException.class,() -> other.localPath(dir));
+	}
+
+	@Test void explicitDraftSignersUseTheRegionsVerifierAndIndependentWorkingLocations() throws Exception {
+		var owner=Strings.create("project");
+		var region=DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,
+			(id,key) -> owner.equals(id) && ALICE.getAccountKey().equals(key),null,CLOCK,30);
+		var live=region.drives(owner,ALICE::signData).createDrive("home");
+		var calls=new AtomicInteger();
+		var draft=region.draftDrives(owner,value -> {
+			calls.incrementAndGet();
+			return ALICE.signData(value);
+		});
+		var working=draft.component().drive("home");
+		var independent=region.draftDrives(owner,BOB::signData);
+		var other=independent.component().drive("home");
+		assertFalse(working.fileSystem().isSameDrive(live.fileSystem()));
+		assertFalse(working.fileSystem().isSameDrive(other.fileSystem()));
+		working.createFile("note").setMetadata(CVMLong.ONE);
+		assertEquals(CLOCK.get(),working.timestamp());
+		assertFalse(live.resolve("note").exists());
+		assertEquals(0,calls.get());
+		draft.sync();
+		assertEquals(1,calls.get());
+		assertTrue(live.resolve("note").exists());
+		assertFalse(other.resolve("note").exists());
+		other.createFile("private");
+		var before=region.value();
+		assertThrows(IllegalStateException.class,independent::signedValue);
+		assertSame(before,region.value());
 	}
 
 	/** A separate backup register can sign an entire drive record with its own timestamp. */
