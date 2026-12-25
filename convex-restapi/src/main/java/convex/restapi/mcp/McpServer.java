@@ -32,7 +32,6 @@ import convex.core.exceptions.ParseException;
 import convex.core.json.JSONReader;
 import convex.core.lang.RT;
 import convex.core.util.JSON;
-import convex.core.util.Utils;
 import convex.restapi.handler.HttpConnector;
 import convex.restapi.handler.RequestBody;
 import io.javalin.config.RoutesConfig;

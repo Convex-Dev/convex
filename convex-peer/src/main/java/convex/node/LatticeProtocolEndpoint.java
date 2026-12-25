@@ -20,7 +20,6 @@ import convex.api.Acquiror;
 import convex.api.Convex;
 import convex.core.ErrorCodes;
 import convex.core.Result;
-import convex.core.cpos.CPoSConstants;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;

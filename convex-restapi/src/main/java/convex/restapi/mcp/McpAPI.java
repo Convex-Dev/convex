@@ -59,7 +59,6 @@ import convex.core.lang.RT;
 import convex.core.lang.Reader;
 import convex.core.util.Cleanup;
 import convex.core.util.JSON;
-import convex.core.util.Utils;
 import convex.restapi.PreparedTransaction;
 import convex.restapi.RESTServer;
 import convex.restapi.SeedTransport;
