@@ -13,6 +13,7 @@ import java.net.Socket;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -36,6 +37,7 @@ import convex.core.message.AConnection;
 import convex.core.message.Message;
 import convex.core.message.MessageTag;
 import convex.core.store.NullStore;
+import io.netty.channel.SingleThreadEventLoop;
 import io.netty.channel.embedded.EmbeddedChannel;
 
 @Execution(ExecutionMode.CONCURRENT)
@@ -84,6 +86,47 @@ public class NettyServerTest {
 			} finally {
 				probed.countDown();
 			}
+		}
+	}
+
+	/**
+	 * A server stops cleanly while another server, sharing the event loop, has just
+	 * accepted one connection and has a second waiting.
+	 */
+	@Test public void testStopAcceptingWhileOtherServerAccepts() throws Exception {
+		try (NettyServer busy=new NettyServer(0); NettyServer server=new NettyServer(0);
+				Socket first=new Socket(); Socket second=new Socket()) {
+			busy.launch();
+			server.launch();
+			InetSocketAddress address=new InetSocketAddress(InetAddress.getLoopbackAddress(),busy.getPort());
+			FutureTask<Void> stop=new FutureTask<>(server::stopAccepting,null);
+			Thread stopper=new Thread(stop);
+			CompletableFuture<Void> staged=new CompletableFuture<>();
+			SingleThreadEventLoop loop=(SingleThreadEventLoop) NettyServer.getEventLoopGroup().next();
+			loop.execute(() -> {
+				try {
+					first.connect(address,2_000);
+				} catch (Throwable e) {
+					staged.completeExceptionally(e);
+					return;
+				}
+				// Queued at the end of this pass, so it runs in the next one, after that
+				// pass has accepted the first connection
+				loop.executeAfterEventLoopIteration(() -> loop.execute(() -> {
+					try {
+						second.connect(address,2_000);
+						stopper.start();
+						// Holds the pass until the stop waits on the loop, so the close runs in it
+						long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+						while (stopper.getState()!=Thread.State.WAITING && System.nanoTime()<deadline) Thread.onSpinWait();
+						staged.complete(null);
+					} catch (Throwable e) {
+						staged.completeExceptionally(e);
+					}
+				}));
+			});
+			staged.get(20,TimeUnit.SECONDS);
+			stop.get(10,TimeUnit.SECONDS);
 		}
 	}
 
