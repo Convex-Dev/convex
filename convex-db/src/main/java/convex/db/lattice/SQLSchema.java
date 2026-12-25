@@ -219,11 +219,13 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 	 *
 	 * @throws IllegalArgumentException if the value has no key encoding
 	 */
-	private static ABlob toWriteKey(ACell key) {
+	private static ABlob toWriteKey(AVector<ACell> row) {
+		if (row == null || row.isEmpty()) throw new InvalidRowException("Missing primary key column");
+		ACell key = row.get(0);
 		ABlob blob = toKey(key);
 		if (blob == null) {
 			String type = (key == null) ? "null" : (key instanceof AInteger) ? "integer beyond 64 bits" : key.getClass().getSimpleName();
-			throw new IllegalArgumentException("Unsupported primary key type: " + type);
+			throw new InvalidRowException("Unsupported primary key type: " + type, key instanceof AInteger);
 		}
 		return blob;
 	}
@@ -373,7 +375,7 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 	public boolean insert(AString tableName, AVector<ACell> row) {
 		SQLTable table = getLiveTable(tableName);
 		if (table == null) return false;
-		ABlob pk = toWriteKey(row.get(0));
+		ABlob pk = toWriteKey(row);
 		return table.insertRow(pk, row);
 	}
 
@@ -414,7 +416,7 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 	/** Rows with their primary keys encoded. */
 	private static java.util.List<SQLTable.Row> keyed(Iterable<AVector<ACell>> rows) {
 		java.util.List<SQLTable.Row> keyed = new java.util.ArrayList<>();
-		for (AVector<ACell> row : rows) keyed.add(new SQLTable.Row(toWriteKey(row.get(0)), row));
+		for (AVector<ACell> row : rows) keyed.add(new SQLTable.Row(toWriteKey(row), row));
 		return keyed;
 	}
 

@@ -17,6 +17,14 @@ without a declared type, or declared explicitly as `ANY`, remains untyped. Synta
 the parser does not recognise, such as an `INTERVAL` column declaration, still
 reports a syntax error (`42601`). Existing stored schemas are unchanged.
 
+The standard table checks row width, primary key encoding and version 0 cell
+types on local writes, including Java batch writes. Supply CVM values of the
+declared types. A failed batch changes no rows. Replication can still bring
+in a row written against another schema. Native access through
+`SQLSchema.selectByKey` or `selectAll` preserves those cells for inspection.
+Both keyed and scanned SQL reads report incompatible rows as data errors
+(`22000`, or `22003` for a numeric range error).
+
 Binary values can be supplied as SQL hex literals, such as `X'CAFE'` (the two
 bytes `CA FE`), or JDBC `PreparedStatement.setBytes` parameters. Both are stored
 as blobs, including in `ANY` columns. `X''` is an empty blob, distinct from SQL

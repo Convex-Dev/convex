@@ -17,8 +17,13 @@ import org.apache.calcite.sql.validate.SqlValidatorException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import convex.core.data.Blob;
+import convex.core.data.Strings;
+import convex.core.data.Vectors;
+import convex.core.data.prim.CVMLong;
 import convex.db.ConvexDB;
 import convex.db.lattice.RowLWW;
+import convex.db.lattice.SQLRow;
 
 class JdbcErrorsTest {
 	@Test
@@ -60,9 +65,14 @@ class JdbcErrorsTest {
 				try (ResultSet r = p.executeQuery()) { assertTrue(r.next()); assertEquals(5, r.getInt(1)); }
 			}
 			s.execute("CREATE TABLE nums (id INTEGER, v INTEGER)");
-			db.database("errors").tables().insert("NUMS", 1L, BigInteger.ONE.shiftLeft(70));
+			var database = db.database("errors");
+			database.mergeAt(SQLRow.create(Vectors.of(1L, BigInteger.ONE.shiftLeft(70)), CVMLong.MAX_VALUE),
+					ConvexDB.KEY_TABLES, Strings.create("NUMS"), CVMLong.ONE, Blob.fromHex("0000000000000001"));
 			state("22003", () -> consume(s, "SELECT v FROM nums"));
 			state("22003", () -> consume(s, "SELECT id FROM nums WHERE CAST(v AS INTEGER) > 0"));
+			database.mergeAt(SQLRow.create(Vectors.of(3L, 99L), CVMLong.MAX_VALUE),
+					ConvexDB.KEY_TABLES, Strings.create("T"), CVMLong.ONE, Blob.fromHex("0000000000000003"));
+			state("22000", () -> consume(s, "SELECT v FROM t WHERE id = 3"));
 		}
 	}
 

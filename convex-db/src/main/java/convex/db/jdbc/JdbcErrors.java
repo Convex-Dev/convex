@@ -28,6 +28,7 @@ import org.apache.calcite.sql.validate.SqlValidatorException;
 
 import convex.db.calcite.ConvexDdlExecutor;
 import convex.db.calcite.ConvexSqlValidation;
+import convex.db.lattice.InvalidRowException;
 import convex.lattice.cursor.ReadOnlyCursorException;
 
 /** SQL access checks and error translation, including lazy result fetching. */
@@ -161,6 +162,7 @@ final class JdbcErrors {
 			if (cause instanceof SQLException sql && sql.getSQLState() != null) return preserveBatch(failure, sql);
 			if (cause instanceof SqlParseException) state = "42601";
 			else if (cause instanceof ReadOnlyCursorException) state = "25006";
+			else if (cause instanceof InvalidRowException row) state = row.isOutOfRange() ? "22003" : "22000";
 			else if (cause instanceof ConvexSqlValidation.ClassifiedValidationException classified && state == null) {
 				state = classified.getSQLState();
 			} else if (cause instanceof SqlValidatorException && state == null) state = "42000";

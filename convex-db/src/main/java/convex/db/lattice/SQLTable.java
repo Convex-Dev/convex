@@ -7,10 +7,14 @@ import java.util.function.Supplier;
 
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
+import convex.core.data.AMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Index;
 import convex.core.data.Vectors;
+import convex.core.data.prim.AInteger;
+import convex.core.data.prim.CVMBool;
+import convex.core.data.prim.CVMDouble;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.ALatticeComponent;
 import convex.lattice.cursor.AForkableCursor;
@@ -212,7 +216,7 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	/** Logical type of one stored column definition, independent of its JDBC presentation. */
 	public static TableView.ColumnType columnType(AVector<ACell> column, long version) {
 		if (!isSupportedVersion(version)) throw new IllegalArgumentException("Unsupported table format version " + version);
-		String name = column.get(1) == null ? "ANY" : column.get(1).toString();
+		String name = column.count() < 2 || column.get(1) == null ? "ANY" : column.get(1).toString();
 		int precision = column.count() > 2 && column.get(2) instanceof CVMLong p ? (int) p.longValue() : -1;
 		int scale = column.count() > 3 && column.get(3) instanceof CVMLong s ? (int) s.longValue() : -1;
 		return new Column(name, precision, scale);
@@ -243,6 +247,40 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 		return new ReadView(binding, (Index<ABlob, AVector<ACell>>) state.get(POS_ROWS), rowCount(state));
 	}
 
+	// CAD039 version 0. Check at the local write and logical read boundaries.
+	// Merging and native access to the original cells must stay lossless.
+	private static AVector<ACell> checked(TableView.ColumnType[] types, ABlob key, AVector<ACell> values) {
+		if (values == null || types.length == 0 || values.count() != types.length) {
+			throw new InvalidRowException("Expected a row of " + types.length + " columns");
+		}
+		if (key == null || !key.equals(SQLSchema.toKey(values.get(0)))) {
+			throw new InvalidRowException("Row primary key does not match its index key");
+		}
+		for (int i = 0; i < types.length; i++) {
+			ACell value = values.get(i);
+			if (value == null) continue;
+			String type = types[i].typeName();
+			boolean valid = switch (type) {
+				case "ANY" -> true;
+				case "BIGINT" -> value instanceof AInteger;
+				case "INTEGER", "TIMESTAMP" -> {
+					if (value instanceof AInteger n && !n.isLong()) {
+						throw new InvalidRowException(type + " out of range in column " + (i + 1), true);
+					}
+					yield value instanceof AInteger;
+				}
+				case "DOUBLE", "DECIMAL" -> value instanceof CVMDouble;
+				case "CHAR", "VARCHAR" -> value instanceof AString;
+				case "BOOLEAN" -> value instanceof CVMBool;
+				case "VARBINARY", "BLOB" -> value instanceof ABlob;
+				case "JSON" -> value instanceof AMap || value instanceof AString;
+				default -> false;
+			};
+			if (!valid) throw new InvalidRowException("Expected " + type + " in column " + (i + 1));
+		}
+		return values;
+	}
+
 	private record ReadView(SQLTable.Binding definition, Index<ABlob, AVector<ACell>> rows, long count)
 			implements TableView.Keyed {
 		@Override public SQLTable.Binding getBinding() { return definition; }
@@ -251,14 +289,16 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 		@Override
 		public void forEachRow(Consumer<AVector<ACell>> action) {
 			if (rows == null) return;
+			var types = definition.columnTypes();
 			rows.forEach((key, row) -> {
-				if (SQLRow.isLive(row)) action.accept(SQLRow.getValues(row));
+				if (SQLRow.isLive(row)) action.accept(checked(types, key, SQLRow.getValues(row)));
 			});
 		}
 
 		@Override
 		public AVector<ACell> selectByKey(ACell key) {
-			return SQLSchema.selectByKey(rows, key);
+			var values = SQLSchema.selectByKey(rows, key);
+			return values == null ? null : checked(definition.columnTypes(), SQLSchema.toKey(key), values);
 		}
 	}
 
@@ -421,7 +461,9 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 				}
 			}
 			long liveCount = getLiveCount(state);
+			var types = binding(state).columnTypes();
 			for (Row row : rows) {
+				checked(types, row.key(), row.values());
 				// Count the rows this write makes live
 				AVector<ACell> existing = index.get(row.key());
 				if (existing == null || !SQLRow.isLive(existing)) liveCount++;
