@@ -10,7 +10,6 @@ import java.util.Random;
 import convex.core.cvm.CVMEncoder;
 import convex.core.data.ACell;
 import convex.core.data.Blob;
-import convex.core.data.Format;
 import convex.core.data.Hash;
 import convex.core.data.Ref;
 import convex.core.data.prim.CVMLong;

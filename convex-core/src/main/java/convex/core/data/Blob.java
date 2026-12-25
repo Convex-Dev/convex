@@ -5,7 +5,6 @@ import java.util.Arrays;
 import java.util.Random;
 
 import convex.core.data.type.Types;
-import convex.core.exceptions.BadFormatException;
 import convex.core.util.ErrorMessages;
 import convex.core.util.Utils;
 

@@ -12,7 +12,6 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
-import convex.core.data.prim.CVMLong;
 import convex.etch.EtchStore;
 import convex.lattice.Lattice;
 import convex.lattice.cursor.Cursors;

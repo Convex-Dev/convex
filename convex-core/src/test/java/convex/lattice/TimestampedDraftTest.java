@@ -11,7 +11,6 @@ import org.junit.jupiter.api.Test;
 
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
-import convex.core.data.AHashMap;
 import convex.core.data.ASet;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;

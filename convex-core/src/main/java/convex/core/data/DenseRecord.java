@@ -6,7 +6,6 @@ import convex.core.cvm.RecordFormat;
 import convex.core.data.prim.CVMLong;
 import convex.core.data.type.AType;
 import convex.core.data.type.Types;
-import convex.core.exceptions.BadFormatException;
 import convex.core.exceptions.InvalidDataException;
 
 public class DenseRecord extends ACAD3Record {
