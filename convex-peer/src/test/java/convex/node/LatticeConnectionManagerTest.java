@@ -184,6 +184,48 @@ public class LatticeConnectionManagerTest {
 		assertEquals(5,manager.getConnectionCount());
 	}
 
+	/** A peer the operator named at an address is dialled only there, whatever discovery lists and in either order. */
+	@Test public void testDiscoveryNeverReplacesAnOperatorAddress() {
+		manager.setPeerTargets(0,0);
+		AVector<AString> given=Vectors.of(Strings.create("tcp://localhost:9"));
+		AVector<AString> listed=Vectors.of(Strings.create("tcp://localhost:2"));
+
+		AccountKey first=AKeyPair.createSeeded(100).getAccountKey();
+		manager.connectPeer(first,new InetSocketAddress("localhost",9));
+		assertTrue(manager.updateDiscoveredPeer(first,listed,5));
+		assertEquals(given,manager.getDesiredPeers().get(first).transports,"address, then record");
+		assertTrue(manager.updateDiscoveredPeer(first,Vectors.empty(),6));
+		assertEquals(given,manager.getDesiredPeers().get(first).transports,"a record with nothing to dial");
+
+		AccountKey second=candidate(101);
+		manager.connectPeer(second,new InetSocketAddress("localhost",9));
+		assertTrue(manager.updateDiscoveredPeer(second,listed,7));
+		assertEquals(given,manager.getDesiredPeers().get(second).transports,"record, address, then a newer record");
+
+		// Each is dialled where the operator said, and again there once its route goes
+		fill(2);
+		assertEquals(URI.create("tcp://localhost:9"),manager.dialled.get(first));
+		assertEquals(URI.create("tcp://localhost:9"),manager.dialled.get(second));
+		manager.dialled.clear();
+		((StubPeer)manager.getConnection(first)).connected=false;
+		assertTrue(manager.updateDiscoveredPeer(first,listed,8));
+		// The lost route is noticed and backs off before the peer is dialled again
+		manager.maintainConnections();
+		now.addAndGet(LatticeConnectionManager.MAX_BACKOFF_MS);
+		fill(2);
+		assertEquals(URI.create("tcp://localhost:9"),manager.dialled.get(first));
+
+		// Released, the peer is a candidate where discovery lists it
+		manager.releasePeer(first);
+		assertEquals(listed,manager.getDesiredPeers().get(first).transports);
+
+		// A peer named by key alone still takes its address from discovery
+		AccountKey unaddressed=AKeyPair.createSeeded(102).getAccountKey();
+		manager.addPeer(unaddressed);
+		assertTrue(manager.updateDiscoveredPeer(unaddressed,listed,1));
+		assertEquals(listed,manager.getDesiredPeers().get(unaddressed).transports);
+	}
+
 	/** A seed named explicitly is released once other peers fill the ambient slots. */
 	@Test public void testExplicitPeerIsReleasedOnceOthersMeetTheAmbientTarget() {
 		manager.setPeerTargets(2,0);
@@ -1057,6 +1099,18 @@ public class LatticeConnectionManagerTest {
 		assertTrue(manager.dials.isEmpty() && manager.endpointDials.isEmpty(),"not redialled");
 	}
 
+	/** An endpoint is dialled as the operator's own unless its target says it was located for the peer. */
+	@Test public void testOnlyALocatedTargetIsDialledAsAFoundAddress() {
+		manager.setKeyPair(AKeyPair.createSeeded(200));
+		AVector<AccountKey> keys=Vectors.of(AKeyPair.createSeeded(201).getAccountKey());
+		URI written=URI.create("tcp://localhost:1"),found=URI.create("tcp://localhost:2"),bare=URI.create("tcp://localhost:3");
+		manager.connectPeer(new PeerTarget(Strings.create("written"),keys,Vectors.of(Strings.create(written.toString()))));
+		manager.connectPeer(new PeerTarget(Strings.create("found"),keys,Vectors.of(Strings.create(found.toString())),true));
+		manager.connectPeer(bare);
+		manager.maintainConnections();
+		assertEquals(Map.of(written,false,found,true,bare,false),manager.located);
+	}
+
 	/** A target listing several keys learns the key first and admits only one it lists. */
 	@Test public void testTargetAdmitsOnlyAKeyItLists() {
 		manager.setKeyPair(AKeyPair.createSeeded(200));
@@ -1210,6 +1264,10 @@ public class LatticeConnectionManagerTest {
 	private static class TestManager extends LatticeConnectionManager {
 		final Map<AccountKey,CompletableFuture<Convex>> dials=new LinkedHashMap<>();
 		final Map<URI,CompletableFuture<Convex>> endpointDials=new LinkedHashMap<>();
+		/** Whether each endpoint was last dialled as one located for its peer, not written by the operator. */
+		final Map<URI,Boolean> located=new HashMap<>();
+		/** The endpoint each peer was last dialled at. */
+		final Map<AccountKey,URI> dialled=new HashMap<>();
 		final Map<Object,CompletableFuture<Void>> probes=new HashMap<>();
 		int openCount;
 		boolean respond=true;
@@ -1219,10 +1277,12 @@ public class LatticeConnectionManagerTest {
 		@Override CompletableFuture<Convex> openPeer(DesiredPeer peer) {
 			openCount++;
 			CompletableFuture<Convex> future=new CompletableFuture<>();
+			dialled.put(peer.peerKey,resolveTransport(peer));
 			dials.put(peer.peerKey,future);
 			return future;
 		}
-		@Override CompletableFuture<Convex> openEndpoint(URI endpoint) {
+		@Override CompletableFuture<Convex> openEndpoint(URI endpoint,boolean located) {
+			this.located.put(endpoint,located);
 			CompletableFuture<Convex> future=new CompletableFuture<>();
 			endpointDials.put(endpoint,future);
 			return future;

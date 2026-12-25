@@ -169,6 +169,22 @@ public class TLSTransportTest {
 		}
 	}
 
+	/** With a lookup choosing the address, TLS still verifies the certificate against the endpoint's host name. */
+	@Test
+	public void hostnameIsVerifiedWhenALookupChoosesTheAddress() throws Exception {
+		try (NettyServer server=new NettyServer(0)) {
+			server.setSSLContext(serverContext);
+			server.launch();
+			Transports.HostLookup loopback=host -> java.net.InetAddress.getByAddress(new byte[] {127,0,0,1});
+			try (Convex client=ConvexRemote.connect(endpoint(server.getPort()),Transports.tls(clientContext,loopback))) {
+				assertFalse(client.querySync(":healthy").isError());
+			}
+			// The same server under a name its certificate does not carry
+			assertThrows(IOException.class,() -> ConvexRemote.connect(
+				URI.create("tls://other.invalid:"+server.getPort()),Transports.tls(clientContext,loopback)));
+		}
+	}
+
 	@Test
 	public void tlsNeverFallsBackToPlaintext() throws Exception {
 		try (NettyServer server=new NettyServer(0)) {

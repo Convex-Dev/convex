@@ -47,6 +47,42 @@ public class TransportsTest {
 		assertThrows(IllegalArgumentException.class,() -> Transports.endpoint("tcp://user@localhost:1"));
 	}
 
+	/**
+	 * A transport given a lookup connects to the address it returns and looks the host
+	 * up nowhere else, so a name whose answer changes cannot lead elsewhere.
+	 */
+	@Test
+	public void lookupDecidesTheAddressDialled() throws Exception {
+		try (NettyServer server=new NettyServer(0)) {
+			server.launch();
+			// A name no resolver knows: only the lookup's answer can reach the server
+			URI endpoint=URI.create("tcp://peer.invalid:"+server.getPort());
+			AtomicInteger lookups=new AtomicInteger();
+			Transports.HostLookup lookup=host -> {
+				assertEquals("peer.invalid",host);
+				if (lookups.getAndIncrement()>0) throw new java.io.IOException("looked up again");
+				return java.net.InetAddress.getByAddress(host,new byte[] {127,0,0,1});
+			};
+			try (ConvexRemote client=ConvexRemote.connect(endpoint,Transports.forEndpoint(endpoint,null,lookup))) {
+				assertTrue(client.isConnected());
+				assertTrue(client.getHostAddress().getAddress().isLoopbackAddress());
+			}
+			assertEquals(1,lookups.get());
+
+			// The address keeps the endpoint's name, which TLS verifies
+			InetSocketAddress address=Transports.socketAddress(endpoint,"tcp",
+				host -> java.net.InetAddress.getByAddress(host,new byte[] {127,0,0,1}));
+			assertEquals("peer.invalid",address.getHostString());
+			assertFalse(address.isUnresolved());
+
+			// A lookup that refuses the host opens no connection
+			Transports.HostLookup refusing=host -> { throw new java.io.IOException("refused"); };
+			assertThrows(java.io.IOException.class,
+				() -> ConvexRemote.connect(endpoint,Transports.forEndpoint(endpoint,null,refusing)));
+			assertSame(Transports.TCP,Transports.forEndpoint(endpoint,null,null));
+		}
+	}
+
 	/** An operator names a peer by a TCP or TLS endpoint, with the default port if none; a DID is not read as a host. */
 	@Test
 	public void peerEndpointsNeedATransportAndTakeTheDefaultPort() {

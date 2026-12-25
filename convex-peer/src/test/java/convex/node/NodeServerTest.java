@@ -1715,6 +1715,11 @@ public class NodeServerTest {
 		assertNotNull(NodeConfig.validatePublicURL("tcp://localhost:18888", false));
 		assertNotNull(NodeConfig.validatePublicURL("tcp://127.0.0.1:18888", false));
 		assertNotNull(NodeConfig.validatePublicURL("tcp://[::1]:18888", false));
+		// Rejected: loopback written as a whole number, a root-qualified name or an IPv4-mapped address
+		assertNotNull(NodeConfig.validatePublicURL("tcp://2130706433:18888", false));
+		assertNotNull(NodeConfig.validatePublicURL("tcp://localhost.:18888", false));
+		assertNotNull(NodeConfig.validatePublicURL("tcp://[::ffff:127.0.0.1]:18888", false));
+		assertNotNull(NodeConfig.validatePublicURL("tcp://127.1:18888", false));
 		// Rejected: RFC1918 private ranges
 		assertNotNull(NodeConfig.validatePublicURL("tcp://10.1.2.3:18888", false));
 		assertNotNull(NodeConfig.validatePublicURL("tcp://172.20.0.1:18888", false));
@@ -1734,6 +1739,42 @@ public class NodeServerTest {
 		assertNull(NodeConfig.validatePublicURL("tcp://localhost:18888", true));
 		assertNull(NodeConfig.validatePublicURL("tcp://192.168.1.1:18888", true));
 		assertNotNull(NodeConfig.validatePublicURL("tcp://peer.example.com", true)); // still missing port
+	}
+
+	/**
+	 * A host is resolved once to an address that may be dialled unasked: never a private
+	 * one, whatever name or spelling leads to it.
+	 */
+	@Test
+	public void testPublicAddressResolution() throws Exception {
+		java.net.InetAddress open=java.net.InetAddress.getByAddress("peer.example",new byte[] {93,(byte)184,(byte)216,34});
+		java.net.InetAddress loopback=java.net.InetAddress.getByAddress("peer.example",new byte[] {127,0,0,1});
+		java.net.InetAddress lan=java.net.InetAddress.getByAddress("peer.example",new byte[] {(byte)192,(byte)168,1,1});
+
+		// Literals, as the JDK reads them without a lookup
+		for (String host:new String[] {"127.0.0.1","127.1","2130706433","10.0.0.5","172.20.0.1","192.168.1.1",
+				"169.254.169.254","0.0.0.0","0","[::1]","[::ffff:127.0.0.1]","[fc00::1]","[fe80::1]"}) {
+			assertThrows(java.io.IOException.class,() -> NodeConfig.publicAddress(host),host);
+		}
+		assertEquals("93.184.216.34",NodeConfig.publicAddress("93.184.216.34").getHostAddress());
+
+		// A name is judged by where it leads, and keeps its name for TLS
+		assertThrows(java.io.IOException.class,
+			() -> NodeConfig.publicAddress("peer.example",host -> new java.net.InetAddress[] {loopback}));
+		assertThrows(java.io.IOException.class,
+			() -> NodeConfig.publicAddress("peer.example",host -> new java.net.InetAddress[] {lan,loopback}));
+		java.net.InetAddress chosen=NodeConfig.publicAddress("peer.example",host -> new java.net.InetAddress[] {open});
+		assertSame(open,chosen);
+		assertEquals("peer.example",chosen.getHostName());
+
+		// A name with public and private addresses is dialled only at a public one
+		assertSame(open,NodeConfig.publicAddress("peer.example",host -> new java.net.InetAddress[] {loopback,open,lan}));
+
+		// A name whose answer changes is looked up once, so the address checked is the address returned
+		java.util.concurrent.atomic.AtomicInteger lookups=new java.util.concurrent.atomic.AtomicInteger();
+		NodeConfig.Lookup changing=host -> new java.net.InetAddress[] {(lookups.getAndIncrement()==0)?open:loopback};
+		assertSame(open,NodeConfig.publicAddress("peer.example",changing));
+		assertEquals(1,lookups.get());
 	}
 
 	@Test

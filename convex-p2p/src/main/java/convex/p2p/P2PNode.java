@@ -216,6 +216,8 @@ public class P2PNode implements Closeable {
 		NodeRegistry registry=application.registry();
 		NodeDirectory directory=application.directory();
 		LatticeConnectionManager manager=propagator.getConnectionManager();
+		// An address the operator did not give is dialled only where it resolves to a public one
+		if (!config.isAllowPrivateURL()) manager.setFoundAddressLookup(NodeConfig::publicAddress);
 		registry.setMaxRecords(maxNodeRecords(config));
 		// Named nodes, nodes with an authenticated route or one being authenticated, and
 		// Points of Presence keep their records
@@ -1059,7 +1061,7 @@ public class P2PNode implements Closeable {
 			running.incrementAndGet();
 			CompletableFuture<Convex> connecting;
 			try {
-				connecting=network.connectPeer(propagator,name);
+				connecting=seed?network.connectPeer(propagator,name):connectKnown(name);
 			} catch (RuntimeException e) {
 				connecting=CompletableFuture.failedFuture(e);
 			}
@@ -1132,6 +1134,13 @@ public class P2PNode implements Closeable {
 		}
 	}
 
+	/** Connects once to a node at the address this node recorded for it, which its operator did not write. */
+	private CompletableFuture<Convex> connectKnown(PeerName node) {
+		PeerTarget target=new PeerTarget(Strings.create(node.toString()),Vectors.of(node.key()),
+			Vectors.of(Strings.create(node.uri().toString())),true);
+		return permitted(target).thenCompose(propagator.getConnectionManager()::connectPeer);
+	}
+
 	/** Releases a seed this node reached, unless the operator named it; it stays a candidate where this node knows it. */
 	private void releaseSeed(AccountKey key) {
 		if (named.contains(key)) return;
@@ -1185,7 +1194,7 @@ public class P2PNode implements Closeable {
 			return CompletableFuture.failedFuture(
 				new PeerRefusedException("Every address of peer "+target.name()+" is blocked"));
 		}
-		return CompletableFuture.completedFuture(new PeerTarget(target.name(),keys,endpoints));
+		return CompletableFuture.completedFuture(new PeerTarget(target.name(),keys,endpoints,target.located()));
 	}
 
 	/**

@@ -284,8 +284,9 @@ public class NettyServer extends AServer {
 			SelectionKey key=isRegistered() ? registration().attachment() : null;
 			super.doClose();
 			// Drops the cancelled key, which closes the socket. Other channels found ready
-			// here stay ready, so the loop's next select finds them again.
-			if (key!=null) key.selector().selectNow();
+			// here stay ready, so the loop's next select finds them again. The action keeps
+			// them out of Netty's selected-key set, which fails if added to between selects.
+			if (key!=null) key.selector().selectNow(ready -> {});
 		}
 	}
 

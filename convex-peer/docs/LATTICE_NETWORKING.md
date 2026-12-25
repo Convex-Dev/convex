@@ -712,7 +712,9 @@ and inbound route upgrades do not depend on it. The independent soft targets
 ambient incumbents, samples replacements, and prioritises the most recently used
 active peers for two minutes. Explicit `connectPeer`/`addPeer` intent survives
 discovery metadata updates and may exceed these targets until `removePeer`, or until
-`releasePeer` withdraws it: that closes the route this node opened, keeps any route
+`releasePeer` withdraws it. A peer named with an address is dialled only there:
+discovery supplies the address only of a peer named by key alone. `releasePeer`
+closes the route this node opened, keeps any route
 the peer opened, and leaves the peer a candidate only if discovery lists it.
 `releasePeer(key, true)` instead keeps a route this node holds to the peer, which
 becomes an ordinary candidate filling an ambient slot like any other route; a peer
