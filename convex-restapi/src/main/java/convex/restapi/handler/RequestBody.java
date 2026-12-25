@@ -159,8 +159,8 @@ public final class RequestBody {
 	 * unread bytes remain (or are declared via {@code Content-Length}), the response is
 	 * marked {@code Connection: close} for RFC 9112 §9.6 staged teardown when
 	 * {@link #installStagedClose(JavalinConfig)} or {@link #installDrain(JavalinConfig)}
-	 * is installed. Does nothing for a request that offered {@code Expect: 100-continue}
-	 * or has no unread body. An I/O failure ends the read and is not thrown.
+	 * is installed. Does nothing for a request with no unread body, or an HTTP/1.1 request
+	 * that offered {@code Expect: 100-continue}. An I/O failure ends the read and is not thrown.
 	 *
 	 * @param ctx Request context
 	 * @param maxUnreadBytes Most unread bytes of the body to discard
@@ -168,9 +168,11 @@ public final class RequestBody {
 	public static void discardRest(Context ctx, long maxUnreadBytes) {
 		boolean http2="HTTP/2.0".equalsIgnoreCase(ctx.req().getProtocol());
 
-		// Such a client sends its body only when invited, and reading would invite it
+		// Such a client sends its body only when invited, and reading would invite it. On
+		// HTTP/2 the body is read anyway: Jetty cancels a stream whose body is unfinished
+		// when the response completes, and a client may see the cancellation, not the response
 		String expect=ctx.header("Expect");
-		if ((expect!=null)&&expect.toLowerCase(Locale.ROOT).contains("100-continue")) return;
+		if (!http2&&(expect!=null)&&expect.toLowerCase(Locale.ROOT).contains("100-continue")) return;
 
 		long contentLength=ctx.req().getContentLengthLong();
 		if (contentLength==0) return;
