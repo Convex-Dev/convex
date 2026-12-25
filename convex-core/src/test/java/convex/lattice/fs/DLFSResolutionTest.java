@@ -28,6 +28,36 @@ import convex.core.data.prim.CVMLong;
 class DLFSResolutionTest {
 	private static final AString MOUNT=Strings.create("mount");
 
+	@Test void aPathAndItsRelativeNamesAreDistinctUntilResolved() throws IOException {
+		try (var fs=DLFS.create()) {
+			var absolute=fs.getPath("/docs/note");
+			var relative=fs.getPath("docs/note");
+			assertNotEquals(absolute,relative);
+			assertNotEquals(0,absolute.compareTo(relative));
+			assertFalse(absolute.equals((DLPath)null));
+			assertEquals(absolute,relative.toAbsolutePath());
+			assertEquals(absolute,fs.localPath(relative));
+			assertNotEquals(fs.getRoot(),fs.getEmptyPath());
+		}
+	}
+
+	@Test void suffixesMatchTrailingNamesAndAnAbsoluteSuffixRequiresTheWholePath() throws IOException {
+		try (var fs=DLFS.create();var other=DLFS.create()) {
+			var path=fs.getPath("/docs/drafts/note");
+			assertTrue(path.endsWith("note"));
+			assertTrue(path.endsWith(fs.getPath("drafts/note")));
+			assertTrue(path.endsWith("/docs/drafts/note"));
+			assertFalse(path.endsWith("/docs"));
+			assertFalse(path.endsWith("/drafts/note"));
+			assertFalse(path.endsWith("ote"));
+			assertFalse(path.endsWith(other.getPath("note")));
+			assertFalse(fs.getPath("docs/note").endsWith("docs"));
+			assertFalse(path.endsWith(fs.getEmptyPath()));
+			assertTrue(fs.getRoot().endsWith("/"));
+			assertFalse(path.endsWith("/"));
+		}
+	}
+
 	@Test void dispatchesOriginalPathAtTheMountBoundary() throws Exception {
 		var calls=new AtomicInteger();
 		var seen=new AtomicReference<DLPath>();

@@ -769,6 +769,11 @@ descendants. Native and mounted filesystems resolve relative paths from the
 mount root and normalise `.` and `..` before lookup. The same `DLPath` can be
 reused across edits. Each operation reads the current tree.
 
+Path comparison works on the names as written. For example, `docs/note`
+and `/docs/note` are distinct paths even though both resolve to the same
+entry from the drive root. The absolute path ends with `note` and
+`docs/note`. A suffix beginning with `/` must match the entire path.
+
 For a captured entry, `entry.resolve(path, start)` walks a normalised path
 from the given segment. An empty suffix returns that entry. Implementing
 `child(name)` is sufficient for ordinary directories. Implement

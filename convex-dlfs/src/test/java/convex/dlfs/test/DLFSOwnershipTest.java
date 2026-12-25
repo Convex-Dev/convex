@@ -48,6 +48,34 @@ public class DLFSOwnershipTest {
 		return DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,ALICE::signData,CLOCK);
 	}
 
+	@Test void anExplicitSignerCannotFallBackToTheRegionsDefaultSigner() {
+		var region=author();
+		var owner=ALICE.getAccountKey();
+		var before=region.value();
+		var scoped=region.drives(owner,BOB::signData);
+		assertThrows(IllegalStateException.class,() -> scoped.createDrive("home"));
+		assertSame(before,region.value());
+		assertNotNull(region.drives(owner).createDrive("home"));
+	}
+
+	@Test void aCachedDraftSignatureMustStillBeAuthorisedAtPublication() {
+		var owner=Strings.create("project");
+		var current=new AtomicReference<>(ALICE);
+		var region=DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,
+			(id,key) -> owner.equals(id) && current.get().getAccountKey().equals(key),null,CLOCK,30);
+		var draft=region.draftDrives(owner,ALICE::signData);
+		draft.component().createDrive("home");
+		var signed=draft.signedValue();
+		current.set(BOB);
+		assertThrows(IllegalStateException.class,draft::signedValue);
+		assertThrows(IllegalStateException.class,draft::sync);
+		assertNull(region.get(owner));
+		assertSame(signed.getValue(),draft.component().value());
+		current.set(ALICE);
+		draft.sync();
+		assertEquals(signed,region.get(owner));
+	}
+
 	@Test void explicitAuthorsShareLiveLocationsWithoutGivingTheRelayASigner() throws Exception {
 		var region=DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,null,CLOCK);
 		var owner=ALICE.getAccountKey();

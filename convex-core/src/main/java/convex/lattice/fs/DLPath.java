@@ -198,11 +198,11 @@ public final class DLPath implements Path {
 	}
 	
 	public boolean endsWith(DLPath other) {
-		if (absolute!=other.absolute) return false;
-		int n=other.getNameCount();
-		if (n>count) return false; // can't start with a longer path!
-		if (!sameMount(other)) return false;
-		return Utils.arrayEquals(names,other.names,n);
+		// A rooted suffix must include the whole path. Compare relative
+		// suffixes in place, without constructing a subpath.
+		if (other.absolute || other.count==0) return equals(other);
+		int offset=count-other.count;
+		return offset>=0 && sameMount(other) && Arrays.equals(names,offset,count,other.names,0,other.count);
 	}
 
 	@Override
@@ -357,6 +357,7 @@ public final class DLPath implements Path {
 	}
 	
 	public int compareTo(DLPath other) {
+		if (absolute!=other.absolute) return absolute?-1:1;
 		int n1=this.getNameCount();
 		int n2=other.getNameCount(); 
 		int n=Math.min(n1,n2);
@@ -403,9 +404,8 @@ public final class DLPath implements Path {
 	
 	public boolean equals(DLPath other) {
 		if (this==other) return true;
-		if (!sameMount(other)) return false;
-		if (count!=other.count) return false;
-		return Arrays.equals(names,other.names);
+		if (other==null || absolute!=other.absolute || count!=other.count) return false;
+		return sameMount(other) && Arrays.equals(names,other.names);
 	}
 
 	public AString getCVMName(int i) {

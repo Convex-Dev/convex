@@ -32,6 +32,30 @@ class DLFSEntryTest {
 	private static final AString A=Strings.create("a"), B=Strings.create("b");
 	private static final CVMLong TIME=CVMLong.create(123);
 
+	@Test void editingOneBranchSharesTheUntouchedSubtreeWithTheSnapshot() throws Exception {
+		var ticks=new AtomicInteger();
+		try (ADLFSDrive<?> drive=new DLFSDirectory(Cursors.root(DLFSNode.createDirectory(CVMLong.ZERO)),
+				null,() -> CVMLong.create(ticks.incrementAndGet()))) {
+			drive.createDirectory("a").createFile("note");
+			drive.createDirectory("b").createFile("keep");
+			var before=drive.snapshot();
+			assertSame(drive.value(),before.value());
+			assertEquals(4,ticks.get());
+
+			drive.resolve("a/note").setData(A.toBlob());
+			assertEquals(5,ticks.get());
+			assertNotSame(before.value(),drive.value());
+			assertNotSame(before.resolve(A).value(),drive.resolve(A).value());
+			assertSame(before.resolve(B).value(),drive.resolve(B).value());
+			assertEquals(0,before.resolve("a/note").size());
+			assertEquals(A.toBlob(),drive.resolve("a/note").data());
+			assertEquals(before.modified(),drive.modified());
+			assertEquals(drive.resolve("a/note").updated(),drive.updated());
+			assertNull(before.mountedFileSystem());
+			assertNull(drive.mountedFileSystem());
+		}
+	}
+
 	@Test void directoryEditsNeedNoMountAndNioSeesTheSameBinding() throws Exception {
 		var root=Cursors.root(DLFSNode.createDirectory(CVMLong.ZERO));
 		try (ADLFSDrive<?> drive=new DLFSDirectory(root,null,() -> TIME);

@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Distinguish absolute and relative DLFS paths and match trailing names correctly in `Path.endsWith`. ([Path lookup](convex-dlfs/docs/DLFS_DESIGN.md#path-lookup))
 - Keep JDBC transactions on their original database across schema switches and refuse writes outside that transaction.
 - Evaluate SQL writes on one database draft and reject overlapping key moves consistently.
 - Keep PostgreSQL catalogue identifiers and key-column metadata consistent across scans.

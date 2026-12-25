@@ -2,6 +2,7 @@ package convex.lattice.fs.impl;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -17,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -25,7 +27,9 @@ import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.Blob;
 import convex.core.data.prim.CVMLong;
+import convex.core.store.Persister;
 import convex.lattice.cursor.Root;
+import convex.lattice.fs.ConditionFailedException;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSCondition;
 import convex.lattice.fs.DLFSLattice;
@@ -88,6 +92,59 @@ public class DLFSLocalInterleavingTest {
 		byte[] b=new byte[n];
 		Arrays.fill(b,(byte)value);
 		return b;
+	}
+
+	@Test void retryingAnEntryEditReusesTheCheckpointAndTimestamp() throws IOException {
+		var root=new InterleavingRoot();
+		var saves=new AtomicInteger();
+		var ticks=new AtomicInteger();
+		var persister=new Persister() {
+			@Override public <T extends ACell> T persist(T value) {
+				saves.incrementAndGet();
+				return value;
+			}
+		};
+		try (var dir=new DLFSDirectory(root,persister,() -> CVMLong.create(ticks.incrementAndGet()));
+				var other=view(root)) {
+			root.beforeNextWrite(() -> other.createFile(other.getPath("/sibling")));
+			var file=dir.resolve("note");
+			file.setData(Blob.fromHex("ab"));
+			assertTrue(root.ran());
+			assertTrue(dir.resolve("sibling").exists());
+			assertEquals(Blob.fromHex("ab"),file.data());
+			assertEquals(1,saves.get());
+			assertEquals(1,ticks.get());
+			assertEquals(CVMLong.ONE,file.updated());
+		}
+	}
+
+	@Test void aRetriedCreateOnlyInstallReportsTheWinningFile() throws IOException {
+		var root=new InterleavingRoot();
+		try (var fs=view(root);var other=view(root)) {
+			var path=fs.getPath("/file");
+			var winner=Blob.fromHex("ab");
+			root.beforeNextWrite(() -> other.install(other.getPath("/file"),winner,DLFSCondition.ABSENT));
+			var conflict=assertThrows(ConditionFailedException.class,
+				() -> fs.install(path,Blob.EMPTY,DLFSCondition.ABSENT));
+			assertTrue(root.ran());
+			assertFalse(conflict.wasAbsent());
+			assertEquals(winner,DLFSNode.getData(fs.getNode(path)));
+		}
+	}
+
+	@Test void aRetriedReplacementReportsDeletionAndLeavesTheTombstone() throws IOException {
+		var root=new InterleavingRoot();
+		try (var fs=view(root);var other=view(root)) {
+			var path=fs.getPath("/file");
+			fs.createFile(path);
+			root.beforeNextWrite(() -> other.delete(other.getPath("/file")));
+			var missing=assertThrows(ConditionFailedException.class,
+				() -> fs.install(path,Blob.fromHex("ab"),DLFSCondition.REGULAR_FILE));
+			assertTrue(root.ran());
+			assertTrue(missing.wasAbsent());
+			assertNull(fs.getNode(path));
+			assertEquals(TIME,DLFSNode.getTombstones(root.get()).get(path.getCVMFileName()));
+		}
 	}
 
 	@Test void creatingAFileThatAnotherViewCreatesMeanwhileFails() throws IOException {
