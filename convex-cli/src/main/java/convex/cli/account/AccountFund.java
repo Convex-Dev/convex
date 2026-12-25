@@ -8,7 +8,6 @@ import convex.cli.ExitCodes;
 import convex.core.cvm.Address;
 import convex.core.util.JSON;
 import picocli.CommandLine.Command;
-import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
 /**

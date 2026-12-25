@@ -50,7 +50,6 @@ import convex.dlfs.DLFSRegion;
 import convex.dlfs.DLFSServer;
 import convex.etch.EtchStore;
 import convex.gui.components.AbstractGUI;
-import convex.gui.state.StateExplorer;
 import convex.gui.utils.SymbolIcon;
 import convex.gui.utils.Toolkit;
 import convex.lattice.LatticeContext;

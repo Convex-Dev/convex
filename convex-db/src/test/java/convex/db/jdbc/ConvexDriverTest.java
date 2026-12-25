@@ -37,7 +37,6 @@ import convex.db.ConvexDB;
 import convex.db.calcite.ConvexType;
 import convex.db.lattice.RowLWW;
 import convex.etch.EtchStore;
-import convex.node.NodeServer;
 
 /**
  * Tests for the ConvexDriver URL formats and connection model.
