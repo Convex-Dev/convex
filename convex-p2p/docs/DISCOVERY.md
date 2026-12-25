@@ -14,7 +14,7 @@ exercises this with `P2PLattice.ROOT` and memory stores.
 | --- | --- |
 | Discover | A retained, signed node record describes the node. Supported transports may become automatic dial candidates. The record can be evicted. |
 | Connect | A successful challenge admits a route for a key. Every message still needs [validation](../../convex-core/docs/LATTICE_APPLICATIONS.md#validation-on-receipt). Explicit `connect` also asks the node to keep the peer. |
-| Save privately | An application can retain a key, label and notes offline in its own private storage. Seeds and contact history affect dialing. |
+| Save privately | [Bookmarks](#saving-node-references-privately) retain a key and optional name offline. Saving a key never requests a connection. |
 | Recommend | A publisher can sign a reference to a node. Preserve the publisher's identity separately from the referenced key and the relay that supplied it. |
 | Grant access | The service decides which operations and data the caller may use. It must enforce that decision on each request. |
 
@@ -194,6 +194,38 @@ without a lattice change. Announcements can coalesce. A connection can
 exist without a node record and a node record can exist without a route.
 For a particular condition, `group.whenAnnounced(predicate)` also checks the
 latest announcement. Keep the predicate short and non-blocking.
+
+## Saving node references privately
+
+Bind `P2PBookmarks` to a private slot for the acting principal. It works
+before a node starts and after it stops, even for a key that has never
+appeared in discovery. The application chooses the principal, protects
+the slot and persists its enclosing state. Keep it outside public regions.
+
+Here `slot` is an `AForkableCursor<ACell>` and `key` is an `AccountKey`.
+
+```java
+var peers = P2PBookmarks.bind(slot);
+peers.save(key, Strings.create("Community library"));
+Map<AccountKey, AString> saved = peers.list();
+```
+
+* The slot can initially contain nil. For an absent entry, supply a cursor
+  that can create it, such as `LazyCursor.create(parent, field)` for a map
+  entry. A plain path cursor requires an existing slot.
+* `list()` reads one immutable version. Test `saved.containsKey(key)` for
+  membership. A saved key without a local name maps to `Strings.EMPTY`.
+  Saving again replaces the name. Passing null or an empty string clears it.
+* `forget(key)` returns true if it removed a bookmark. The slot is a hash
+  map keyed by node key. Only `:saved` and `:name` in each entry's hash map
+  belong to this component. Other application settings survive both edits.
+  An entry containing only settings stays out of the list.
+
+For a conditional import, bind to the private transaction draft and check
+membership there before saving. For a consistent view across components,
+bind them all on one root snapshot. The component never syncs its caller's
+draft, changes seeds, contact history or blocks, or grants access. A saved
+key remains visible after the corresponding discovery record is evicted.
 
 ## Discovering consensus peers
 
