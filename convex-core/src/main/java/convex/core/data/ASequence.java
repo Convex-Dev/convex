@@ -50,7 +50,7 @@ public abstract class ASequence<T extends ACell> extends ACollection<T> implemen
 	}
 
 	/**
-	 * Gets the first long index at which the specified value appears in the the sequence. Similar
+	 * Gets the first long index at which the specified value appears in the sequence. Similar
 	 * to Java's standard List.indexOf(...) but supports long indexes.
 	 * 
 	 * @param value Any value which could appear as an element of the sequence.
@@ -59,7 +59,7 @@ public abstract class ASequence<T extends ACell> extends ACollection<T> implemen
 	public abstract long longIndexOf(ACell value);
 
 	/**
-	 * Gets the last long index at which the specified value appears in the the sequence.
+	 * Gets the last long index at which the specified value appears in the sequence.
 	 * 
 	 * Similar to Java's standard List.lastIndexOf(...) but supports long indexes.
 	 * 
