@@ -34,10 +34,10 @@ import convex.db.ConvexDB;
  *       belongs to an earlier table of that name</li>
  * </ul>
  *
- * <p>So rows written before a table is dropped and created again never return, and the
- * copies of a single writer's tables converge to the writer's own, as long as its clock
- * stamps each row at or after its table's ctime: a row stamped earlier is dropped, on the
- * writer's own copy too. Timestamping is the writer's choice. Two creations of a
+ * <p>For copies to follow a single writer through updates, drops and re-creations,
+ * the writer should supply strictly increasing stamps. A tie can preserve an older
+ * value on a reader. A row stamped before its table's ctime is dropped on merge,
+ * on the writer's own copy too. Timestamping is the writer's choice. Two creations of a
  * table by different writers are different tables: rows written to the earlier one
  * before the later creation are dropped. Ordering schema changes between writers is
  * application policy.

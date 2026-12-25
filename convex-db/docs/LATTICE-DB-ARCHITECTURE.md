@@ -85,7 +85,11 @@ Scans, lookups and counts must agree for the same view. An application that
 needs one snapshot across multiple tables supplies views over that snapshot.
 See [custom JDBC views](JDBC.md#custom-database-views) for mounting examples.
 
-For an operation on a standard database, `SQLDatabase.transactExclusively`
+The standard database implements `TransactionalComponent`. Both transaction
+forms read an absent database as empty and create it only on a changed commit.
+`db.transact(action)` can repeat the entire decision once if the database changed
+under a write. Keep external effects out of that callback. The exclusive form
+(`db.exclusive().transact(action)` or `db.transactExclusively(action)`)
 runs a callback once on a private draft. Use that draft for every read and
 write in the decision. An exception discards the draft. An operation on a
 database fork publishes only to that fork. The local claim covers writes
@@ -230,9 +234,8 @@ An entry's `ctime` is the time the table was created, or dropped for a tombstone
 writes leave it unchanged. A row written before a table was created belongs to an
 earlier table of that name, so when one side holds a row the other lacks, the row
 survives only if it was written at or after the other side's `ctime`. Rows written
-before a `DROP TABLE` therefore never return, whether a copy missed the drop or the
-table was created again, and every copy of a single writer's tables converges to the
-writer's own while its clock stamps each write at or after the table's `ctime`. `DROP TABLE`
+before a `DROP TABLE` therefore never return when the writer supplies strictly
+increasing stamps, even if a copy missed the drop and the table was created again. `DROP TABLE`
 writes only the tombstone: a dropped table holds just the rows written after it was
 dropped, which no reader sees.
 

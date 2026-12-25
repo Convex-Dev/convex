@@ -67,6 +67,42 @@ public class ConvexDBComponentTest {
 	}
 
 	@Test
+	public void firstTransactionCreatesOnlyOnChangedCommit() {
+		var db = ConvexDB.create(RowLWW::merge).database(DB_NAME);
+		assertEquals(0, (int) db.transactExclusively(d -> d.tables().getTableNames().length));
+		assertFalse(db.exists());
+		assertThrows(IllegalStateException.class, () -> db.exclusive().execute(d -> {
+			d.tables().createTable(TABLE_NAME, new String[] {"id"});
+			throw new IllegalStateException("abort");
+		}));
+		assertFalse(db.exists());
+		db.exclusive().execute(d -> {
+			assertTrue(d.tables().createTable(TABLE_NAME, new String[] {"id"}));
+			assertTrue(d.tables().insert(TABLE_NAME, 1));
+			assertFalse(db.exists());
+		});
+		assertEquals(1, db.tables().getRowCount(TABLE_NAME));
+	}
+
+	@Test
+	public void optimisticConflictRepeatsTheDecisionOnFreshState() {
+		var db = createDatabase(ConvexDB.create(RowLWW::merge));
+		var attempts = new ArrayList<Long>();
+		long result = db.transact(d -> {
+			long count = d.tables().getRowCount(TABLE_NAME);
+			attempts.add(count);
+			// Simulate another writer after the read. Production callbacks must be replayable.
+			if (attempts.size() == 1) db.tables().insert(TABLE_NAME, 1, "other");
+			d.tables().insert(TABLE_NAME, count + 2, "decision");
+			return count;
+		});
+		assertEquals(List.of(0L, 1L), attempts);
+		assertEquals(1, result);
+		assertEquals(2, db.tables().getRowCount(TABLE_NAME));
+		assertNotNull(db.tables().selectByKey(TABLE_NAME, CVMLong.create(3)));
+	}
+
+	@Test
 	public void testHostedComponentsShareRootState() {
 		LatticeHost<AHashMap<AString,Index<Keyword,ACell>>> root=host();
 		ConvexDB cdb=ConvexDB.connect(root.cursor(),RowLWW::merge);

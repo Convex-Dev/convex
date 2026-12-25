@@ -28,8 +28,11 @@ import convex.db.ConvexDB;
 import convex.lattice.AMapComponent;
 import convex.lattice.LatticeContext;
 import convex.lattice.MergeConflictException;
+import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.DefaultCursor;
+import convex.lattice.cursor.ThreeWayMerge;
 import convex.lattice.cursor.Transactions;
 
 /**
@@ -84,7 +87,8 @@ import convex.lattice.cursor.Transactions;
  * db.mergeReplicas(remoteOwnerMap);
  * </pre>
  */
-public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, ACell>> {
+public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, ACell>>
+		implements TransactionalComponent<Index<Keyword, ACell>, SQLDatabase> {
 
 	private final AString dbName;
 	private final AKeyPair keyPair;
@@ -248,18 +252,30 @@ public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, AC
 	 * @throws Conflict if a write bypassed the claim and invalidated the draft
 	 */
 	public <R> R transactExclusively(Function<SQLDatabase, R> action) {
-		return Transactions.transactExclusively(storage, cursor -> {
+		return runTransaction(true, action);
+	}
+
+	/** A changed draft depends on the whole database it read. Only optimistic callbacks may retry. */
+	@Override
+	public <R> R runTransaction(boolean exclusive, Function<? super SQLDatabase, ? extends R> action) {
+		Objects.requireNonNull(action);
+		// An absent database reads as empty for the attempt. Only a changed commit creates it.
+		var target = DefaultCursor.create(storage, Index.none());
+		Function<AForkableCursor<Index<Keyword, ACell>>, R> attempt = cursor -> {
 			var draft = rebind(cursor);
 			R result = action.apply(draft);
 			draft.syncChildren();
 			return result;
-		}, (base, own, other) -> {
+		};
+		ThreeWayMerge<Index<Keyword, ACell>> commit = (base, own, other) -> {
 			// A reentrant write or a write above the claim can still change the destination.
 			if (!Utils.equals(base, other) && !Utils.equals(base, own)) {
 				throw new Conflict(rebind(Cursors.root(other).readOnly()).tables());
 			}
 			return reconciler().merge(base, own, other);
-		});
+		};
+		return exclusive ? Transactions.transactExclusively(target, attempt, commit)
+				: Transactions.transact(target, attempt, commit);
 	}
 
 	/** The destination as observed by the failed atomic publication, for conflict reporting. */
