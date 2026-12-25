@@ -720,7 +720,16 @@ and a node with no supported transport to dial, such as a NAT leaf, is not a
 candidate. The connection manager itself never reads that lattice path or parses NodeInfo,
 and holds no blocklist: the P2P node offers a candidate only at the addresses it does
 not refuse, never offers or connects to a blocked node, and drops one that
-authenticates (§4.6). Callers
+authenticates (§4.6). An address the operator did not give, from a node record, a
+contact record or a DID, is dialled only where it leads to a publicly routable
+address, unless `allowPrivateURL` is set. The check is made as the connection opens:
+the host is looked up once, a loopback, RFC 1918, link-local, unique-local or
+unspecified result is refused, and the connection goes to the address that passed,
+while TLS still verifies the host name. A reconnection is checked the same way. The P2P node supplies this check to
+the connection manager (`setFoundAddressLookup`), which applies it to candidates and
+to targets marked as located (`PeerTarget.located`) and to nothing the operator
+wrote. A peer the operator named at an address is dialled only there, whatever its
+record lists. Callers
 can await admission without polling. Discovered candidates are bounded by the
 configurable `maxDesiredPeers` cap (256 by default); explicit peers are not counted,
 and a full candidate pool never refuses explicit intent or an inbound route upgrade.

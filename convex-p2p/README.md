@@ -327,6 +327,17 @@ valid signed NodeInfo that connection delivered. A NAT leaf does not need
 `serveAllInbound()` merely to receive reverse traffic from a peer it connected to and
 authenticated; arbitrary incoming sockets remain denied by default.
 
+A node dials an address it was not given by its operator only where that address is
+publicly routable. `dave` above reaches `bob` at the loopback address it was given,
+but does not go on to dial other local nodes it discovers. For that on a development
+network, set `allowPrivateURL`:
+
+```java
+NodeConfig local = NodeConfig.create(Maps.of(
+    NodeConfig.PORT, CVMLong.create(-1),
+    NodeConfig.ALLOW_PRIVATE_URL, CVMBool.TRUE));
+```
+
 In this example the leaf advertises the peer as an optional routing hint
 and the public node independently opts into relay service.
 

@@ -89,6 +89,7 @@ import convex.peer.Config;
  * <p>The {@code addPeer} overloads all create or retain desired-peer intent.
  * {@link #addPeer(AccountKey)} waits for later discovery transport metadata,
  * {@link #addPeer(AccountKey, InetSocketAddress)} supplies an operator transport,
+ * the only address that peer is then dialled at,
  * and {@link #addPeer(AccountKey, Convex)} begins admission of an already opened
  * manager-owned client. {@link #connectPeer(AccountKey, InetSocketAddress)} is the
  * deterministic connect-and-wait convenience API. {@link #connectPeer(URI)} reaches a
@@ -259,6 +260,9 @@ public class LatticeConnectionManager extends AConnectionManager {
 	 * unverified. Clients this manager dials get the signer, never a key pair.
 	 */
 	private volatile ChallengeSigner challengeSigner;
+
+	/** Resolves the host of an address the operator did not supply, or null to resolve it as usual. */
+	private volatile Transports.HostLookup foundAddressLookup;
 
 	/** Delivery hook for reverse messages arriving on admitted outbound clients. */
 	private volatile BiFunction<Convex, Message, Predicate<Message>> peerMessageDelivery;
@@ -599,6 +603,19 @@ public class LatticeConnectionManager extends AConnectionManager {
 	}
 
 	/**
+	 * Sets how this manager resolves the host of an address its operator did not supply:
+	 * a discovered peer's transport, or an endpoint located for a {@link PeerTarget}. The
+	 * connection is opened to the address the lookup returns, so an application can
+	 * refuse where such a host leads. An address the operator supplied is never looked
+	 * up this way.
+	 *
+	 * @param lookup host lookup, or {@code null} to resolve as the transport does
+	 */
+	public void setFoundAddressLookup(Transports.HostLookup lookup) {
+		this.foundAddressLookup=lookup;
+	}
+
+	/**
 	 * Sets a non-blocking hook invoked after each manager-owned peer is admitted.
 	 * Handler failures are logged and do not undo admission.
 	 *
@@ -858,7 +875,8 @@ public class LatticeConnectionManager extends AConnectionManager {
 	}
 
 	/**
-	 * Declares intent to connect to a peer at a known address.
+	 * Declares intent to connect to a peer at a known address, the only address it
+	 * is dialled at while the intent lasts.
 	 *
 	 * @param peerKey key of the peer
 	 * @param address network address to connect to
@@ -877,7 +895,8 @@ public class LatticeConnectionManager extends AConnectionManager {
 	}
 
 	/**
-	 * Declares a persistent peer at a known address and returns a future for its
+	 * Declares a persistent peer at a known address, the only address it is dialled
+	 * at while the intent lasts, and returns a future for its
 	 * next admitted connection. The maintenance thread is woken immediately; the
 	 * returned future spans retries and completes only after any configured identity
 	 * challenge succeeds.
@@ -1047,12 +1066,9 @@ public class LatticeConnectionManager extends AConnectionManager {
 				}
 				// Desired intent is redialled: a peer admitted from its target becomes so
 				state.held=false;
-				if (replace) {
-					// An operator-supplied address replaces only the dial target. Keep
-					// discovery revision metadata so stale discovery cannot overwrite it.
-					if (existing.discovered) desired=existing.withTransports(desired.transports);
-					desiredPeers.put(peerKey,desired);
-				}
+				// As operator intent, not a discovered entry, so discovery cannot replace the
+				// address; what discovery listed is kept beneath it for when the intent is released
+				if (replace) desiredPeers.put(peerKey,desired.over(existing.discovered ? existing : existing.listed));
 				return true;
 			}
 			desiredPeers.put(peerKey,desired);
@@ -1738,6 +1754,11 @@ public class LatticeConnectionManager extends AConnectionManager {
 			PeerActivity state=activity.get(peerKey);
 			if (state==null || !state.explicit) return;
 			DesiredPeer desired=desiredPeers.get(peerKey);
+			// Without the operator's intent, its address goes too, leaving what discovery listed
+			if (desired.listed!=null) {
+				desired=desired.listed;
+				desiredPeers.put(peerKey,desired);
+			}
 			boolean room=candidateCount<maxDesiredPeers;
 			boolean candidate=desired.discovered && hasDialTarget(desired) && room;
 			boolean keep=keepRoute && room && (candidate || connections.containsKey(peerKey));
@@ -1799,7 +1820,8 @@ public class LatticeConnectionManager extends AConnectionManager {
 	 * explicit intent; candidates are bounded by {@link #setMaxDesiredPeers}. A node
 	 * with nothing to dial, such as an outbound-only node behind NAT, is not a
 	 * candidate, and a candidate whose newer record has nothing to dial leaves the
-	 * pool. For explicit intent, only the transport metadata is refreshed. The
+	 * pool. Explicit intent without an address takes its transports from discovery;
+	 * a peer the operator gave an address keeps it and is dialled only there. The
 	 * operation merely wakes maintenance; it never opens a socket on the caller's
 	 * thread.</p>
 	 *
@@ -1824,6 +1846,14 @@ public class LatticeConnectionManager extends AConnectionManager {
 			DesiredPeer existing=desiredPeers.get(peerKey);
 			// A peer held from its target is reached only where its caller resolved it
 			if (existing!=null && activity.get(peerKey).held) return true;
+			if (existing!=null && hasOperatorAddress(existing)) {
+				// Dialled only where the operator said: the listing waits beneath that address
+				if (existing.listed==null || revision>existing.listed.revision) {
+					desiredPeers.put(peerKey,existing.over(
+						dialable ? DesiredPeer.discovered(peerKey,transports,revision) : null));
+				}
+				return true;
+			}
 			if (existing==null) {
 				if (!dialable || candidateCount>=maxDesiredPeers) return false;
 				desiredPeers.put(peerKey,DesiredPeer.discovered(peerKey,transports,revision));
@@ -2189,6 +2219,11 @@ public class LatticeConnectionManager extends AConnectionManager {
 		}
 	}
 
+	/** Whether the peer's dial target is one the operator supplied, which discovery never replaces. */
+	private static boolean hasOperatorAddress(DesiredPeer peer) {
+		return !peer.discovered && peer.transports!=null;
+	}
+
 	/** No DNS or socket work on the maintenance thread. */
 	private static boolean hasDialTarget(DesiredPeer peer) {
 		return resolveTransport(peer)!=null;
@@ -2237,18 +2272,24 @@ public class LatticeConnectionManager extends AConnectionManager {
 			try {
 				URI target=resolveTransport(desired);
 				if (target==null) throw new IllegalArgumentException("No supported transport endpoint");
-				return ConvexRemote.connect(target,Transports.forEndpoint(target,desired.peerKey),untrustedMessageLimit);
+				// Only discovery's address is looked up by the application's rule
+				Transports.HostLookup lookup=desired.discovered ? foundAddressLookup : null;
+				return ConvexRemote.connect(target,Transports.forEndpoint(target,desired.peerKey,lookup),untrustedMessageLimit);
 			} catch (Exception e) {
 				throw new java.util.concurrent.CompletionException(e);
 			}
 		},workers);
 	}
 
-	/** Overridable transport boundary for a node whose key is not yet known. */
-	CompletableFuture<Convex> openEndpoint(URI endpoint) {
+	/**
+	 * Overridable transport boundary for a node whose key is not yet known, at an
+	 * endpoint the operator wrote or one located for it.
+	 */
+	CompletableFuture<Convex> openEndpoint(URI endpoint,boolean located) {
 		return CompletableFuture.supplyAsync(() -> {
 			try {
-				return ConvexRemote.connect(endpoint,Transports.forEndpoint(endpoint),untrustedMessageLimit);
+				Transports.HostLookup lookup=located ? foundAddressLookup : null;
+				return ConvexRemote.connect(endpoint,Transports.forEndpoint(endpoint,null,lookup),untrustedMessageLimit);
 			} catch (Exception e) {
 				throw new java.util.concurrent.CompletionException(e);
 			}
@@ -2260,7 +2301,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		URI endpoint=intent.current;
 		CompletableFuture<Convex> opened;
 		try {
-			opened=openEndpoint(endpoint);
+			opened=openEndpoint(endpoint,intent.target!=null && intent.target.located());
 		} catch (RuntimeException e) {
 			opened=CompletableFuture.failedFuture(e);
 		}
@@ -2768,6 +2809,8 @@ public class LatticeConnectionManager extends AConnectionManager {
 		final boolean discovered;
 		/** Monotonic discovery revision, or local creation time for operator intent. */
 		public final long revision;
+		/** What discovery lists for a peer dialled at an operator-supplied address, or null. */
+		private final DesiredPeer listed;
 
 		/** Consecutive dial or admission failures used only for reconnect scheduling. */
 		private int failCount = 0;
@@ -2776,10 +2819,23 @@ public class LatticeConnectionManager extends AConnectionManager {
 
 		private DesiredPeer(AccountKey peerKey,AVector<AString> transports,
 				boolean discovered,long revision) {
+			this(peerKey,transports,discovered,revision,null);
+		}
+
+		private DesiredPeer(AccountKey peerKey,AVector<AString> transports,
+				boolean discovered,long revision,DesiredPeer listed) {
 			this.peerKey = peerKey;
 			this.transports = transports;
 			this.discovered=discovered;
 			this.revision=revision;
+			this.listed=listed;
+		}
+
+		/** This operator intent, keeping what discovery lists for the peer beneath it. */
+		private DesiredPeer over(DesiredPeer listed) {
+			DesiredPeer updated=new DesiredPeer(peerKey,transports,discovered,revision,listed);
+			updated.copyRetryState(this);
+			return updated;
 		}
 
 		/** Creates intent translated by an external discovery adapter. */
@@ -2813,13 +2869,6 @@ public class LatticeConnectionManager extends AConnectionManager {
 		 */
 		public static DesiredPeer create(AccountKey peerKey) {
 			return new DesiredPeer(peerKey,null,false,System.currentTimeMillis());
-		}
-
-		/** Replaces only the dial target while preserving discovery revision metadata. */
-		private DesiredPeer withTransports(AVector<AString> transports) {
-			DesiredPeer updated=new DesiredPeer(peerKey,transports,discovered,revision);
-			updated.copyRetryState(this);
-			return updated;
 		}
 
 		/** Copies reconnect scheduling without exposing mutable state as metadata. */
