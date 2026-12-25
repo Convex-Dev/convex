@@ -156,6 +156,33 @@ public class LatticeKVTest {
 	}
 
 	@Test
+	void expiryIsAnOrderedEditAndUsesOneClockReading() {
+		var clock = new java.util.concurrent.atomic.AtomicLong(100);
+		var writer = LatticeKV.create(Strings.create("a"), () -> CVMLong.create(clock.getAndIncrement()));
+		writer.set("k", CVMLong.ONE);
+		var previous = writer.value();
+		assertEquals(1, writer.expire("k", 10));
+		assertEquals(9, writer.ttl("k"));
+		assertEquals(103, clock.get());
+		var other = LatticeKV.create(Strings.create("b"), () -> CVMLong.create(111));
+		other.merge(previous);
+		other.merge(writer.value());
+		other.merge(previous);
+		assertFalse(other.exists("k"));
+		assertEquals(writer.value(), other.value());
+	}
+
+	@Test
+	void overflowingExpiryDoesNotReplaceTheValue() {
+		var kv = LatticeKV.create(Strings.create("test"), () -> CVMLong.ONE);
+		kv.set("k", CVMLong.ONE);
+		var before = kv.value();
+		assertThrows(ArithmeticException.class, () -> kv.expire("k", Long.MAX_VALUE));
+		assertThrows(ArithmeticException.class, () -> kv.set("k", CVMLong.ZERO, Long.MAX_VALUE));
+		assertEquals(before, kv.value());
+	}
+
+	@Test
 	public void testNoExpiry() {
 		AVector<ACell> entry = KVEntry.createValue(Strings.create("val"), CVMLong.create(1000));
 		assertFalse(KVEntry.isExpired(entry, Long.MAX_VALUE));
@@ -469,6 +496,33 @@ public class LatticeKVTest {
 	}
 
 	// ===== Counter Operations =====
+
+	@Test
+	void counterContributionsCannotWrapAndGoBackwards() {
+		var kv = LatticeKV.create();
+		kv.incrby("c", Long.MAX_VALUE);
+		kv.decrby("c", Long.MAX_VALUE);
+		var before = kv.value();
+		assertThrows(ArithmeticException.class, () -> kv.incr("c"));
+		assertThrows(ArithmeticException.class, () -> kv.decr("c"));
+		assertThrows(ArithmeticException.class, () -> kv.incrby("other", Long.MIN_VALUE));
+		assertThrows(ArithmeticException.class, () -> kv.decrby("other", Long.MIN_VALUE));
+		assertEquals(before, kv.value());
+	}
+
+	@Test
+	void mergedCounterChecksTheFinalTotalRegardlessOfReplicaOrder() {
+		var kv = LatticeKV.create(Strings.create("a"));
+		var b = LatticeKV.create(Strings.create("b"));
+		var c = LatticeKV.create(Strings.create("c"));
+		kv.incrby("c", Long.MAX_VALUE);
+		b.incr("c");
+		c.decr("c");
+		kv.merge(b.value());
+		assertThrows(ArithmeticException.class, () -> KVCounter.getValue(kv.get("c")));
+		kv.merge(c.value());
+		assertEquals(Long.MAX_VALUE, KVCounter.getValue(kv.get("c")));
+	}
 
 	@Test
 	public void testCounter() {

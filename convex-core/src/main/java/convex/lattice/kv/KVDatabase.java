@@ -88,14 +88,16 @@ public class KVDatabase {
 
 	/**
 	 * Creates a new empty database with the given name and signing key pair.
-	 * The owner key defaults to the key pair's AccountKey.
+	 * The account key identifies the owner and its hexadecimal form identifies
+	 * the writer of PN-counter increments. Restore the writer's previous state
+	 * before resuming its counters. Independent writers need distinct replica IDs.
 	 *
 	 * @param name Database name
 	 * @param keyPair Key pair for signing this node's replica
 	 * @return New KVDatabase instance
 	 */
 	public static KVDatabase create(String name, AKeyPair keyPair) {
-		return new KVDatabase(Strings.create(name), keyPair, keyPair.getAccountKey(), LatticeKV.create());
+		return create(name, keyPair, Strings.create(keyPair.getAccountKey().toHexString()));
 	}
 
 	/**
@@ -148,7 +150,8 @@ public class KVDatabase {
 	 * Binds a database to the place its owner gives it in a cursor chain, such as an
 	 * entry of the owner's database map behind a signing boundary. Signing belongs to
 	 * that boundary; host publication remains explicit. Connecting writes and signs
-	 * nothing.
+	 * nothing. This overload has no writer identity. For multi-writer counters,
+	 * use the overload with an explicit replica ID.
 	 *
 	 * @param cursor Cursor of the database's KV store, which may be absent
 	 * @param name Database name

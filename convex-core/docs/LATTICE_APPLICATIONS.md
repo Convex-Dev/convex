@@ -233,6 +233,22 @@ values with equal timestamps can therefore remain different across replicas;
 authoring policy must supply ordering where an update must supersede another.
 There is no hidden logical clock that repairs ties.
 
+For [Convex KV](https://docs.convex.world/docs/cad/kv_database), choose the
+merge boundary when writing a document. Store a CVM map with `set` to replace
+the whole document by timestamp. Use `hset` for a field map when independent
+fields should survive concurrent edits. A missing field carries no deletion
+information. Delete individual fields with `hdel`. Deleting a whole field map
+and reusing its key can restore old fields when a stale copy arrives after
+recreation. The new entry records its last update time but no previous deletion.
+
+For counters, each independent writer needs a distinct replica ID.
+`KVDatabase.create(name, keyPair)` uses the signing account key in hex.
+Direct `LatticeKV` stores and connected databases need explicit IDs for
+multi-writer counters. Restore each writer's state before reusing its ID.
+Existing contributions under the former shared ID remain in the total.
+Increments already lost by merging shared contributions cannot be recovered
+from that total. The Java counter API throws on signed 64-bit overflow.
+
 Local updates preserve fields they do not understand. Absence can justify
 creating a container; an unfamiliar representation cannot. A relay may verify
 an envelope and its ordering metadata without understanding every payload field.

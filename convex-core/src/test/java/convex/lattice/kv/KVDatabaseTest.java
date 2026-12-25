@@ -27,6 +27,28 @@ import convex.lattice.generic.MapLattice;
  */
 public class KVDatabaseTest {
 
+	@Test
+	void defaultSignedWritersKeepSeparateCounterContributions() {
+		var a = KVDatabase.create("db", AKeyPair.createSeeded(101));
+		var b = KVDatabase.create("db", AKeyPair.createSeeded(102));
+		a.kv().incrby("visits", 5);
+		b.kv().incrby("visits", 3);
+		var first = a.exportReplica();
+		var second = b.exportReplica();
+		a.mergeReplicas(second);
+		b.mergeReplicas(first);
+		assertEquals(8, KVCounter.getValue(a.kv().get("visits")));
+		assertEquals(a.kv().value(), b.kv().value());
+		a.kv().decrby("visits", 2);
+		b.kv().decr("visits");
+		a.mergeReplicas(b.exportReplica());
+		b.mergeReplicas(a.exportReplica());
+		a.mergeReplicas(second);
+		b.mergeReplicas(first);
+		assertEquals(5, KVCounter.getValue(a.kv().get("visits")));
+		assertEquals(a.kv().value(), b.kv().value());
+	}
+
 	/** An owner's database map, which binds each named database to its own entry. */
 	static final class Databases extends MapComponent<AString,Index<AString,AVector<ACell>>> {
 		@SuppressWarnings({"unchecked","rawtypes"})
