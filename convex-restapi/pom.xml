@@ -18,7 +18,7 @@
 		<json.simple.version>1.1.1</json.simple.version>
 		<javalin.version>7.3.0</javalin.version>
 		<!-- Matches the Jetty version brought in by Javalin above; keep in step on upgrades. -->
-		<jetty.version>12.1.15</jetty.version>
+		<jetty.version>12.1.16</jetty.version>
 	</properties>
 
 	<build>
@@ -126,7 +126,7 @@
 		<dependency>
 			<groupId>io.modelcontextprotocol.sdk</groupId>
 			<artifactId>mcp</artifactId>
-			<version>2.2.0</version>
+			<version>2.2.1</version>
 			<scope>test</scope>
 		</dependency>
 
