@@ -112,6 +112,14 @@ public class LatticeKV extends ALatticeComponent<Index<AString, AVector<ACell>>>
 		return new LatticeKV(cursor,replicaID,clock);
 	}
 
+	/** Captures both the read-only store and the time used for expiry and remaining TTL. */
+	@Override
+	public LatticeKV snapshot() {
+		var state = storage.snapshot();
+		CVMLong asOf = now();
+		return new LatticeKV(state, replicaID, () -> asOf);
+	}
+
 	// ========== Internal Helpers ==========
 
 	// #561: resolve time through the component policy. The default policy uses runtime

@@ -63,6 +63,40 @@ way stays read-only on a writable connection. A transaction on the standard data
 forks only that database. Joining independent components gives no guarantee
 of an atomic snapshot across them.
 
+### Querying Convex KV
+
+`convex.db.lattice.KVDatabaseView` exposes a `LatticeKV` (including
+`KVDatabase.kv()`) as a read-only `ENTRIES` table. Use it on its own or mount
+it with `new ConvexSchema(view, "KV")` as above to join with standard tables.
+
+```java
+var view = new KVDatabaseView(kv);
+try (var c = ConvexDriver.connectView("KV", view);
+     var p = c.prepareStatement(
+         "SELECT entry_type, item_value FROM entries WHERE key_name = ?")) {
+    p.setString(1, "visits");
+    try (var r = p.executeQuery()) {
+        if (r.next()) System.out.println(r.getObject("ITEM_VALUE"));
+    }
+}
+```
+
+Each table opening takes a snapshot of the store and its expiry clock. Prepared
+queries see fresh state on execution. Pass `kv.snapshot()` to the constructor
+to hold the same state and time across multiple reads. Expired and deleted keys
+are absent. A live nil value has a row with a SQL null.
+
+| Column | Meaning |
+| --- | --- |
+| `KEY_NAME` | String primary key, with point lookup |
+| `ENTRY_TYPE` | `value`, `counter`, `hash`, `set`, `zset` or `list` |
+| `ITEM_VALUE` | Dynamic (`ANY`). Use JDBC `getObject`. Counters expose their total, hashes their live fields, sets their live members, sorted sets their members in score order and lists their ordered contents. |
+| `UPDATED_AT` | Entry update timestamp in milliseconds |
+| `EXPIRES_AT` | Expiry timestamp in milliseconds, null for no expiry |
+
+Use native KV operations for writes and for details such as sorted-set scores.
+The view leaves [KV replication and merge rules](https://docs.convex.world/docs/cad/kv_database) unchanged.
+
 ### Application-owned writes
 
 To grant `INSERT`, `UPDATE` and `DELETE`, pass a

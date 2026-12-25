@@ -22,12 +22,28 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMDouble;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.test.lattice.ComponentChecks;
 
 /**
  * Tests for the LatticeKV key-value store.
  */
 public class LatticeKVTest {
+
+	@Test
+	void snapshotFreezesBothValuesAndExpiry() {
+		var clock = new AtomicReference<>(CVMLong.ONE);
+		var kv = LatticeKV.create(Strings.create("a"), clock::get);
+		kv.set("first", CVMLong.ONE, 10);
+		var captured = kv.snapshot();
+		clock.set(CVMLong.create(11));
+		assertFalse(kv.exists("first"));
+		assertTrue(captured.exists("first"));
+		assertEquals(10, captured.ttl("first"));
+		kv.set("first", CVMLong.ZERO);
+		assertEquals(CVMLong.ONE, captured.get("first"));
+		assertThrows(ReadOnlyCursorException.class, () -> captured.del("first"));
+	}
 
 	// ===== KVEntry Tests =====
 
