@@ -17,7 +17,7 @@ description="Dumps Etch data to an exported format. Defaults to CSV with value I
 public class EtchDump extends AEtchCommand{
 	
 	@Option(names={"-o", "--output-file"},
-			description="Output file for the the Etch data dump.")
+			description="Output file for the Etch data dump.")
 		private String outputFilename;
 	
 	public class DumpVisitor extends EtchCellVisitor {

@@ -194,7 +194,7 @@ public class KeyTest {
 		tester =  CLTester.run("key", "list", "--keystore", fileName, "--storepass","thisisBAD");
 		tester.assertExitCode(ExitCodes.NOPERM);
 
-		// command key.list with non-existant keystore
+		// command key.list with non-existent keystore
 		tester =  CLTester.run("key", "list", "--storepass", KEYSTORE_PASSWORD, "--keystore","bad-keystore.pfx");
 		assertNotEquals(ExitCodes.SUCCESS,tester.getResult());
 

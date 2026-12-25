@@ -30,7 +30,7 @@ import picocli.CommandLine.Option;
 public class KeyImport extends AKeyCommand {
 
 	@Option(names={"-i", "--import-file"},
-		description="Import file for the the keypair. Use '-' for STDIN.")
+		description="Import file for the keypair. Use '-' for STDIN.")
 	private String importFilename;
 	
 	@Option(names={"-t", "--text"},
