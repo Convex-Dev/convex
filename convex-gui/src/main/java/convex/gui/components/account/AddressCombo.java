@@ -45,7 +45,7 @@ public class AddressCombo extends JComboBox<Address> {
 			        SwingUtilities.invokeLater(new Runnable() {
 			            @Override
 			            public void run() {
-			                fld.select(1, fld.getText().length());;
+			                fld.select(1, fld.getText().length());
 			            }
 			        });
 			    }

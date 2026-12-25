@@ -47,7 +47,7 @@ public class AccountTest {
 	
 	@Test
 	public void testBalance() {
-		CLTester tester;;
+		CLTester tester;
 		
 		convex.core.cvm.AccountStatus as=SERVER.getPeer().getConsensusState().getAccount(Address.create(11));
 		tester =  CLTester.run(

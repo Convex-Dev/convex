@@ -39,7 +39,7 @@ public class HelperTest {
 	
 	public static void assertExecuteCommandLineResult(int exitCode, String patternText, String ... args) {
 		CLTester tester =  CLTester.run(args);
-		tester.assertExitCode(exitCode);;
+		tester.assertExitCode(exitCode);
 
 		String output=tester.getOutput();
 		// Strip ANSI escape codes for reliable pattern matching

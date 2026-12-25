@@ -93,7 +93,7 @@ public class WorldPanel extends JPanel {
 		@Override
 		public int filterRGB(int x, int y, int argb) {
 	    	int r=(argb>>16)&0xff;
-	    	int g=(argb>>8)&0xff;;
+	    	int g=(argb>>8)&0xff;
 	    	int b=(argb>>0)&0xff;
 	    	int a=argb&0xff000000;
 	    	

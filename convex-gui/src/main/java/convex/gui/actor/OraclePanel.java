@@ -51,7 +51,7 @@ public class OraclePanel extends JPanel {
 
 		OracleTableModel tableModel = new OracleTableModel(state, oracleActorAddress);
 		JTable table = new JTable(tableModel);
-		scrollPane = new JScrollPane(table);;
+		scrollPane = new JScrollPane(table);
 
 
 		// ===========================================
