@@ -2,6 +2,7 @@ package convex.db.calcite;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Timestamp;
 import java.util.Map;
@@ -82,7 +83,7 @@ public enum ConvexType {
 		return sqlType;
 	}
 
-	/** Gets the expected CVM type class. */
+	/** Gets the usual representation. JSON also accepts text and integer ranges depend on value. */
 	public Class<? extends ACell> getCvmType() {
 		return cvmType;
 	}
@@ -97,9 +98,11 @@ public enum ConvexType {
 	public ACell toCell(Object value) {
 		if (value == null) return null;
 		if (value instanceof ACell cell) {
-			if (this == ANY || cvmType.isInstance(cell)) {
-				return cell;
+			if ((this == INTEGER || this == TIMESTAMP) && cell instanceof AInteger i) {
+				if (!i.isLong()) throw outOfRange(i);
+				return i;
 			}
+			if (cvmType.isInstance(cell) || (this == JSON && cell instanceof AString)) return cell;
 			throw new IllegalArgumentException("Expected " + this + " but got " + cell.getClass().getSimpleName());
 		}
 
@@ -109,7 +112,7 @@ public enum ConvexType {
 				throw new IllegalArgumentException("Cannot convert " + value.getClass().getSimpleName() + " to " + this);
 			}
 			case INTEGER -> {
-				if (value instanceof Number n) yield CVMLong.create(n.longValue());
+				if (value instanceof Number n) yield toLongCell(n);
 				throw new IllegalArgumentException("Cannot convert " + value.getClass().getSimpleName() + " to " + this);
 			}
 			case DECIMAL, DOUBLE -> {
@@ -130,14 +133,14 @@ public enum ConvexType {
 				throw new IllegalArgumentException("Cannot convert " + value.getClass().getSimpleName() + " to " + this);
 			}
 			case TIMESTAMP -> {
-				if (value instanceof Number n) yield CVMLong.create(n.longValue());
+				if (value instanceof Number n) yield toLongCell(n);
 				if (value instanceof Timestamp ts) yield CVMLong.create(ts.getTime());
 				if (value instanceof java.util.Date d) yield CVMLong.create(d.getTime());
 				throw new IllegalArgumentException("Cannot convert " + value.getClass().getSimpleName() + " to " + this);
 			}
 			case JSON -> {
 				if (value instanceof Map<?,?> m) yield mapToAMap(m);
-				if (value instanceof String s) yield parseJsonString(s);
+				if (value instanceof String s) yield Strings.create(s);
 				throw new IllegalArgumentException("Cannot convert " + value.getClass().getSimpleName() + " to " + this);
 			}
 			case ANY -> convertAny(value);
@@ -155,14 +158,14 @@ public enum ConvexType {
 
 		return switch (this) {
 			case BIGINT -> cell instanceof AInteger i ? i.big() : null;
-			case INTEGER -> cell instanceof CVMLong l ? l.longValue() : null;
+			case INTEGER -> cell instanceof AInteger i && i.isLong() ? i.longValue() : null;
 			case DECIMAL -> cell instanceof CVMDouble d ? java.math.BigDecimal.valueOf(d.doubleValue()) : null;
 			case DOUBLE -> cell instanceof CVMDouble d ? d.doubleValue() : null;
 			case CHAR, VARCHAR -> cell instanceof AString s ? s.toString() : null;
 			case BOOLEAN -> cell instanceof CVMBool b ? b.booleanValue() : null;
 			case VARBINARY, BLOB -> cell instanceof ABlob b ? b.getBytes() : null;
-			case TIMESTAMP -> cell instanceof CVMLong l ? new Timestamp(l.longValue()) : null;
-			case JSON -> cell instanceof AMap<?,?> m ? m.toString() : null;
+			case TIMESTAMP -> cell instanceof AInteger i && i.isLong() ? new Timestamp(i.longValue()) : null;
+			case JSON -> cell instanceof AMap<?,?> || cell instanceof AString ? cell.toString() : null;
 			case ANY -> convertAnyToJava(cell);
 		};
 	}
@@ -190,6 +193,26 @@ public enum ConvexType {
 		}
 		AInteger result = AInteger.create(bi);
 		return (result != null) ? result : CVMDouble.create(bi.doubleValue());
+	}
+
+	/** Preserve truncation towards zero, but never wrap or saturate an out-of-range input. */
+	private CVMLong toLongCell(Number n) {
+		if (n instanceof BigDecimal d) {
+			if (d.signum() == 0 || integerDigits(d) <= 0) return CVMLong.ZERO;
+			if (integerDigits(d) > 19) throw outOfRange(n);
+			n = d.toBigInteger();
+		}
+		if (n instanceof BigInteger b && b.bitLength() > 63) throw outOfRange(n);
+		if (n instanceof Float || n instanceof Double) {
+			double d = n.doubleValue();
+			if (!(d >= -0x1p63 && d < 0x1p63)) throw outOfRange(n);
+		}
+		return CVMLong.create(n.longValue());
+	}
+
+	private IllegalArgumentException outOfRange(Object value) {
+		String message = this + " out of range: " + value;
+		return new IllegalArgumentException(message, new SQLException(message, "22003"));
 	}
 
 	/** Converts a Java number to a canonical CVM integer, dropping any fractional part. */
@@ -245,12 +268,6 @@ public enum ConvexType {
 			result = result.assoc(key, val);
 		}
 		return result;
-	}
-
-	/** Parses a JSON string to an AMap (basic implementation). */
-	private static ACell parseJsonString(String json) {
-		// For now, store as string - full JSON parsing would need a library
-		return Strings.create(json);
 	}
 
 	/** Converts any CVM cell to a Java value (for ANY type).

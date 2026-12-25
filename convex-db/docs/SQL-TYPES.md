@@ -25,6 +25,11 @@ in a row written against another schema. Native access through
 Both keyed and scanned SQL reads report incompatible rows as data errors
 (`22000`, or `22003` for a numeric range error).
 
+The version 0 adapter accepts JSON text and CVM maps. Updating another
+column preserves the stored representation. Integer and millisecond timestamp
+conversions check the value against the signed 64-bit range before narrowing it.
+Version 0 `BIGINT` continues to hold arbitrary CVM integers.
+
 Binary values can be supplied as SQL hex literals, such as `X'CAFE'` (the two
 bytes `CA FE`), or JDBC `PreparedStatement.setBytes` parameters. Both are stored
 as blobs, including in `ANY` columns. `X''` is an empty blob, distinct from SQL
