@@ -36,8 +36,12 @@ thread (EDT) when the snapshot differs by value from the last successful render.
 Construct views on the EDT and keep rendering short. Rendering is deferred until
 the view is showing, after its constructor has completed.
 
-The default constructor uses a local polling trigger every 200 ms. A view can
-instead call `super(component, trigger)`. `UpdateTrigger` has one operation:
+The default constructor uses `UpdateTrigger.changes(component)`. It registers a
+[local watch](../../convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes)
+and requests a fresh read after each change to the visible value or presence.
+If the source rejects watches with `UnsupportedOperationException`, as a
+computed cursor can, it falls back to polling every 200 ms. A view can instead
+call `super(component, trigger)`. `UpdateTrigger` has one operation:
 
 ```java
 Runnable subscribe(Runnable refresh);
@@ -47,9 +51,8 @@ Subscription and the returned unsubscribe action run on the EDT. The callback ma
 be invoked from any thread; bursts coalesce. A view subscribes before requesting
 its initial read, unsubscribes when hidden, and catches up when shown again.
 `refresh()` also requests a read while showing, for example after a local command.
-Neither the rendering code nor the domain component needs to change when the
-source of signals changes. General lattice notifications are not implemented by
-this GUI adapter.
+The view always reads current state, so concurrent notifications arriving out of
+order cannot make it render an older notification's value.
 
 ## Incremental migration
 
@@ -85,6 +88,14 @@ the view and is safe from any thread; it does not interrupt a read already runni
 `AbstractGUI` already closes child components implementing `AutoCloseable`, so
 these panels require no separate binding scope or teardown registration.
 
+The panel owns the subscription. A live component can outlast the panel without
+keeping it alive. If an abandoned panel is collected while subscribed, cleanup
+queues unsubscription on the EDT even if the source never changes again. GC timing
+is unspecified, so hide or close a view for prompt release. Custom triggers
+should use the supplied refresh action and avoid capturing the panel in either
+their listener or their unsubscribe action. Ordinary component watches outside
+the panel still require an explicit `close()`.
+
 ## Runnable example
 
 Run `convex.gui.examples.LatticeViewDemo.main` from an IDE, or with an assembled
@@ -96,8 +107,8 @@ java -cp convex.jar convex.gui.examples.LatticeViewDemo
 
 Two instances of the same `CounterPanel` display a published component and its
 fork. **Increment draft** edits only the draft; **Apply** reconciles it into the
-published value. **Advance published value** edits the destination independently,
-which polling discovers without an explicit refresh. Each panel derives both its
+published value. **Advance published value** edits the destination independently.
+All three commands rely on watches to refresh the views. Each panel derives both its
 current and next values in one render operation. The component uses max merge,
 which keeps the greater value rather than adding concurrent increments. The
 example uses no network or persistent store.

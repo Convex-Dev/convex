@@ -3,6 +3,8 @@ package convex.gui.components;
 import java.awt.EventQueue;
 import java.awt.event.HierarchyEvent;
 import java.awt.event.HierarchyListener;
+import java.lang.ref.Cleaner;
+import java.lang.ref.WeakReference;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -34,6 +36,7 @@ import convex.lattice.cursor.MissingValueException;
 public abstract class LatticePanel<V extends ACell> extends JPanel implements AutoCloseable {
 
 	private static final Logger log=LoggerFactory.getLogger(LatticePanel.class);
+	private static final Cleaner cleaner=Cleaner.create();
 
 	private final Supplier<V> source;
 	private final UpdateTrigger trigger;
@@ -46,12 +49,12 @@ public abstract class LatticePanel<V extends ACell> extends JPanel implements Au
 	// EDT only. Each showing lifetime has a different epoch, invalidating older reads.
 	private boolean following,reading,again;
 	private long epoch;
-	private Runnable unsubscribe;
+	private Cleaner.Cleanable subscription;
 	private Snapshot<V> shown;
 
-	/** Follows a component using a local read every 200 ms while showing. */
+	/** Watches the component while showing, falling back to polling for unwatchable sources. */
 	protected LatticePanel(ALatticeComponent<V> component) {
-		this(component,UpdateTrigger.polling(200));
+		this(component,UpdateTrigger.changes(component));
 	}
 
 	/** Follows the same component with a caller-selected source of update signals. */
@@ -119,21 +122,35 @@ public abstract class LatticePanel<V extends ACell> extends JPanel implements Au
 		},Async.EDT);
 	}
 
+	// Neither the source's listener nor the cleanup action may hold the panel.
+	// Release even on a quiet root where no later commit would prune a dead listener.
+	private static Cleaner.Cleanable subscribe(LatticePanel<?> panel) {
+		var target=new WeakReference<>(panel);
+		Runnable stop=Objects.requireNonNull(panel.trigger.subscribe(() -> {
+			var view=target.get();
+			if (view!=null) view.refresh();
+		}));
+		return cleaner.register(panel,() -> {
+			if (EventQueue.isDispatchThread()) stop.run();
+			else EventQueue.invokeLater(stop);
+		});
+	}
+
 	private void follow() {
 		boolean showing=isShowing() && !closed.get();
 		if (following==showing) return;
 		following=showing;
 		epoch++;
 		if (showing) {
-			try { unsubscribe=Objects.requireNonNull(trigger.subscribe(this::refresh)); }
+			try { subscription=subscribe(this); }
 			catch (Exception e) { onFailure(e); }
 			refresh();
 		} else {
 			again=false;
-			Runnable stop=unsubscribe;
-			unsubscribe=null;
-			if (stop!=null) {
-				try { stop.run(); }
+			var current=subscription;
+			subscription=null;
+			if (current!=null) {
+				try { current.clean(); }
 				catch (Exception e) { onFailure(e); }
 			}
 		}
