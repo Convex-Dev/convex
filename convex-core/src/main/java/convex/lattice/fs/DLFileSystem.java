@@ -6,10 +6,10 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.DirectoryStream.Filter;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileStore;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystemException;
-import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.OpenOption;
@@ -17,7 +17,6 @@ import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.nio.file.ProviderMismatchException;
 import java.nio.file.ReadOnlyFileSystemException;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.WatchService;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
@@ -30,16 +29,18 @@ import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.Cells;
 import convex.core.data.Hash;
+import convex.core.data.prim.CVMLong;
 import convex.core.data.util.BlobOutputStream;
+import convex.core.store.MemoryStore;
 import convex.core.store.Persister;
 import convex.lattice.fs.impl.DLDirectoryStream;
 import convex.lattice.fs.impl.DLFSFileAttributes;
 import convex.lattice.fs.impl.DLFileChannel;
 
 /**
- * NIO adapter for a directory tree. The default read operations use one
- * {@link DLFSSnapshot} per lookup. Native implementations can use their stored
- * nodes directly, including for live channels and directory recovery.
+ * NIO adapter for a directory tree. Reads use one {@link DLFSSnapshot} per
+ * lookup and edits go through the bound component. Native implementations can
+ * use stored nodes directly for live channels and directory recovery.
  */
 public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPath.Mount {
 	@Override public final DLFileSystem fileSystem() { return this; }
@@ -52,6 +53,7 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	private static final Set<String> SUPPORTED_FILE_ATTRIBUTE_SET = Collections.singleton("basic");
 
 	protected final DLFSProvider provider;
+	protected final ADLFSDrive<?> drive;
 	private volatile boolean open = true;
 	
 	// Singleton root / empty paths
@@ -61,8 +63,13 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	protected final String uriPath;
 	
 	protected DLFileSystem(DLFSProvider dlfsProvider, String uriPath) {
+		this(dlfsProvider,uriPath,null);
+	}
+
+	protected DLFileSystem(DLFSProvider dlfsProvider,String uriPath,ADLFSDrive<?> drive) {
 		this.provider=dlfsProvider;
 		this.uriPath=uriPath;
+		this.drive=drive;
 	}
 
 	@Override
@@ -125,7 +132,14 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 
 	@Override
 	public boolean isReadOnly() {
-		return false;
+		return drive==null || drive.isReadOnly();
+	}
+
+	/** Resolve the component's editing policy once per operation, without binding a child handle. */
+	protected ADLFSDrive<?> edits() {
+		checkOpen();
+		if (drive==null || isReadOnly()) throw new ReadOnlyFileSystemException();
+		return drive.directory();
 	}
 
 	@Override
@@ -199,13 +213,7 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	 * @throws IOException In case of IO Error
 	 */
 	public SeekableByteChannel newByteChannel(DLPath path, Set<? extends OpenOption> options, FileAttribute<?>[] attrs) throws IOException {
-		checkOpen();
-		for (OpenOption option:options) {
-			if (option!=StandardOpenOption.READ && option!=LinkOption.NOFOLLOW_LINKS) throw new ReadOnlyFileSystemException();
-		}
-		ABlob data=requireEntry(path).data();
-		if (data==null) throw new FileSystemException(path.toString(),null,"Is a directory");
-		return DLFileChannel.snapshot(path,data);
+		return DLFileChannel.create(lookupPath(path),options);
 	}
 
 	/**
@@ -225,13 +233,15 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	 * @throws ConditionFailedException If the condition does not hold; nothing changes
 	 * @throws IOException If the parent is missing or not a directory, the path is a directory, or in case of other IO error
 	 */
-	public abstract AVector<ACell> install(DLPath path, ABlob content, DLFSCondition condition) throws IOException;
+	public AVector<ACell> install(DLPath path, ABlob content, DLFSCondition condition) throws IOException {
+		return edits().install(lookupPath(path),content,condition);
+	}
 
 	/**
 	 * Gets the persister that saves file content as it is written
 	 * @return Persister, or null to keep content in memory
 	 */
-	protected abstract Persister getContentPersister();
+	protected Persister getContentPersister() { return edits().contentPersister(); }
 
 	/**
 	 * Creates a writer for a new version of a file. Nothing is visible until
@@ -296,12 +306,14 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 
 	/** Sets independent NIO file times using the filesystem's mutation policy. */
 	public void setTimes(DLPath path,FileTime modified,FileTime accessed,FileTime created) throws IOException {
-		throw new UnsupportedOperationException("File timestamps cannot be edited by this implementation");
+		var directory=edits();
+		var target=lookupPath(path);
+		if (modified!=null) directory.setModified(target,CVMLong.create(modified.toMillis()));
 	}
 
 	/** Replace opaque entry metadata, retaining the content modification time. */
 	public void setMetadata(DLPath path,ACell metadata) throws IOException {
-		throw new UnsupportedOperationException("Metadata cannot be edited by this implementation");
+		edits().setMetadata(lookupPath(path),metadata);
 	}
 
 	/** Read a single version without materialising descendants of a virtual directory. */
@@ -311,7 +323,9 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 
 	/** Receives an absolute, normalised path in this mount. Native drives already have a node. */
 	protected DLFSSnapshot resolveEntry(DLPath path) throws IOException {
-		return DLFSEntry.of(getNode(path));
+		try {
+			return drive==null?DLFSEntry.of(getNode(path)):drive.directory().lookup(path);
+		} catch (UncheckedIOException e) { throw e.getCause(); }
 	}
 
 	protected final DLFSSnapshot requireEntry(DLPath path) throws IOException {
@@ -332,7 +346,10 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	 * @return
 	 * @throws IOException 
 	 */
-	protected abstract DLPath createDirectory(DLPath dir, FileAttribute<?>[] attrs) throws IOException;
+	protected DLPath createDirectory(DLPath dir, FileAttribute<?>[] attrs) throws IOException {
+		edits().createDirectory(lookupPath(dir));
+		return dir;
+	}
 
 	/**
 	 * Implementation for DLFSProvider delegation
@@ -343,7 +360,9 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 		requireEntry(path);
 	}
 
-	public abstract void delete(DLPath dlp) throws IOException;
+	public void delete(DLPath path) throws IOException {
+		edits().delete(lookupPath(path));
+	}
 
 	/** Select the copy depth before rendering a view. Only recursive copies need a finite subtree. */
 	protected static AVector<ACell> copyNode(DLFSSnapshot entry,boolean recursive) {
@@ -364,7 +383,9 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	 * @param recursive true to copy a complete directory subtree
 	 * @throws IOException if the copy cannot be completed
 	 */
-	public abstract void copy(DLPath source, DLPath target, boolean recursive) throws IOException;
+	public void copy(DLPath source, DLPath target, boolean recursive) throws IOException {
+		copy(source,target,recursive,false);
+	}
 
 	/**
 	 * Copies a node within this drive, optionally replacing an existing target.
@@ -376,14 +397,29 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	 * @throws IOException if the copy cannot be completed
 	 */
 	public void copy(DLPath source, DLPath target, boolean recursive, boolean replaceExisting) throws IOException {
-		if (replaceExisting) throw new UnsupportedOperationException("Replacing an existing DLFS target is not supported");
-		copy(source,target,recursive);
+		copy(source,target,recursive,replaceExisting,false);
 	}
 
 	/** Copies with optional preservation of independent file timestamps. */
 	public void copy(DLPath source,DLPath target,boolean recursive,boolean replaceExisting,boolean copyAttributes) throws IOException {
-		if (copyAttributes) throw new UnsupportedOperationException("Copying file attributes is not supported");
-		copy(source,target,recursive,replaceExisting);
+		var destination=target.getFileSystem();
+		var dst=destination.lookupPath(target);
+		if (destination.isReadOnly()) throw new ReadOnlyFileSystemException();
+		var entry=requireEntry(source);
+		if (lookupPath(source).equals(localPath(dst))) return;
+		if (dst.getNameCount()==0) throw new FileAlreadyExistsException(dst.toString());
+		if (copyAttributes) throw new UnsupportedOperationException("Cannot install attributes with projected content");
+		if (entry.isDirectory()) {
+			if (recursive) throw new UnsupportedOperationException("Cannot install a projected subtree");
+			destination.edits().createDirectory(dst);
+			return;
+		}
+		ABlob data=entry.data();
+		// A heap-only destination must remain readable after the source store closes.
+		if (destination!=this && destination.getContentPersister()==null) data=new MemoryStore().persist(data);
+		try {
+			destination.install(dst,data,replaceExisting?DLFSCondition.ABSENT_OR_REGULAR_FILE:DLFSCondition.ABSENT);
+		} catch (ConditionFailedException e) { throw new FileAlreadyExistsException(dst.toString()); }
 	}
 
 	/**
@@ -393,7 +429,9 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	 * @param target target path
 	 * @throws IOException if the move cannot be completed
 	 */
-	public abstract void move(DLPath source, DLPath target) throws IOException;
+	public void move(DLPath source, DLPath target) throws IOException {
+		move(source,target,false);
+	}
 
 	/**
 	 * Moves a node within this drive, optionally replacing an existing target.
@@ -404,8 +442,17 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	 * @throws IOException if the move cannot be completed
 	 */
 	public void move(DLPath source, DLPath target, boolean replaceExisting) throws IOException {
-		if (replaceExisting) throw new UnsupportedOperationException("Replacing an existing DLFS target is not supported");
-		move(source,target);
+		var src=lookupPath(source);
+		// A transfer may publish a destination before deleting the source.
+		if (isReadOnly()) throw new ReadOnlyFileSystemException();
+		var dst=localPath(target);
+		if (dst==null) moveAcrossDrives(src,target,replaceExisting);
+		else edits().move(src,dst,replaceExisting);
+	}
+
+	/** A cross-drive move needs a conditional delete of the captured source version. */
+	protected void moveAcrossDrives(DLPath source,DLPath target,boolean replaceExisting) throws IOException {
+		throw new FileSystemException(source.toString(),target.toString(),"Cannot move between these drives");
 	}
 
 	public Hash getRootHash() {
@@ -423,12 +470,14 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	}
 
 	/**
-	 * Creates a file, returning the new node
+	 * Creates an empty file exclusively.
 	 * @param path Path for which to create DLFSNode
-	 * @return New file node
+	 * @return New file node, or null for a projection with no stored node
 	 * @throws IOException In event of IOError
 	 */
-	public abstract AVector<ACell> createFile(DLPath path) throws IOException;
+	public AVector<ACell> createFile(DLPath path) throws IOException {
+		return edits().createFile(lookupPath(path));
+	}
 
 	/**
 	 * Updates a node, returning the new node 

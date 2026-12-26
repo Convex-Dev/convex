@@ -7,17 +7,12 @@ import static convex.lattice.fs.impl.DLFSDirectory.resolveValidUnchecked;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.channels.SeekableByteChannel;
 import java.nio.file.DirectoryStream.Filter;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
 import java.nio.file.NoSuchFileException;
-import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.ReadOnlyFileSystemException;
-import java.nio.file.attribute.FileAttribute;
-import java.nio.file.attribute.FileTime;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -36,7 +31,6 @@ import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.ForkedCursor;
 import convex.lattice.fs.DLFS;
-import convex.lattice.fs.DLFSCondition;
 import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFSLocation;
 import convex.lattice.fs.DLFSNode;
@@ -108,14 +102,15 @@ public class DLFSLocal extends DLFileSystem {
 
 	/** Adapt the existing component so changes of clock apply to both entry points. */
 	protected DLFSLocal(DLFSProvider dlfsProvider,String uriPath,DLFSDirectory directory,DLFSLocation location) {
-		super(dlfsProvider,uriPath);
+		super(dlfsProvider,uriPath,directory);
 		this.directory=directory;
 		this.rootCursor=directory.rootCursor();
 		this.persister=directory.contentPersister();
 		this.location=java.util.Objects.requireNonNull(location);
 	}
 
-	@Override public boolean isReadOnly() { return rootCursor.isReadOnly(); }
+	// A native cursor enforces its own read-only policy and reports cursor errors.
+	@Override protected DLFSDirectory edits() { return directory; }
 
 	@Override public boolean isSameDrive(DLFileSystem other) {
 		return other instanceof DLFSLocal local && location.equals(local.location);
@@ -153,17 +148,6 @@ public class DLFSLocal extends DLFileSystem {
 		return DLFSNode.resolveNode(rootCursor.get(),target);
 	}
 
-	@Override public void setTimes(DLPath path,FileTime modified,FileTime accessed,FileTime created) throws IOException {
-		DLPath target=lookupPath(path);
-		// Access and creation times are unsupported. Ignore them without a lattice write.
-		if (modified==null) return;
-		directory.setModified(target,CVMLong.create(modified.toMillis()));
-	}
-
-	@Override public void setMetadata(DLPath path,ACell metadata) throws IOException {
-		directory.setMetadata(lookupPath(path),metadata);
-	}
-
 	/**
 	 * Returns the underlying cursor. Applications control mutation time with
 	 * {@link #setClock(Supplier)} or supply a clock when constructing a domain adapter.
@@ -187,11 +171,6 @@ public class DLFSLocal extends DLFileSystem {
 		if (raw==null) throw new NoSuchFileException(dir.toString());
 		Index<?,?> entries=DLFSNode.checkedDirectoryEntries(raw,target);
 		return DLDirectoryStream.create(dir,entries,filter);
-	}
-
-	@Override
-	public SeekableByteChannel newByteChannel(DLPath path, Set<? extends OpenOption> options, FileAttribute<?>[] attrs) throws IOException {
-		return DLFileChannel.create(this,options,lookupPath(path));
 	}
 
 	/**
@@ -255,45 +234,11 @@ public class DLFSLocal extends DLFileSystem {
 	}
 
 	@Override
-	public AVector<ACell> install(DLPath path, ABlob content, DLFSCondition condition) throws IOException {
-		DLPath target=lookupPath(path);
-		if (target.getNameCount()==0) throw new FileSystemException(target.toString(),null,"Cannot install over the DLFS root");
-		return directory.installPrepared(target,checkpointBlob(content),condition);
-	}
-
-	@Override
-	protected Persister getContentPersister() {
-		return persister;
-	}
-
-	@Override
-	protected DLPath createDirectory(DLPath dir, FileAttribute<?>[] attrs) throws IOException {
-		directory.createDirectory(lookupPath(dir));
-		return dir;
-	}
-
-	@Override
-	public AVector<ACell> createFile(DLPath path) throws IOException {
-		return directory.createFile(lookupPath(path));
-	}
-
-	@Override
-	public void delete(DLPath path) throws IOException {
-		directory.delete(lookupPath(path));
-	}
-
-	@Override
-	public void copy(DLPath source, DLPath target, boolean recursive) throws IOException {
-		copy(source,target,recursive,false);
-	}
-
-	@Override
-	public void copy(DLPath source, DLPath target, boolean recursive, boolean replaceExisting) throws IOException {
-		copy(source,target,recursive,replaceExisting,false);
-	}
-
-	@Override
 	public void copy(DLPath source,DLPath target,boolean recursive,boolean replaceExisting,boolean copyAttributes) throws IOException {
+		if (!(target.getFileSystem() instanceof DLFSLocal)) {
+			super.copy(source,target,recursive,replaceExisting,copyAttributes);
+			return;
+		}
 		DLPath dst=localPath(target);
 		if (dst==null) {
 			transfer(source,target,recursive,replaceExisting,false,copyAttributes);
@@ -319,22 +264,8 @@ public class DLFSLocal extends DLFileSystem {
 	}
 
 	@Override
-	public void move(DLPath source, DLPath target) throws IOException {
-		move(source,target,false);
-	}
-
-	@Override
-	public void move(DLPath source, DLPath target, boolean replaceExisting) throws IOException {
-		checkOpen();
-		// A cross-drive move publishes the destination before deleting the
-		// source. Reject a known read-only source before either step.
-		if (isReadOnly()) throw new ReadOnlyFileSystemException();
-		DLPath dst=localPath(target);
-		if (dst==null) {
-			transfer(source,target,true,replaceExisting,true,true);
-			return;
-		}
-		directory.move(lookupPath(source),dst,replaceExisting);
+	protected void moveAcrossDrives(DLPath source,DLPath target,boolean replaceExisting) throws IOException {
+		transfer(source,target,true,replaceExisting,true,true);
 	}
 
 	/** Copies one immutable snapshot, then conditionally removes precisely that source. */

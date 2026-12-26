@@ -3,21 +3,16 @@ package convex.lattice.fs.impl;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.FileAlreadyExistsException;
-import java.nio.file.FileSystemException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.ReadOnlyFileSystemException;
-import java.nio.file.attribute.FileAttribute;
-import java.nio.file.attribute.FileTime;
 import java.util.Objects;
 import java.util.function.Supplier;
 
-import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
-import convex.core.store.Persister;
+import convex.lattice.fs.ADLFSDrive;
 import convex.lattice.fs.DLFS;
-import convex.lattice.fs.DLFSCondition;
 import convex.lattice.fs.DLFSCorruptionException;
 import convex.lattice.fs.DLFSEntry;
 import convex.lattice.fs.DLFSSnapshot;
@@ -25,8 +20,8 @@ import convex.lattice.fs.DLFileSystem;
 import convex.lattice.fs.DLPath;
 
 /**
- * Reads a projected directory tree. Each lookup takes one snapshot at the
- * root. Only node and hash requests and copies materialise a virtual subtree.
+ * Adapts an explicitly bound drive or a read-only supplier. A supplier may
+ * return a different component on every call and conveys no editing authority.
  */
 public final class ViewFileSystem extends DLFileSystem {
 	private final Supplier<? extends DLFSEntry> source;
@@ -36,10 +31,13 @@ public final class ViewFileSystem extends DLFileSystem {
 		this.source=Objects.requireNonNull(source);
 	}
 
-	@Override public boolean isReadOnly() { return true; }
+	public ViewFileSystem(ADLFSDrive<?> drive) {
+		super(DLFS.provider(),null,Objects.requireNonNull(drive));
+		this.source=() -> drive;
+	}
 
 	@Override protected DLFSSnapshot resolveEntry(DLPath path) throws IOException {
-		return lookup(capture(),path);
+		return drive==null?lookup(capture(),path):super.resolveEntry(path);
 	}
 
 	private DLFSSnapshot capture() throws IOException {
@@ -102,29 +100,37 @@ public final class ViewFileSystem extends DLFileSystem {
 		return new ReadOnlyFileSystemException();
 	}
 
-	@Override public void sync() { checkOpen(); }
-	@Override public DLFileSystem fork() { throw readOnly(); }
-	@Override protected Persister getContentPersister() { throw readOnly(); }
-	@Override public void merge(AVector<ACell> other) { throw readOnly(); }
-	@Override public void delete(DLPath path) { throw readOnly(); }
-	@Override public void move(DLPath src,DLPath dst) { throw readOnly(); }
-	@Override public void copy(DLPath src,DLPath dst,boolean recursive) throws IOException {
-		copy(src,dst,recursive,false);
+	@Override public void sync() {
+		checkOpen();
+		if (!isReadOnly()) drive.sync();
 	}
 
-	@Override public void copy(DLPath src,DLPath dst,boolean recursive,boolean replaceExisting) throws IOException {
-		copy(src,dst,recursive,replaceExisting,false);
+	@Override public DLFileSystem fork() {
+		if (drive==null) throw readOnly();
+		checkOpen();
+		return drive.fork().fileSystem();
+	}
+
+	// An arbitrary component has no inverse from an exported CAD028 node.
+	@Override public void merge(AVector<ACell> other) { throw unsupported(); }
+	@Override public AVector<ACell> updateNode(DLPath path,AVector<ACell> node) { throw unsupported(); }
+
+	private UnsupportedOperationException unsupported() {
+		checkOpen();
+		if (isReadOnly()) throw readOnly();
+		return new UnsupportedOperationException("A projected drive cannot import raw DLFS nodes");
 	}
 
 	/** Copies out to a writable drive. The copy reads one version of this view. */
 	@Override public void copy(DLPath src,DLPath dst,boolean recursive,boolean replaceExisting,boolean copyAttributes) throws IOException {
+		if (!(dst.getFileSystem() instanceof DLFSLocal destination)) {
+			super.copy(src,dst,recursive,replaceExisting,copyAttributes);
+			return;
+		}
 		if (dst.getFileSystem().isReadOnly()) throw readOnly();
 		var entry=requireEntry(src);
 		var target=dst.toAbsolutePath().normalize();
 		if (target.getNameCount()==0) throw new FileAlreadyExistsException(dst.toString());
-		if (!(target.getFileSystem() instanceof DLFSLocal destination)) {
-			throw new FileSystemException(src.toString(),dst.toString(),"Unsupported DLFS destination implementation");
-		}
 		// Before rendering, which can be expensive for a virtual entry
 		destination.checkReceive(target,replaceExisting);
 		AVector<ACell> node;
@@ -136,11 +142,4 @@ public final class ViewFileSystem extends DLFileSystem {
 		// A view does not know which stores its entries read from
 		destination.receive(target,node,replaceExisting,copyAttributes,true);
 	}
-
-	@Override public void setTimes(DLPath path,FileTime modified,FileTime accessed,FileTime created) { throw readOnly(); }
-	@Override public void setMetadata(DLPath path,ACell metadata) { throw readOnly(); }
-	@Override public AVector<ACell> createFile(DLPath path) { throw readOnly(); }
-	@Override protected DLPath createDirectory(DLPath path,FileAttribute<?>[] attrs) { throw readOnly(); }
-	@Override public AVector<ACell> updateNode(DLPath path,AVector<ACell> node) { throw readOnly(); }
-	@Override public AVector<ACell> install(DLPath path,ABlob content,DLFSCondition condition) { throw readOnly(); }
 }

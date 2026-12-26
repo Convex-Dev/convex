@@ -3,20 +3,25 @@ package convex.lattice.fs.impl;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
+import java.nio.channels.NonReadableChannelException;
 import java.nio.channels.NonWritableChannelException;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.OpenOption;
+import java.nio.file.ReadOnlyFileSystemException;
 import java.nio.file.StandardOpenOption;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 import convex.core.data.ABlob;
-import convex.core.data.ACell;
-import convex.core.data.AVector;
 import convex.core.data.Blob;
 import convex.core.data.Blobs;
 import convex.core.data.prim.CVMLong;
+import convex.core.util.Utils;
+import convex.lattice.fs.ConditionFailedException;
 import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLFileSystem;
 import convex.lattice.fs.DLPath;
@@ -24,67 +29,88 @@ import convex.lattice.fs.DLPath;
 public class DLFileChannel implements SeekableByteChannel {
 
 	private volatile boolean isOpen=true;
-	private boolean readOnly=true;
-	// The channel's monitor guards its position and persist countdown. The drive's
-	// state needs no lock: each chunk of a write installs by one atomic update.
-	private long position=0;
+	private final DLPath path;
+	private final DLFileSystem fileSystem;
+	private final ABlob snapshot;
+	private final boolean readable, writable, append;
+
+	// The monitor guards the position and countdown. Each chunk is one atomic edit.
+	private long position;
 	private int bytesUntilPersist=DLFileSystem.BLOB_PERSIST_INTERVAL;
-	private DLPath path;
-	private DLFSLocal fileSystem;
-	private ABlob snapshot;
+
+	private DLFileChannel(DLPath path,ABlob snapshot,boolean readable,boolean writable,boolean append) {
+		this.path=path;
+		this.fileSystem=path.getFileSystem();
+		this.snapshot=snapshot;
+		this.readable=readable;
+		this.writable=writable;
+		this.append=append;
+	}
 
 	/** A read-only channel over one immutable file version, tied to its mount. */
 	public static DLFileChannel snapshot(DLPath path,ABlob data) {
-		var channel=new DLFileChannel(null,path);
-		channel.snapshot=java.util.Objects.requireNonNull(data);
+		return new DLFileChannel(path,java.util.Objects.requireNonNull(data),true,false,false);
+	}
+
+	/** Open a normalised path, using the component's conditional create for new files. */
+	public static DLFileChannel create(DLPath path,Set<? extends OpenOption> options) throws IOException {
+		var fs=path.getFileSystem();
+		for (var option:options) {
+			if (option==LinkOption.NOFOLLOW_LINKS) continue;
+			if (!(option instanceof StandardOpenOption standard)) throw new UnsupportedOperationException("Unknown open option: "+option);
+			switch (standard) {
+				case DELETE_ON_CLOSE, SYNC, DSYNC -> throw new UnsupportedOperationException("Unsupported DLFS open option: "+option);
+				default -> {}
+			}
+		}
+		boolean append=options.contains(StandardOpenOption.APPEND);
+		boolean writable=append || options.contains(StandardOpenOption.WRITE);
+		boolean readable=!writable || options.contains(StandardOpenOption.READ);
+		boolean truncate=writable && options.contains(StandardOpenOption.TRUNCATE_EXISTING);
+		if (append && (readable || truncate)) throw new IllegalArgumentException("APPEND with READ or TRUNCATE_EXISTING");
+		if (writable && fs.isReadOnly()) throw new ReadOnlyFileSystemException();
+
+		boolean exclusive=writable && options.contains(StandardOpenOption.CREATE_NEW);
+		ABlob data=null;
+		if (!exclusive) data=lookup(path);
+		if (data==null) {
+			if (!exclusive && !(writable && options.contains(StandardOpenOption.CREATE))) throw new NoSuchFileException(path.toString());
+			try {
+				fs.createFile(path);
+				data=Blob.EMPTY;
+				truncate=false;
+			} catch (FileAlreadyExistsException e) {
+				if (exclusive) throw e;
+				data=lookup(path);
+				if (data==null) throw new NoSuchFileException(path.toString());
+			}
+		}
+		if (!writable && !(fs instanceof DLFSLocal)) return snapshot(path,data);
+		var channel=new DLFileChannel(path,null,readable,writable,append);
+		if (truncate && data.count()!=0) channel.truncate(0);
+		if (append) channel.position=data.count();
 		return channel;
 	}
-	
-	private DLFileChannel(DLFSLocal fs, DLPath path) {
-		this.fileSystem=fs;
-		this.path=path;
-	}
-	
-	static DLFileChannel create(DLFSLocal fs, Set<? extends OpenOption> options, DLPath path) throws IOException {
-		AVector<ACell> node= fs.getNode(path);
-		
-		boolean append=false;
-		boolean truncate=false;
-		boolean readOnly=true;
-		if (options!=null) {
-			if (options.contains(StandardOpenOption.WRITE)) {
-				readOnly=false;
-			}
-			if (options.contains(StandardOpenOption.CREATE_NEW)) {
-				if (node!=null) {
-					throw new FileAlreadyExistsException(path.toString());
-				}
-			}
-			if (options.contains(StandardOpenOption.APPEND)) {
-				append=true;
-			}
-			if (options.contains(StandardOpenOption.TRUNCATE_EXISTING)) {
-				truncate=true;
-			}
-		}
-		
-		if (node==null) {
-			if (readOnly) throw new NoSuchFileException(path.toString());
-			node=fs.createFile(path);
+
+	private static ABlob lookup(DLPath path) throws IOException {
+		var fs=path.getFileSystem();
+		ABlob data;
+		if (fs instanceof DLFSLocal local) {
+			var node=local.getNode(path);
+			if (node==null) return null;
+			data=DLFSNode.getData(node);
 		} else {
-			if (DLFSNode.getData(node)==null) throw new NoSuchFileException(path.toString());
+			var entry=fs.entry(path);
+			if (entry==null) return null;
+			data=entry.data();
 		}
-		DLFileChannel fc=new DLFileChannel(fs,path);
-		fc.readOnly=readOnly;
-		if (truncate) fc.truncate(0);
-		if (append) fc.position=DLFSNode.getData(node).count();
-		
-		return fc;
+		if (data==null) throw new FileSystemException(path.toString(),null,"Is a directory");
+		return data;
 	}
 
 	@Override
 	public boolean isOpen() {
-		return isOpen && path.getFileSystem().isOpen();
+		return isOpen && fileSystem.isOpen();
 	}
 
 	@Override
@@ -96,6 +122,7 @@ public class DLFileChannel implements SeekableByteChannel {
 	public int read(ByteBuffer dst) throws IOException {
 		synchronized(this) {
 			checkOpen();
+			if (!readable) throw new NonReadableChannelException();
 			ABlob data=getData();
 			
 			// position beyond end legal, but reads register end of file
@@ -111,23 +138,24 @@ public class DLFileChannel implements SeekableByteChannel {
 	public int write(ByteBuffer src) throws IOException {
 		synchronized(this) {
 			checkOpen();
-			if (readOnly) throw new NonWritableChannelException();
+			if (!writable) throw new NonWritableChannelException();
 			int written=src.remaining();
-			CVMLong operationTime=fileSystem.currentTimestamp();
+			CVMLong operationTime=operationTime();
 			while (src.hasRemaining()) {
 				int n=Math.min(src.remaining(),bytesUntilPersist);
 				ByteBuffer part=src.slice();
 				part.limit(n);
 				Blob blob=Blob.fromByteBuffer(part);
 
-				long pos=position;
+				long start=position;
 				boolean persist=(n==bytesUntilPersist);
-				fileSystem.updateFileData(path,data -> {
+				long length=update(data -> {
+					long pos=append?data.count():start;
 					if (data.count()<pos) data=data.append(Blobs.createZero(pos-data.count()));
 					return data.replaceSlice(pos,blob);
 				},operationTime,persist);
 
-				position=pos+n;
+				position=append?length:start+n;
 				src.position(src.position()+n);
 				bytesUntilPersist=persist
 					? DLFileSystem.BLOB_PERSIST_INTERVAL
@@ -137,15 +165,28 @@ public class DLFileChannel implements SeekableByteChannel {
 		}
 	}
 
-	protected AVector<ACell> updateNode(AVector<ACell> newNode) throws IOException {
-		return updateNode(newNode,fileSystem.currentTimestamp());
+	private CVMLong operationTime() {
+		return fileSystem instanceof DLFSLocal local?local.currentTimestamp():null;
 	}
 
-	private AVector<ACell> updateNode(AVector<ACell> newNode, CVMLong operationTime) throws IOException {
-		if (readOnly) {
-			throw new NonWritableChannelException();
+	private long update(UnaryOperator<ABlob> edit,CVMLong time,boolean checkpoint) throws IOException {
+		if (fileSystem instanceof DLFSLocal local) {
+			// Preserve persisted cells by identity and checkpoint only at chunk boundaries.
+			return DLFSNode.getData(local.updateFileData(path,edit,time,checkpoint)).count();
 		}
-		return fileSystem.updateNode(path,newNode,operationTime);
+		// A projection can render fresh cells on every lookup. Compare their value
+		// inside the component update and reapply the slice if another edit won.
+		while (true) {
+			ABlob before=getData();
+			ABlob after=edit.apply(before);
+			if (Utils.equals(before,after)) return before.count();
+			try {
+				fileSystem.install(path,after,node -> DLFSNode.isRegularFile(node) && Utils.equals(before,DLFSNode.getData(node)));
+				return after.count();
+			} catch (ConditionFailedException e) {
+				if (e.wasAbsent()) throw new NoSuchFileException(path.toString());
+			}
+		}
 	}
 
 	@Override
@@ -175,42 +216,23 @@ public class DLFileChannel implements SeekableByteChannel {
 		}
 	}
 
-	/**
-	 * Gets data, or throws if not a data file
-	 * @return
-	 * @throws NoSuchFileException
-	 */
 	private ABlob getData() throws IOException {
 		if (snapshot!=null) return snapshot;
-		AVector<ACell> node=getNode();
-		return DLFSNode.getData(node);
-	}
-
-	/**
-	 * Gets a node, or throws if not an existent node
-	 * @return
-	 * @throws NoSuchFileException
-	 */
-	private AVector<ACell> getNode() throws IOException {
-		AVector<ACell> node= fileSystem.getNode(path);
-		if (node==null) throw new NoSuchFileException(path.toString());
-		return node;
+		ABlob data=lookup(path);
+		if (data==null) throw new NoSuchFileException(path.toString());
+		return data;
 	}
 
 	@Override
 	public SeekableByteChannel truncate(long size) throws IOException {
 		checkOpen();
-		if (readOnly) throw new NonWritableChannelException();
+		if (!writable) throw new NonWritableChannelException();
 		if (size<0) throw new IllegalArgumentException("Negative size");
 
 		synchronized(this) {
-			fileSystem.updateFileData(path,data -> data.slice(0,Math.min(size,data.count())),
-				fileSystem.currentTimestamp(),false);
+			update(data -> data.slice(0,Math.min(size,data.count())),operationTime(),false);
 			position=Math.min(position,size);
 		}
 		return this;
 	}
-
-
-
 }

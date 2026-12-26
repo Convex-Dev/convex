@@ -356,13 +356,13 @@ Pass the original paths to `Files.move` or `Files.copy` directly.
 
 Moves from a read-only DLFS drive to another DLFS drive fail before creating
 or replacing the destination. Use `Files.copy` to recover historical contents.
-Cross-drive moves from writable sources publish a snapshot at the destination before conditionally
-deleting that same source value. If the source changes meanwhile, both versions
+Moves between native drives publish a snapshot at the destination before
+conditionally deleting that same source value. If the source changes meanwhile, both versions
 remain and the move reports an error. Such moves cannot honour `ATOMIC_MOVE`.
 Different NIO providers use Java's generic copy/move path. Copies of directories
 are shallow unless `DLFSOption.RECURSIVE` is supplied between DLFS drives.
-A shallow copy from a read-only view creates an empty directory with the
-source metadata. It never lists the children or generates their contents.
+A shallow copy from a read-only view into a native drive creates an empty
+directory with the source metadata. It never lists the children or generates their contents.
 This works even when the view contains cycles. A recursive copy of a cyclic
 directory raises `FileSystemLoopException` and leaves the destination unchanged.
 
@@ -650,17 +650,35 @@ nor retains a durable application root. Follow the host's
 [persistence policy](../../convex-core/docs/LATTICE_APPLICATIONS.md#retention-durability-and-networking)
 for retention and recovery.
 
-### Read-only filesystem views
+### Custom drives and Java NIO
 
 `ADLFSDrive<V>` exposes the directory projection through `entry()` and
 a Java NIO filesystem through `fileSystem()`. Custom drives implement
-`rebind(cursor)` for a fresh binding. The default projection and NIO adapter
-are read-only. A drive can supply its own path edits and override
-`createFileSystem()` to expose them through NIO. Derive reads and edits
-from the supplied cursor, including any children resolved later.
+`rebind(cursor)` for a fresh binding. Derive reads and edits from the supplied
+cursor, including children resolved later. The default adapter uses that same
+binding for NIO operations, including edits inside a transaction draft.
 
-The standard writable `DLFSDrive` keeps its
-record and native update path. A `DLFSView<V>` renders a cursor over any
+A drive starts read-only. To support edits, report the binding's writability
+through `isReadOnly()` and implement the relevant component operations.
+For example, a flat map can implement just the conditional `install` operation.
+That enables exclusive creation, replacement, seekable writes, append,
+truncation and copying files into the map. Deletion and renaming still
+require their own operations. The drive can keep its application data format.
+
+Channel writes update the working copy in chunks. Use `newWriter` and
+`commit()` to replace a whole file atomically. For large files supply a content
+persister so finished blob branches can leave working memory as the writer
+grows. Forking the filesystem uses the component's fork. Sync publishes
+according to that component's rules.
+
+The generic adapter can also create a shallow directory copy when the target
+supports directory creation. Recursive directory copies and `COPY_ATTRIBUTES`
+need a native destination. Cross-drive moves require two native drives so
+the source can be deleted conditionally.
+
+### Read-only filesystem views
+
+A `DLFSView<V>` renders a cursor over any
 application state as a live read-only drive. For a single file or directory
 without a mount, use `DLFSEntryComponent<V>` with a function from the captured
 value to a `DLFSSnapshot`.
@@ -710,12 +728,14 @@ A directory supplies distinct path segments through `names()` and resolves
 one segment through `child(name)`. A generated
 file can defer computing `data()` by returning false from `isDirectory()`.
 Override `size()` as well if the byte length is available without rendering.
-An open channel on a read-only view retains the bytes it opened. A native
-channel continues to read the current contents at its path.
+A read-only channel on a projected drive retains the bytes it opened, even
+if the component supports edits. Writable channels and native channels read
+the current contents at their path.
 
-The component's `value()` exposes its backing state. Give readers who should
-see only the projection the filesystem handle. Mounting does not sign, publish
-or grant authority to edit the source.
+The component's `value()` exposes its backing state. To share a read-only
+projection of a writable drive, give readers `DLFS.mount(() -> drive)`.
+The supplier grants no editing authority. Sharing `drive.fileSystem()`
+directly gives access to the operations supported by that drive.
 
 ### Entry semantics
 

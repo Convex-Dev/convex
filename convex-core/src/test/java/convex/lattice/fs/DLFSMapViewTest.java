@@ -4,9 +4,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.ReadOnlyFileSystemException;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -46,6 +51,8 @@ class DLFSMapViewTest {
 
 	private static final class MapDrive extends ADLFSDrive<AHashMap<AString,ABlob>>
 			implements TransactionalComponent<AHashMap<AString,ABlob>,MapDrive> {
+		private Runnable beforeInstall;
+
 		MapDrive(AForkableCursor<AHashMap<AString,ABlob>> files) {
 			super(files,Directory::new);
 		}
@@ -57,6 +64,11 @@ class DLFSMapViewTest {
 		@Override public boolean isReadOnly() { return storage.isReadOnly(); }
 
 		@Override protected AVector<ACell> install(DLPath path,ABlob data,DLFSCondition condition) throws IOException {
+			if (beforeInstall!=null) {
+				var action=beforeInstall;
+				beforeInstall=null;
+				action.run();
+			}
 			if (path.getNameCount()!=1) throw new FileSystemException(path.toString(),null,"Expected one file name");
 			var name=path.getCVMFileName();
 			// The condition and writer result both use a native node. Adapt just
@@ -158,15 +170,136 @@ class DLFSMapViewTest {
 		assertEquals(TWO,files.get().get(A));
 	}
 
-	@Test void theDefaultNioAdapterReadsLiveChangesButRemainsReadOnly() throws IOException {
+	@Test void nioEditsTheMapAndAReadChannelPinsOneVersion() throws IOException {
 		try (var fs=drive.fileSystem()) {
-			assertTrue(fs.isReadOnly());
+			assertFalse(fs.isReadOnly());
 			var path=fs.getPath("/a");
-			drive.resolve(A).setData(ONE);
-			assertThrows(ReadOnlyFileSystemException.class,() -> Files.delete(path));
-			assertEquals("one",Files.readString(path));
-			files.updateAndGet(map -> map.assoc(A,TWO));
+			Files.writeString(path,"one");
+			assertTrue(Files.isWritable(path));
+			assertEquals(ONE,files.get().get(A));
+			try (var in=Files.newByteChannel(path)) {
+				drive.resolve(A).setData(TWO);
+				var bytes=ByteBuffer.allocate(3);
+				assertEquals(3,in.read(bytes));
+				assertArrayEquals(ONE.getBytes(),bytes.array());
+			}
 			assertEquals("two",Files.readString(path));
+			// The flat map supplies no delete operation.
+			assertThrows(ReadOnlyFileSystemException.class,() -> Files.delete(path));
+		}
+	}
+
+	@Test void writableDriveDoesNotGrantWritesToSupplierOrSnapshotMounts() throws IOException {
+		drive.resolve(A).setData(ONE);
+		try (var supplier=DLFS.mount(() -> drive); var snapshot=drive.snapshot().fileSystem()) {
+			for (var fs:List.of(supplier,snapshot)) {
+				assertTrue(fs.isReadOnly());
+				var path=fs.getPath("/a");
+				assertFalse(Files.isWritable(path));
+				assertThrows(ReadOnlyFileSystemException.class,() -> Files.writeString(path,"two"));
+				assertThrows(ReadOnlyFileSystemException.class,() -> Files.delete(path));
+			}
+			Files.writeString(drive.fileSystem().getPath("/a"),"two");
+			assertEquals("two",Files.readString(supplier.getPath("/a")));
+			assertEquals("one",Files.readString(snapshot.getPath("/a")));
+		}
+	}
+
+	@Test void nioCreatesExclusivelyAndReplacesExistingContent() throws IOException {
+		var path=drive.fileSystem().getPath("/a");
+		assertThrows(NoSuchFileException.class,() -> Files.newByteChannel(path,StandardOpenOption.WRITE));
+		Files.writeString(path,"longer",StandardOpenOption.CREATE_NEW);
+		assertThrows(FileAlreadyExistsException.class,() -> Files.createFile(path));
+		assertEquals("longer",Files.readString(path));
+		Files.writeString(path,"one");
+		assertEquals(ONE,files.get().get(A));
+	}
+
+	@Test void aConcurrentCreateIsOpenedOnlyWhenCreationIsNotExclusive() throws IOException {
+		var path=drive.fileSystem().getPath("/a");
+		drive.beforeInstall=() -> files.updateAndGet(map -> map.assoc(A,ONE));
+		assertThrows(FileAlreadyExistsException.class,() -> Files.createFile(path));
+		assertEquals(ONE,files.get().get(A));
+		files.updateAndGet(map -> map.dissoc(A));
+		drive.beforeInstall=() -> files.updateAndGet(map -> map.assoc(A,TWO));
+		Files.writeString(path,"!",StandardOpenOption.CREATE,StandardOpenOption.APPEND);
+		assertEquals("two!",Files.readString(path));
+	}
+
+	@Test void invalidOpenOptionsFailBeforeCreatingAFile() {
+		var path=drive.fileSystem().getPath("/a");
+		assertThrows(IllegalArgumentException.class,() -> Files.newByteChannel(path,
+			StandardOpenOption.APPEND,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING));
+		assertThrows(UnsupportedOperationException.class,() -> Files.newByteChannel(path,
+			StandardOpenOption.WRITE,StandardOpenOption.CREATE,StandardOpenOption.DELETE_ON_CLOSE));
+		assertFalse(drive.resolve(A).exists());
+	}
+
+	@Test void aChannelEditsTheLatestBytesAndDoesNotResurrectADeletedFile() throws IOException {
+		var path=drive.fileSystem().getPath("/a");
+		Files.writeString(path,"one");
+		try (var channel=Files.newByteChannel(path,StandardOpenOption.WRITE)) {
+			drive.resolve(A).setData(TWO);
+			channel.position(1).write(ByteBuffer.wrap(new byte[]{'!'}));
+			assertEquals("t!o",Files.readString(path));
+			channel.truncate(1).position(2).write(ByteBuffer.wrap(new byte[]{'x'}));
+			assertArrayEquals(new byte[]{'t',0,'x'},Files.readAllBytes(path));
+			files.updateAndGet(map -> map.dissoc(A));
+			assertThrows(NoSuchFileException.class,() -> channel.write(ByteBuffer.wrap(new byte[]{1})));
+			assertFalse(Files.exists(path));
+		}
+	}
+
+	@Test void anAppendRetriesAtTheNewEndIfAnotherWriterWinsTheInstall() throws IOException {
+		var path=drive.fileSystem().getPath("/a");
+		Files.writeString(path,"one");
+		try (var channel=Files.newByteChannel(path,StandardOpenOption.APPEND)) {
+			drive.beforeInstall=() -> files.updateAndGet(map -> map.assoc(A,TWO.append(ONE)));
+			assertEquals(1,channel.write(ByteBuffer.wrap(new byte[]{'!'})));
+			assertEquals(7,channel.position());
+			assertEquals("twoone!",Files.readString(path));
+		}
+	}
+
+	@Test void failedTransactionDiscardsNioWrites() {
+		var before=files.get();
+		var error=assertThrows(UncheckedIOException.class,() -> drive.execute(draft -> {
+			try {
+				var path=draft.fileSystem().getPath("/a");
+				Files.writeString(path,"one");
+				assertEquals(ONE,draft.resolve(A).data());
+				assertSame(before,files.get());
+				Files.createFile(path);
+			} catch (IOException e) { throw new UncheckedIOException(e); }
+		}));
+		assertInstanceOf(FileAlreadyExistsException.class,error.getCause());
+		assertSame(before,files.get());
+	}
+
+	@Test void aNioForkPublishesThroughItsComponent() throws IOException {
+		try (var fs=drive.fileSystem().fork()) {
+			var path=fs.getPath("/a");
+			Files.writeString(path,"one");
+			assertFalse(drive.resolve(A).exists());
+			assertEquals("one",Files.readString(path));
+			fs.sync();
+			assertEquals(ONE,files.get().get(A));
+		}
+	}
+
+	@Test void copiesUseTheTargetsConditionalInstall() throws IOException {
+		try (var fs=drive.fileSystem(); var local=DLFS.createLocal()) {
+			var a=fs.getPath("/a");
+			var b=fs.getPath("/b");
+			var source=local.getPath("/source");
+			Files.writeString(source,"one");
+			Files.copy(source,a);
+			Files.copy(a,b);
+			Files.writeString(a,"two");
+			assertThrows(FileAlreadyExistsException.class,() -> Files.copy(a,b));
+			assertEquals(ONE,files.get().get(B));
+			Files.copy(a,b,StandardCopyOption.REPLACE_EXISTING);
+			assertEquals(TWO,files.get().get(B));
 		}
 	}
 }

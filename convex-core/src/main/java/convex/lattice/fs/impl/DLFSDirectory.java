@@ -88,7 +88,7 @@ public final class DLFSDirectory extends ADLFSDrive<AVector<ACell>> {
 
 	private CVMLong currentTimestamp() { return clock.get(); }
 
-	void setModified(DLPath target,CVMLong mtime) throws IOException {
+	@Override protected void setModified(DLPath target,CVMLong mtime) throws IOException {
 		editAttributes(target,(node,time) -> DLFSNode.withMTime(node,mtime).assoc(DLFSNode.POS_UTIME,time));
 	}
 
@@ -113,10 +113,6 @@ public final class DLFSDirectory extends ADLFSDrive<AVector<ACell>> {
 
 		// Save before the update, so a retry under contention redoes only the install
 		ABlob data=persister==null?content:persister.persist(content);
-		return installPrepared(target,data,condition);
-	}
-
-	AVector<ACell> installPrepared(DLPath target,ABlob data,DLFSCondition condition) throws IOException {
 		CVMLong operationTime=currentTimestamp();
 		// Set by every run of the update function, so it reflects the run that landed
 		AtomicReference<AVector<ACell>> replaced=new AtomicReference<>();

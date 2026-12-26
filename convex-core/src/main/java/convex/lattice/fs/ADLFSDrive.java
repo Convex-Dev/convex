@@ -3,6 +3,7 @@ package convex.lattice.fs;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.ClosedFileSystemException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.ReadOnlyFileSystemException;
 import java.util.function.Function;
@@ -10,11 +11,13 @@ import java.util.function.Function;
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
+import convex.core.data.Blob;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.Persister;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.ATransformCursor;
 import convex.lattice.cursor.ReadOnlyCursorException;
+import convex.lattice.fs.impl.ViewFileSystem;
 
 /**
  * A mountable directory component. V is the backing application's
@@ -29,8 +32,8 @@ public abstract class ADLFSDrive<V extends ACell> extends ADLFSMountedEntry<V> i
 		super(storage,projection);
 	}
 
-	/** The default NIO adapter exposes a read-only projection on first use. */
-	protected DLFileSystem createFileSystem() { return DLFS.mount(this::entry); }
+	/** Bind the adapter to this component, including its editing policy and draft cursor. */
+	protected DLFileSystem createFileSystem() { return new ViewFileSystem(this); }
 
 	/** Existing adapter, or null if no filesystem has been requested. */
 	protected final DLFileSystem mountedFileSystem() { return files; }
@@ -60,9 +63,27 @@ public abstract class ADLFSDrive<V extends ACell> extends ADLFSMountedEntry<V> i
 	// Entry handles call these with absolute, normalised logical names. A projection
 	// can implement edits against its own storage without exporting a native tree.
 	protected Persister contentPersister() { return null; }
+
+	/**
+	 * Test the condition and replace the file in a single component update.
+	 * Supply the current file as a node, or null for absence, and return that
+	 * same previous value on success. Throw {@link ConditionFailedException}
+	 * on a mismatch. Seekable writes use this check to retry a concurrent edit.
+	 * Implementations with a content persister should save data before the update.
+	 */
 	protected AVector<ACell> install(DLPath path,ABlob data,DLFSCondition condition) throws IOException { throw new ReadOnlyFileSystemException(); }
 	protected void setMetadata(DLPath path,ACell metadata) throws IOException { throw new ReadOnlyFileSystemException(); }
-	protected AVector<ACell> createFile(DLPath path) throws IOException { throw new ReadOnlyFileSystemException(); }
+	protected void setModified(DLPath path,CVMLong modified) throws IOException { throw new ReadOnlyFileSystemException(); }
+
+	/**
+	 * Create exclusively. Return the new node if stored natively. A projection
+	 * has no such node, and reading back after the install could see a later edit.
+	 */
+	protected AVector<ACell> createFile(DLPath path) throws IOException {
+		try { install(path,Blob.EMPTY,DLFSCondition.ABSENT); }
+		catch (ConditionFailedException e) { throw new FileAlreadyExistsException(path.toString()); }
+		return null;
+	}
 	protected void createDirectory(DLPath path) throws IOException { throw new ReadOnlyFileSystemException(); }
 	protected void delete(DLPath path) throws IOException { throw new ReadOnlyFileSystemException(); }
 	protected void move(DLPath source,DLPath target,boolean replaceExisting) throws IOException { throw new ReadOnlyFileSystemException(); }
@@ -119,6 +140,8 @@ public abstract class ADLFSDrive<V extends ACell> extends ADLFSMountedEntry<V> i
 	@Override public abstract ADLFSDrive<V> rebind(AForkableCursor<V> cursor);
 
 	@Override public ADLFSDrive<V> snapshot() { return rebind(storage.snapshot()); }
+
+	@Override public ADLFSDrive<V> fork() { return rebind(storage.fork()); }
 
 	public boolean isOpen() {
 		var current=files;

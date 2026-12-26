@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
-import java.nio.file.FileSystemException;
 import java.nio.file.FileSystemLoopException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -24,6 +23,9 @@ import convex.core.data.AString;
 import convex.core.data.Blob;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
+import convex.lattice.cursor.Cursors;
+import convex.lattice.fs.impl.DLFSDirectory;
+import convex.lattice.fs.impl.ViewFileSystem;
 
 class DLFSResolutionTest {
 	private static final AString MOUNT=Strings.create("mount");
@@ -151,10 +153,35 @@ class DLFSResolutionTest {
 			assertThrows(NoSuchFileException.class,() -> Files.copy(view.getPath("/missing"),target.getPath("/x")));
 			assertThrows(NoSuchFileException.class,() -> Files.copy(note,target.getPath("/none/x")));
 			assertThrows(ReadOnlyFileSystemException.class,() -> Files.copy(note,view.getPath("/mount/x")));
-			assertThrows(FileSystemException.class,() -> Files.copy(copy,view.getPath("/mount/x")));
+			assertThrows(ReadOnlyFileSystemException.class,() -> Files.copy(copy,view.getPath("/mount/x")));
 			assertThrows(ReadOnlyFileSystemException.class,() -> Files.move(note,target.getPath("/moved")));
 			assertFalse(Files.exists(local.getPath("/x")));
 			assertEquals("second",Files.readString(source));
+		}
+	}
+
+	@Test void genericAdapterUsesTheDirectoryComponentsEditsAndClock() throws IOException {
+		var root=Cursors.root(DLFSLattice.INSTANCE.zero());
+		try (var drive=new DLFSDirectory(root,null,() -> CVMLong.create(456));
+				var fs=new ViewFileSystem(drive)) {
+			var dir=fs.getPath("/docs");
+			Files.createDirectory(dir);
+			var file=fs.getPath("docs/./note");
+			Files.writeString(file,"one");
+			fs.setMetadata(file,MOUNT);
+			Files.setLastModifiedTime(file,FileTime.fromMillis(123));
+			var note=drive.resolve("docs/note");
+			assertEquals(MOUNT,note.metadata());
+			assertEquals(123,note.modified().longValue());
+			assertEquals(456,DLFSNode.getUTime(root.get()).longValue());
+			var target=fs.getPath("/target");
+			Files.createFile(target);
+			assertThrows(FileAlreadyExistsException.class,() -> Files.move(file,target));
+			Files.move(file,target,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+			assertFalse(note.exists());
+			assertEquals("one",Files.readString(target));
+			Files.delete(dir);
+			assertFalse(drive.resolve("docs").exists());
 		}
 	}
 
