@@ -11,6 +11,7 @@ import java.util.function.BiConsumer;
 import java.util.stream.LongStream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import convex.core.data.AHashMap;
 import convex.core.data.ASet;
@@ -18,11 +19,13 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Sets;
 import convex.core.data.prim.CVMLong;
+import convex.core.util.ConsumerDispatcher;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.BoundaryCursor;
 import convex.lattice.cursor.ProjectionCursor;
 import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
+import convex.test.LogCapture;
 
 class ComponentWatchTest {
 	private static final Keyword A=Keyword.intern("a");
@@ -110,13 +113,12 @@ class ComponentWatchTest {
 		assertEquals(List.of("0->2","2->3"),changes);
 	}
 
-	@Test void independentRegistrationsAndObserverFailure() {
+	@Test void independentRegistrations() {
 		var root=Root.create(CVMLong.ZERO);
 		var component=new ValueComponent<>(root);
 		var calls=new ArrayList<Thread>();
 		BiConsumer<ALatticeComponent<CVMLong>,ALatticeComponent<CVMLong>> callback=(a,b) -> calls.add(Thread.currentThread());
-		try (var failing=component.watch((a,b) -> { throw new IllegalStateException(); });
-				var second=component.watch(callback)) {
+		try (var second=component.watch(callback)) {
 			var first=component.watch(callback);
 			assertFalse(root.compareAndSet(CVMLong.ONE,CVMLong.ZERO));
 			assertTrue(root.compareAndSet(CVMLong.ZERO,CVMLong.ONE));
@@ -127,6 +129,28 @@ class ComponentWatchTest {
 		}
 		root.set(CVMLong.ONE);
 		assertEquals(List.of(Thread.currentThread(),Thread.currentThread(),Thread.currentThread()),calls);
+	}
+
+	@Test
+	@ResourceLock("java.util.logging:convex.core.util.ConsumerDispatcher")
+	void observerFailureWarnsAndDeliveryContinues() throws ReflectiveOperationException {
+		var counter=new Counter(Root.create(CVMLong.ZERO));
+		var failure=new IllegalStateException("Observer failed");
+		var seen=new ArrayList<Long>();
+		try (var failing=counter.watch((a,b) -> { throw failure; });
+				var other=counter.getWatcher().watch((a,b) -> seen.add(b.count()))) {
+			var logs=LogCapture.capture(ConsumerDispatcher.class.getName(),() -> {
+				counter.increment();
+				counter.increment();
+			});
+			assertEquals(2,logs.size());
+			for (var entry:logs) {
+				assertEquals("WARNING",entry.level());
+				assertSame(failure,entry.thrown());
+			}
+		}
+		assertEquals(List.of(1L,2L),seen);
+		assertEquals(2,counter.count());
 	}
 
 	@Test void retryReportsOnlyTheWinningPairs() {

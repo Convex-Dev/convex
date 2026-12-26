@@ -40,7 +40,7 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 	private volatile ConsumerDispatcher<Change> observers;
 
 	@Override synchronized Watch onChange(BiConsumer<Object,Object> callback) {
-		if (observers==null) observers=new ConsumerDispatcher<>();
+		if (observers==null) observers=new ConsumerDispatcher<>(System.Logger.Level.WARNING);
 		ConsumerDispatcher<Change> dispatcher=observers;
 		Consumer<Change> listener=change -> callback.accept(change.before,change.after);
 		dispatcher.add(listener);

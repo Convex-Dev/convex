@@ -23,7 +23,8 @@ public interface Watcher<T extends ALatticeComponent<?>> {
 	 * <p>Delivery runs on the committing thread after installation, possibly
 	 * under a claim. Concurrent writers may call the observer concurrently or
 	 * out of order. Keep callbacks short and avoid writing back or waiting on
-	 * writers. A callback exception cannot undo the commit.</p>
+	 * writers. The default dispatcher logs callback exceptions at WARNING
+	 * and continues delivery. The commit stands and the watch stays active.</p>
 	 *
 	 * @param callback Receives the previous and installed snapshots
 	 * @return An independent registration to close when done
