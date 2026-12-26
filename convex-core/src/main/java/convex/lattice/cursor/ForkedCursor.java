@@ -3,11 +3,13 @@ package convex.lattice.cursor;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.store.Persister;
+import convex.lattice.Watch;
 
 /**
  * Independent working storage which publishes into a destination by a three-way
@@ -96,6 +98,10 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 	}
 
 	// ===== Working storage =====
+
+	@Override Watch onChange(BiConsumer<Object,Object> callback) {
+		return working.onChange(callback);
+	}
 
 	/** The working root already shares the fork's claim and has no destination. */
 	@Override

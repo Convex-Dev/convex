@@ -3,16 +3,20 @@ package convex.lattice.cursor;
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.store.Persister;
+import convex.core.util.ConsumerDispatcher;
 import convex.core.util.Utils;
+import convex.lattice.Watch;
 
 /**
- * Atomic value storage. A root retains only its current value and has no callbacks;
- * publication belongs to the component or host that owns it.
+ * Atomic value storage with optional synchronous observation after installation.
+ * Publication belongs to the component or host that owns it.
  *
  * <p>Writes are optimistic and take no lock. A root is the outermost transactional
  * boundary: it can hold one {@link Claim} at a time, which reserves its whole value
@@ -29,6 +33,26 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 
 	/** The current value, or a {@link Claimed} pairing it with the root's one claim. */
 	private final AtomicReference<Object> state;
+
+	private record Change(ACell before,ACell after) {}
+	// A flat list for now. Each watch projects both sides of an installation
+	// through its own cursor chain, without reading the live root again.
+	private volatile ConsumerDispatcher<Change> observers;
+
+	@Override synchronized Watch onChange(BiConsumer<Object,Object> callback) {
+		if (observers==null) observers=new ConsumerDispatcher<>();
+		ConsumerDispatcher<Change> dispatcher=observers;
+		Consumer<Change> listener=change -> callback.accept(change.before,change.after);
+		dispatcher.add(listener);
+		return () -> dispatcher.remove(listener);
+	}
+
+	private void changed(V before,V after) {
+		var dispatcher=observers;
+		if (dispatcher!=null && before!=after && !dispatcher.isEmpty()) {
+			dispatcher.accept(new Change(before,after));
+		}
+	}
 
 	public Root() {
 		this((V) null);
@@ -67,10 +91,10 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 			V held=valueOf(current);
 			if (held==newValue) return held;
 			if (current instanceof Claimed claimed) {
-				if (installClaimed(claimed,newValue)) return held;
-			} else if (state.compareAndSet(current,newValue)) {
-				return held;
-			}
+				if (!installClaimed(claimed,newValue)) continue;
+			} else if (!state.compareAndSet(current,newValue)) continue;
+			changed(held,newValue);
+			return held;
 		}
 	}
 
@@ -94,11 +118,13 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 	protected boolean install(V held,V next) {
 		for (;;) {
 			Object current=state.compareAndExchange(held,next);
-			if (current==held) return true;
+			if (current==held) break;
 			// Taking a claim wraps the same object. Only a change of object fails the CAS.
 			if (!(current instanceof Claimed claimed) || claimed.value!=held) return false;
-			if (installClaimed(claimed,next)) return true;
+			if (installClaimed(claimed,next)) break;
 		}
+		changed(held,next);
+		return true;
 	}
 
 	@Override

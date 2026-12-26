@@ -1,6 +1,7 @@
 package convex.lattice.cursor;
 
 import java.io.IOException;
+import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
@@ -8,6 +9,7 @@ import convex.core.data.ACell;
 import convex.core.exceptions.StoreException;
 import convex.core.lang.RT;
 import convex.core.store.Persister;
+import convex.lattice.Watch;
 
 /**
  * Atomic access to one immutable CVM value. Paths address existing entries.
@@ -35,6 +37,11 @@ public abstract class ACursor<V extends ACell> {
 	 * and preserve source absence without throwing or allocating a result wrapper.
 	 */
 	protected Object readValue() { return get(); }
+
+	/** Both arguments use readValue's representation, including MISSING. */
+	Watch onChange(BiConsumer<Object,Object> callback) {
+		throw new UnsupportedOperationException("No observable working root for "+getClass().getSimpleName());
+	}
 
 	/**
 	 * Captures this location in one read. Preserves absence and stored nil

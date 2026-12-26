@@ -1,8 +1,12 @@
 package convex.lattice.cursor;
 
+import java.util.Objects;
+import java.util.function.BiConsumer;
+
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AVector;
+import convex.lattice.Watch;
 
 /**
  * Cursors with forkable paths. A fork is an isolated working copy that reconciles with this cursor
@@ -14,6 +18,18 @@ import convex.core.data.AVector;
  * @param <V> Value type
  */
 public abstract class AForkableCursor<V extends ACell> extends ACursor<V> {
+
+	/**
+	 * Observe committed changes at this location synchronously, without an
+	 * initial read. Both snapshots come from the same successful installation.
+	 * @throws UnsupportedOperationException if this cursor has no observable root
+	 */
+	public final Watch watch(BiConsumer<ImmutableCursor<V>,ImmutableCursor<V>> callback) {
+		Objects.requireNonNull(callback);
+		return onChange((before,after) -> {
+			if (!Objects.equals(before,after)) callback.accept(new ImmutableCursor<>(before),new ImmutableCursor<>(after));
+		});
+	}
 
 	/**
 	 * Creates a path cursor navigating into a nested location within this cursor.

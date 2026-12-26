@@ -551,6 +551,51 @@ them too. An enclosing component can coordinate those captures when
 required. A cursor snapshot by itself gives no ordering across roots.
 See [fixed snapshots](LATTICE_CURSOR_DESIGN.md#fixed-snapshots).
 
+### Watching local changes
+
+Use `component.watch(callback)` to follow a working location until you close
+the returned `Watch`. For example, a watch on a fork sees its private edits.
+The destination sees only the result published by `sync()`.
+
+```java
+var live = new UnionSet<CVMLong>(Root.create(Sets.empty()));
+var draft = live.fork();
+var edits = new ArrayList<ASet<CVMLong>>();
+try (Watch watch = draft.watch((before, after) -> edits.add(after.value()))) {
+    draft.add(CVMLong.ONE);
+    draft.sync();
+}
+```
+
+The callback receives two fixed, read-only views of the same location. Test
+`exists()` before `value()` when that location can be absent. A stored nil is
+present. Registration sends no initial snapshot. Each successful commit that
+changes the visible value or presence triggers one call, even through another
+binding, ancestor replacement or incoming merge. An unchanged sibling, an
+equal replacement and a failed commit are silent. A fork also sees any change
+it adopts during reconciliation. Watching starts no network activity.
+
+Callbacks run synchronously on the committing thread, which may still hold
+a claim. Keep them short and avoid writing back or waiting for other writers.
+Concurrent commits can deliver concurrently and out of order. A callback
+exception leaves the commit intact and other watches active. Closing a watch
+is idempotent and allows an in-progress dispatch to finish.
+
+The default callback uses the component's visible value and needs no
+`rebind()`. For typed domain methods, expose a `Watcher<T>` over a single
+binding whose `rebind` supports fixed snapshots. For example, in a `Counter`
+component, override the hook and call `counter.getWatcher().watch(...)`.
+
+```java
+@Override public Watcher<Counter> getWatcher() {
+    return Watcher.create(storage, this::rebind);
+}
+```
+
+The basic implementation checks every watch on the changed working root.
+Fixed snapshots and computed cursors without a working root reject registration.
+See [ComponentWatchTest](../src/test/java/convex/lattice/ComponentWatchTest.java).
+
 ### Keeping history
 
 Capture at the boundary you want to revisit. A working snapshot can include
@@ -1191,9 +1236,10 @@ host it assembled, because `P2PNode` opens its own host and builds its own node.
 
 ## Intended lifecycle, interests and observation
 
-The following lifecycle, subscription and observation model is not implemented.
-Its API remains open and needs corresponding CAD updates before becoming
-normative.
+The following lifecycle, subscription and asynchronous observation model
+remains a proposal. Its API remains open and needs corresponding CAD updates
+before becoming normative. [Synchronous local watches](#watching-local-changes)
+are available independently.
 
 An application should be usable against local state before any peer is
 reachable. Constructing a component should not start workers, open connections
@@ -1220,14 +1266,14 @@ Replication cannot truncate the signature or treat that field as an independent
 register. If disclosure policy prohibits the enclosing value, the interest
 cannot be satisfied through that route.
 
-Observation would be optional and separate from acquisition. A watch should
-receive an initial snapshot, including absence, followed by changes at its path,
-without a gap at registration. Local edits, accepted remote changes and published
-drafts all count; replacing an ancestor matters only if the observed value
-changes. Asynchronous notifications should preserve local installation order
-per watch, isolate slow or failing observers, and allow intermediate snapshots
-to coalesce. They expose current state, not a durable event log. Closing a watch
-alone would not withdraw the underlying replication interest.
+Observation would be optional and separate from acquisition. An asynchronous
+subscription should receive an initial snapshot, including absence, followed by
+changes at its path without a gap at registration. Local edits, accepted remote
+changes and published drafts all count. Replacing an ancestor matters only if
+the observed value changes. Notifications should preserve local installation
+order per subscription, isolate slow or failing observers, and allow intermediate
+snapshots to coalesce. Closing a subscription alone would leave the underlying
+replication interest in place.
 
 An explicit pull would describe a completed exchange over selected interests
 and available routes, not global synchronisation. Unavailable routes and partial

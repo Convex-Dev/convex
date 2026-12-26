@@ -2,6 +2,7 @@ package convex.lattice.cursor;
 
 import java.io.IOException;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
@@ -11,6 +12,7 @@ import convex.core.data.ADataStructure;
 import convex.core.data.Index;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
+import convex.lattice.Watch;
 
 /**
  * Atomic mutable view over another cursor. Subclasses read a view value and
@@ -69,6 +71,12 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 	@Override public V get() { return CursorValues.require(readValue()); }
 
 	@Override protected Object readValue() { return fromSource(base.readValue()); }
+
+	@Override Watch onChange(BiConsumer<Object,Object> callback) {
+		return base.onChange((before,after) -> {
+			if (before!=after) callback.accept(fromSource(before),fromSource(after));
+		});
+	}
 
 	@SuppressWarnings("unchecked")
 	Object fromSource(Object stored) {

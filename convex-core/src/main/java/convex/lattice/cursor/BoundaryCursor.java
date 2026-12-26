@@ -3,12 +3,14 @@ package convex.lattice.cursor;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.store.Persister;
+import convex.lattice.Watch;
 
 /**
  * A transactional boundary over another cursor. Reads and writes go straight
@@ -92,6 +94,7 @@ public final class BoundaryCursor<V extends ACell> extends AForkableCursor<V> {
 	@Override protected boolean matches(ACell actual,ACell expected) { return source.matches(actual,expected); }
 	@Override public V get() { return source.get(); }
 	@Override protected Object readValue() { return source.readValue(); }
+	@Override Watch onChange(BiConsumer<Object,Object> callback) { return source.onChange(callback); }
 	@Override Object updateLocation(LocationUpdate<V> edit,boolean readBack) {
 		return write(() -> source.updateLocation(edit,readBack));
 	}
