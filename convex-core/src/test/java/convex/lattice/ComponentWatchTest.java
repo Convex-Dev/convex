@@ -90,13 +90,34 @@ class ComponentWatchTest {
 		assertEquals(List.of(Sets.of(1),Sets.of(1,2)),working);
 	}
 
-	private static final class Counter extends ALatticeComponent<CVMLong>
+	private static class Counter extends ALatticeComponent<CVMLong>
 			implements TransactionalComponent<CVMLong,Counter> {
 		Counter(AForkableCursor<CVMLong> cursor) { super(cursor); }
 		@Override public Counter rebind(AForkableCursor<CVMLong> cursor) { return new Counter(cursor); }
 		@Override public Watcher<Counter> getWatcher() { return Watcher.create(storage,this::rebind); }
 		long count() { return value().longValue(); }
 		void increment() { cursor().update(n -> CVMLong.create(n.longValue()+1)); }
+	}
+
+	@Test void componentCanDecorateWatchAndKeepTypedWatcher() {
+		var counter=new Counter(Root.create(CVMLong.ZERO)) {
+			int registrations;
+			@Override public Watch watch(
+					BiConsumer<? super ALatticeComponent<CVMLong>,? super ALatticeComponent<CVMLong>> callback) {
+				registrations++;
+				return super.watch(callback);
+			}
+		};
+		ALatticeComponent<CVMLong> component=counter;
+		var snapshots=new ArrayList<ALatticeComponent<CVMLong>>();
+		var counts=new ArrayList<Long>();
+		try (var direct=component.watch((old,next) -> snapshots.add(next));
+				var typed=counter.getWatcher().watch((old,next) -> counts.add(next.count()))) {
+			counter.increment();
+		}
+		assertEquals(1,counter.registrations);
+		assertEquals(1,assertInstanceOf(Counter.class,snapshots.getFirst()).count());
+		assertEquals(List.of(1L),counts);
 	}
 
 	@Test void typedSnapshotsOnlyOnSuccessfulCommit() {

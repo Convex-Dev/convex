@@ -262,18 +262,19 @@ public abstract class ALatticeComponent<V extends ACell> {
 
 	/**
 	 * Observe changes to this working view, including edits through other bindings
-	 * and ancestor replacements. See {@link Watcher#watch} for delivery semantics.
+	 * and ancestor replacements. By default delegates to {@link #getWatcher()}.
+	 * See {@link Watcher#watch} for delivery semantics.
 	 */
-	public final Watch watch(BiConsumer<? super ALatticeComponent<V>,? super ALatticeComponent<V>> callback) {
+	public Watch watch(BiConsumer<? super ALatticeComponent<V>,? super ALatticeComponent<V>> callback) {
 		return getWatcher().watch(callback);
 	}
 
 	/**
-	 * By default observe the visible value, even on components without rebind.
-	 * A domain component can expose a public {@code Watcher<MyComponent>} by
+	 * Returns a watcher for the visible value, even on components without rebind.
+	 * A domain component can expose a typed {@code Watcher<MyComponent>} by
 	 * overriding this with {@code return Watcher.create(storage, this::rebind);}.
 	 */
-	protected Watcher<? extends ALatticeComponent<V>> getWatcher() {
+	public Watcher<? extends ALatticeComponent<V>> getWatcher() {
 		return Watcher.create(cursor(),ValueComponent::new);
 	}
 

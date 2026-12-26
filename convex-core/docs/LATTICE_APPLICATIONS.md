@@ -581,10 +581,12 @@ Concurrent commits can deliver concurrently and out of order. A callback
 exception leaves the commit intact and other watches active. Closing a watch
 is idempotent and allows an in-progress dispatch to finish.
 
-The default callback uses the component's visible value and needs no
-`rebind()`. For typed domain methods, expose a `Watcher<T>` over a single
-binding whose `rebind` supports fixed snapshots. For example, in a `Counter`
-component, override the hook and call `counter.getWatcher().watch(...)`.
+By default, `component.watch(callback)` delegates to
+`component.getWatcher().watch(callback)`. Components can override either
+method. The default watcher uses the visible value and needs no `rebind()`.
+For typed domain methods, override `getWatcher()` with a more specific return
+type. For example, if `Counter.rebind` supports fixed snapshots, callers of
+`counter.getWatcher().watch(...)` can use `Counter` methods on both snapshots.
 
 ```java
 @Override public Watcher<Counter> getWatcher() {
