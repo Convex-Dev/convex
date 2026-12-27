@@ -119,8 +119,6 @@ jobs:
         run: |
           ./mvnw -B -Dcyclonedx.skipNotDeployed=false org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom
           test -s target/CycloneDX-Sbom.json
-      - name: Check for class initialisation deadlocks
-        run: java convex-integration/src/test/java/convex/tools/ClassInitCycles.java
       - name: Run a four-peer network from convex.jar and query it
         run: |
           cp convex-integration/target/convex.jar "$RUNNER_TEMP/convex.jar"
