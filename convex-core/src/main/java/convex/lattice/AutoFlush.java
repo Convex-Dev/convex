@@ -30,7 +30,11 @@ public final class AutoFlush implements Closeable {
 		return worker.failure();
 	}
 
-	/** Stops and drains the worker, then flushes once more. Does not close the store. */
+	/**
+	 * Stops and drains the worker, then flushes once more. Does not close the store.
+	 *
+	 * @throws IllegalStateException if called by the worker or from a host publication callback
+	 */
 	@Override
 	public void close() throws IOException {
 		if (worker.isWorker()) {
@@ -50,6 +54,7 @@ public final class AutoFlush implements Closeable {
 
 	private void stop(HostWorker.Step last) throws IOException {
 		if (closed) return;
+		host.checkNotPublishing();
 		try {
 			worker.stop(last);
 		} finally {

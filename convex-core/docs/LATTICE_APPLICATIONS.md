@@ -1044,9 +1044,15 @@ edits. A failed flush leaves the last confirmation unchanged. Use
 Automatic sync and flush, checkpoints and the final save on close follow
 the same rules. Equal roots and `persist()` alone are silent. Use one host
 to write the store root and flush through that host. Direct store operations
-bypass these watches. Callbacks run synchronously, so keep them short and
-avoid calling or waiting for host publication. Keeping a previous snapshot
-does not protect its cells from store garbage collection.
+bypass these watches. Keeping a previous snapshot does not protect its cells
+from store garbage collection.
+
+Retained and durable watches and the publisher run synchronously under the
+host's publication lock. They can read the host. Calling `sync()`, `flush()`,
+`checkpoint()` or `close()` on that host, or closing its automatic sync or
+flush worker, throws `IllegalStateException` in the callback. An uncaught
+watch exception is logged at WARN and the outer operation continues. Keep
+callbacks short and never wait for another thread to publish or close the host.
 
 Component `sync()` reconciles working state into its immediate destination. It
 does not persist intermediate working state. The destination owns its update

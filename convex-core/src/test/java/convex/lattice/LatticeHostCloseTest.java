@@ -126,6 +126,33 @@ class LatticeHostCloseTest {
 		durability.close(); // Already closed by the host, so no flush of the closed host.
 	}
 
+	@Test void closeFromAWatchCannotWaitForAWorkerThatNeedsThePublicationLock() throws Exception {
+		var host=LatticeHost.create(CVMLong.ONE,new MemoryStore());
+		var started=new CompletableFuture<Void>();
+		var release=new CompletableFuture<Void>();
+		var rejected=new AtomicReference<Exception>();
+		host.autoSync(Duration.ofMillis(1),() -> {
+			started.complete(null);
+			release.join();
+		});
+		try (var watch=host.retained().watch((before,after) -> {
+			// The worker's next step is host.sync(), which needs this callback to return.
+			release.complete(null);
+			try { host.close(); }
+			catch (Exception e) { rejected.set(e); }
+		})) {
+			started.get(5,TimeUnit.SECONDS);
+			CompletableFuture.runAsync(host::sync,Thread::startVirtualThread).get(5,TimeUnit.SECONDS);
+			assertInstanceOf(IllegalStateException.class,rejected.get());
+		} finally {
+			release.complete(null);
+		}
+		try (var flusher=host.autoFlush(Duration.ofDays(1))) {
+			assertEquals(CVMLong.ONE,host.checkpoint(),"Rejected close leaves the host open");
+		}
+		host.close();
+	}
+
 	@Test void closingAForkSavesOnlyItsOwnStore() throws Exception {
 		var originStore=new MemoryStore();
 		var origin=LatticeHost.create(CVMLong.ONE,originStore);

@@ -142,6 +142,69 @@ class LatticeHostDurabilityTest {
 		}
 	}
 
+	@Test void retainedWatchCannotPublishAheadOfTheOuterSync() throws Exception {
+		try (var store=new MemoryStore()) {
+			var host=LatticeHost.create(CVMLong.ONE,store);
+			var published=new ArrayList<CVMLong>();
+			host.attachPublisher(value -> { published.add(value); return value; });
+			var rejected=new AtomicInteger();
+			try (var watch=host.retained().watch((before,after) -> {
+				if (!CVMLong.ONE.equals(after.value())) return;
+				host.cursor().set(CVMLong.TWO);
+				try { host.sync(); }
+				catch (IllegalStateException e) { rejected.incrementAndGet(); }
+			})) {
+				host.sync();
+				assertEquals(List.of(CVMLong.ONE),published);
+				assertEquals(1,rejected.get());
+				assertEquals(CVMLong.ONE,host.retained().value());
+				host.sync();
+				assertEquals(List.of(CVMLong.ONE,CVMLong.TWO),published);
+			}
+		}
+	}
+
+	@Test void durableWatchCanReadButCannotRepublishOrStopWorkers() throws Exception {
+		try (var store=EtchStore.createTemp("host-callback");
+				var host=LatticeHost.create(CVMLong.ONE,store);
+				var syncer=host.autoSync(Duration.ofDays(1));
+				var flusher=host.autoFlush(Duration.ofDays(1))) {
+			var checked=new CompletableFuture<Void>();
+			try (var watch=host.durable().watch((before,after) -> {
+				try {
+					assertEquals(after.value(),host.retained().value());
+					assertEquals(after.value(),host.durable().value());
+					assertThrows(IllegalStateException.class,() -> host.sync(value -> value));
+					assertThrows(IllegalStateException.class,host::flush);
+					assertThrows(IllegalStateException.class,host::checkpoint);
+					assertThrows(IllegalStateException.class,host::close);
+					assertThrows(IllegalStateException.class,syncer::close);
+					assertThrows(IllegalStateException.class,flusher::close);
+					checked.complete(null);
+				} catch (Throwable e) {
+					// Watch delivery isolates callback failures from the checkpoint.
+					checked.completeExceptionally(e);
+				}
+			})) {
+				host.checkpoint();
+				assertTrue(checked.isDone());
+				checked.join();
+				assertFalse(syncer.schedule().isDone());
+				assertThrows(IllegalStateException.class,() -> host.autoFlush(Duration.ofDays(1)));
+			}
+		}
+	}
+
+	@Test void publisherCannotReenterItsOwnHostButCanSyncAnother() throws Exception {
+		var host=LatticeHost.create(CVMLong.ONE,null);
+		var other=LatticeHost.create(CVMLong.TWO,null);
+		assertThrows(IllegalStateException.class,() -> host.sync(value -> host.sync()));
+		assertEquals(CVMLong.ONE,host.sync(value -> {
+			assertEquals(CVMLong.TWO,other.sync());
+			return value;
+		}));
+	}
+
 	@Test void checkpointReturnsSavedSnapshotAndSerialisesPublicationWithFlush() throws Exception {
 		var entered=new CountDownLatch(1);
 		var release=new CountDownLatch(1);

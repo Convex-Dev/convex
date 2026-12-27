@@ -61,7 +61,11 @@ import convex.lattice.cursor.Root;
  * owns it.</p>
  *
  * <p><b>Threading.</b> Syncs, flushes, checkpoints and incoming deliveries may run
- * on any thread; publication is serialised. The service adds applications at
+ * on any thread. Publication is serialised. A publisher or store-root watch
+ * can read this host, but calling its sync, flush, checkpoint or close methods
+ * or closing either automatic worker from the callback throws
+ * {@link IllegalStateException}. Never wait for another thread to do so
+ * while the callback holds the publication lock. The service adds applications at
  * setup and closes the host at shutdown, one call after another.</p>
  *
  * @param <V> Root lattice value type
@@ -391,6 +395,7 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 * exchange.
 	 *
 	 * @return The fork's current root after the exchange, or the published snapshot
+	 * @throws IllegalStateException if closed or called during publication on this host by this thread
 	 */
 	@Override
 	public V sync() {
@@ -418,19 +423,25 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 * This is a host integration point, not a component-to-parent link.
 	 * The publisher must preserve the snapshot's value; only its storage references
 	 * may change, as with {@link #attachPublisher(Function)}.
+	 *
+	 * @throws IllegalStateException if closed or called during publication on this host by this thread
 	 */
 	public V sync(Function<V,V> publish) {
 		Objects.requireNonNull(publish);
-		syncLock.lock();
+		lockPublication();
 		try {
 			ensureOpen();
-			V snapshot=cursor().get();
-			V published=publish.apply(storeRoot(snapshot));
-			switchRoot(snapshot,published);
-			return published;
+			return syncLocked(publish);
 		} finally {
 			syncLock.unlock();
 		}
+	}
+
+	private V syncLocked(Function<V,V> publish) {
+		V snapshot=cursor().get();
+		V published=publish.apply(storeRoot(snapshot));
+		switchRoot(snapshot,published);
+		return published;
 	}
 
 	/**
@@ -496,20 +507,25 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 * Does not sync working changes. No-op without a store.
 	 *
 	 * @throws IOException If the store flush fails
+	 * @throws IllegalStateException if closed or called during publication on this host by this thread
 	 */
 	public void flush() throws IOException {
-		syncLock.lock();
+		lockPublication();
 		try {
 			ensureOpen();
-			if (store==null) return;
-			AVector<V> snapshot=store.isPersistent()?retainedView().slot.get():null;
-			store.flush();
-			if (snapshot!=null) {
-				if (durable==null) durable=new StoreRoot<>(snapshot);
-				else durable.slot.set(snapshot);
-			}
+			flushLocked();
 		} finally {
 			syncLock.unlock();
+		}
+	}
+
+	private void flushLocked() throws IOException {
+		if (store==null) return;
+		AVector<V> snapshot=store.isPersistent()?retainedView().slot.get():null;
+		store.flush();
+		if (snapshot!=null) {
+			if (durable==null) durable=new StoreRoot<>(snapshot);
+			else durable.slot.set(snapshot);
 		}
 	}
 
@@ -522,18 +538,26 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 *
 	 * @return the snapshot retained and flushed, not any concurrent working edits
 	 * @throws IOException if retaining the root or flushing fails
+	 * @throws IllegalStateException if closed or called during publication on this host by this thread
 	 */
 	public V checkpoint() throws IOException {
-		syncLock.lock();
+		lockPublication();
 		try {
-			V published=sync(this::publishRoot);
-			flush();
+			ensureOpen();
+			return checkpointLocked();
+		} finally {
+			syncLock.unlock();
+		}
+	}
+
+	private V checkpointLocked() throws IOException {
+		try {
+			V published=syncLocked(this::publishRoot);
+			flushLocked();
 			return published;
 		} catch (StoreException e) {
 			if (e.getCause() instanceof IOException cause) throw cause;
 			throw e;
-		} finally {
-			syncLock.unlock();
 		}
 	}
 
@@ -636,14 +660,14 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 *
 	 * @throws IOException if the final checkpoint fails; the host stays open and a
 	 *         later close retries, without the automatic workers, which have stopped
-	 * @throws IllegalStateException if called from an automatic worker's thread, such
-	 *         as its failure callback, which closing must wait for
+	 * @throws IllegalStateException if called during publication on this thread
+	 *         or from an automatic worker's thread, which closing must wait for
 	 */
 	@Override
 	public void close() throws IOException {
 		AutoSync syncer;
 		AutoFlush flusher;
-		syncLock.lock();
+		lockPublication();
 		try {
 			syncer=autoSync;
 			flusher=autoFlush;
@@ -666,10 +690,23 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 		syncLock.lock();
 		try {
 			if (closed) return;
-			if (store!=null) checkpoint();
+			if (store!=null) checkpointLocked();
 			closed=true;
 		} finally {
 			syncLock.unlock();
+		}
+	}
+
+	private void lockPublication() {
+		checkNotPublishing();
+		syncLock.lock();
+	}
+
+	// A nested sync can overtake the outer publisher. Stopping a worker can
+	// wait forever for that worker to take the lock still held by its caller.
+	void checkNotPublishing() {
+		if (syncLock.isHeldByCurrentThread()) {
+			throw new IllegalStateException("Cannot publish or close during publication on the same lattice host");
 		}
 	}
 
