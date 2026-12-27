@@ -30,11 +30,17 @@ import convex.lattice.fs.DLPath;
  */
 public final class GitEntry implements DLFSSnapshot.PathResolver {
 	private final GitObjects objects;
+	private final int depth;
 	final AVector<ACell> node;
 
 	GitEntry(GitObjects objects,AVector<ACell> node) {
+		this(objects,node,0);
+	}
+
+	private GitEntry(GitObjects objects,AVector<ACell> node,int depth) {
 		this.objects=objects;
 		this.node=node;
+		this.depth=depth;
 	}
 
 	static AVector<ACell> node(FileMode mode,ObjectId id,ACell edits) {
@@ -62,6 +68,10 @@ public final class GitEntry implements DLFSSnapshot.PathResolver {
 	public ObjectId objectId() { return node.get(2)==null?id(node.get(1)):null; }
 
 	@Override public boolean isDirectory() { return mode()==FileMode.TREE; }
+	@Override public AVector<ACell> toNode() {
+		return isDirectory()?GitExport.render(this):DLFSSnapshot.PathResolver.super.toNode();
+	}
+
 	private static final Keyword MODE=Keyword.create("mode"),TYPE=Keyword.create("type"),OID=Keyword.create("oid");
 
 	/** Git ls-tree fields. A pending file has no object ID until publication. */
@@ -119,18 +129,22 @@ public final class GitEntry implements DLFSSnapshot.PathResolver {
 		if (!isDirectory()) return null;
 		try {
 			var child=childNode(node,name);
-			return child==null?null:new GitEntry(objects,child);
+			if (child==null) return null;
+			GitBudget.depth(depth+1);
+			return new GitEntry(objects,child,depth+1);
 		} catch (IOException e) { throw new UncheckedIOException(e); }
 	}
 
 	@Override public GitEntry resolveRemaining(DLPath path,int start) throws IOException {
+		int endDepth=depth+path.getNameCount()-start;
+		GitBudget.depth(endDepth);
 		var current=node;
 		for (int i=start;i<path.getNameCount();i++) {
 			if (mode(current)!=FileMode.TREE) throw new NotDirectoryException(path.toString());
 			current=childNode(current,path.getCVMName(i));
 			if (current==null) return null;
 		}
-		return new GitEntry(objects,current);
+		return new GitEntry(objects,current,endDepth);
 	}
 
 	// Build only the changed spine. Reverting an insertion removes its overlay.
@@ -150,6 +164,7 @@ public final class GitEntry implements DLFSSnapshot.PathResolver {
 			var changes=edits(dir);
 			if (replacement==null && !objects.tree(id(dir.get(1))).containsKey(name)) changes=changes.dissoc(name);
 			else changes=changes.assoc(name,replacement);
+			if (changes.size()>GitBudget.TREE_ENTRIES) throw new IOException("Git directory edit limit exceeded");
 			replacement=dir.assoc(2,changes.isEmpty()?null:changes);
 		}
 		return replacement;

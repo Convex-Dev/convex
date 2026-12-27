@@ -1,5 +1,12 @@
 # Convex Git
 
+**Experimental in 0.8.21. Open only repositories whose Git metadata you trust.**
+A `.git` file, linked worktree or alternate object store can direct access
+outside the selected directory, including to another local repository.
+Keep repository selection under host control. See the
+[trust boundary and limits](docs/GIT.md#trust-boundary-and-limits) before
+giving an agent access.
+
 Use a local Git repository as a [DLFS](../convex-dlfs/docs/DLFS_DESIGN.md#custom-drives-and-java-nio)
 drive. An agent can read a particular revision, experiment in a private working
 copy and return a snapshot for review. The developer's checkout, index and branch

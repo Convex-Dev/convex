@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Browse Git revisions and prepare private [DLFS working copies](convex-git/README.md) for review and local branch publication.
+- Browse trusted local repositories and prepare private DLFS working copies with the experimental [convex-git module](convex-git/README.md).
 - [Run an embedded consensus peer](convex-peer/README.md#embedding-a-peer-without-a-listener) without a listener or bind its TCP and TLS listeners to a specific local IP address.
 - [Resolve Convex account and CNS identities](convex-core/docs/CNS.md#computed-did-records) for P2P connections and signed publications from an application’s trusted network state.
 - Grant [SQL writes on a custom database view](convex-db/docs/JDBC.md#application-owned-writes) while keeping transactions under application control.

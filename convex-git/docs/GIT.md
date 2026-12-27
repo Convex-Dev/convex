@@ -1,5 +1,39 @@
 # Git filesystem semantics
 
+## Trust boundary and limits
+
+`convex-git` is experimental in 0.8.21. **Open only repositories with
+trusted local metadata.** Select the repository on the host. An agent
+that can choose an arbitrary directory may gain access to another local
+repository. A Git file may point elsewhere, linked worktrees share common
+metadata, and alternate object stores may borrow objects from other paths.
+These mechanisms apply even when the agent receives a read-only view.
+See [Git repository layout](https://git-scm.com/docs/gitrepository-layout)
+and [Git's security guidance](https://git-scm.com/docs/git#_security).
+
+For third-party projects use a fresh clone created by the host in isolation.
+Never open an uploaded `.git` directory directly. When processing untrusted
+content, isolate the worker from unrelated repositories and credentials,
+and enforce memory, CPU, time and disk quotas. JGit reads local configuration,
+refs and packed objects below the adapter. The limits below cannot bound the
+entire process or a caller's own recursive walk.
+
+| Operation | Experimental limits |
+| --- | --- |
+| Select a revision | 16 annotated tags, 1 MiB per commit or tag |
+| Browse refs | 8,192 local branches and tags combined, 64 MiB of revision data |
+| Read a directory | 16,384 stored entries, 4 MiB of encoded Git tree data |
+| Resolve or traverse paths | 128 levels |
+| Read or install a blob | 64 MiB per file, including when using a persister |
+| Review, export or publish | 65,536 entry visits and 64 MiB of content processed per operation |
+| Review paths | 8,388,608 cumulative Java string length units |
+
+Review charges each logical path, even when multiple names refer to one Git
+object. It hashes changed content only when needed. Direct Git subtree exports
+share a budget across descendants. On a limit error, treat the operation as
+failed. No partial review should be used to approve publication. Apply a
+separate input limit to uploads before buffering or streaming them to a writer.
+
 ## Choose a view
 
 | API | What a reader sees |
@@ -12,7 +46,8 @@
 
 Revision mounts have the selected tree at `/`, the same convention used by
 [fsspec's Git filesystem](https://filesystem-spec.readthedocs.io/en/latest/_modules/fsspec/implementations/git.html).
-Branches, annotated commit tags and commit IDs are resolved locally by JGit.
+Select `HEAD`, a named ref or a full commit or annotated tag object ID.
+History expressions and abbreviated IDs are unsupported.
 Use full ref names for disambiguation and full commit IDs for repeatable inputs.
 The [revision and path](https://git-scm.com/docs/gitrevisions) form selects a
 commit and a repository-relative path. Index stages, absolute paths and parent
@@ -103,7 +138,10 @@ ref updates. A failed update can leave unreachable objects for Git to collect.
 The drive stays on its original base. Reopen from the returned commit for
 further edits. There is no automatic rebase, merge, push or checkout.
 
-A branch checked out in the main or a linked worktree is refused. Coordinate
+A branch checked out in the main or a linked worktree is refused. The
+adapter uses Git's ref database to resolve the checkout. For
+[reftable](https://git-scm.com/docs/reftable) repositories with linked
+worktrees, both publication methods refuse all updates. Coordinate
 checkout operations with publication since they do not share the ref update
 lock. Prefer unique review branches. Host code should enforce repository,
 path, branch and approval policy. A Java object passed to arbitrary in-process

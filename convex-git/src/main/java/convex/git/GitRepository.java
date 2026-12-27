@@ -28,7 +28,9 @@ import convex.lattice.fs.DLFSSnapshot;
 import convex.lattice.fs.DLFileSystem;
 
 /**
- * Host handle for a local Git repository. Keep this open while using its drives.
+ * Experimental host handle for a trusted local Git repository. Its Git
+ * metadata can redirect reads and writes outside the supplied directory.
+ * Keep this open while using its drives.
  * Only explicit publication writes Git objects or refs. No checkout, staging,
  * remote access or implicit use of the process working directory.
  */
@@ -55,11 +57,23 @@ public final class GitRepository implements AutoCloseable {
 
 	private AVector<ACell> state(String revision) throws IOException {
 		objects.checkOpen();
-		if (revision.isBlank() || revision.indexOf(':')>=0) throw new IllegalArgumentException("Expected a commit revision");
-		var id=repo.resolve(revision+"^{commit}");
+		if (revision.length()>4096 || revision.isBlank() || revision.indexOf(':')>=0) throw new IllegalArgumentException("Expected a commit revision");
+		// Resolve a single ref or full ID. Arbitrary revision expressions can
+		// otherwise walk history before any of our object limits apply.
+		ObjectId id;
+		if (ObjectId.isId(revision)) id=ObjectId.fromString(revision);
+		else {
+			if (!revision.equals(Constants.HEAD) && !Repository.isValidRefName(Constants.R_HEADS+revision)) {
+				throw new IllegalArgumentException("Expected a Git ref or full object ID");
+			}
+			var ref=revision.equals(Constants.HEAD) || revision.startsWith(Constants.R_REFS)
+				?repo.exactRef(revision):repo.findRef(revision);
+			id=ref==null?null:ref.getObjectId();
+		}
 		if (id==null) throw new NoSuchFileException(revision);
-		var commit=repo.parseCommit(id);
-		return Vectors.create(GitEntry.bytes(commit),GitEntry.node(FileMode.TREE,commit.getTree(),null));
+		var commit=objects.commit(id,new GitBudget());
+		if (commit==null) throw new IOException("Expected a commit");
+		return Vectors.create(GitEntry.bytes(commit.id()),GitEntry.node(FileMode.TREE,commit.tree(),null));
 	}
 
 	/** Resolve a revision once. All descendants keep this version. */
@@ -136,7 +150,9 @@ public final class GitRepository implements AutoCloseable {
 			builder.setAuthor(author);
 			builder.setCommitter(author);
 			builder.setMessage(message);
-			commit=out.insert(builder);
+			byte[] encoded=builder.build();
+			if (encoded.length>GitBudget.HEADER_BYTES) throw new IOException("Git commit size limit exceeded");
+			commit=out.insert(Constants.OBJ_COMMIT,encoded);
 			out.flush();
 		}
 
@@ -158,7 +174,8 @@ public final class GitRepository implements AutoCloseable {
 
 	private static String branchRef(String branch) {
 		String name=Constants.R_HEADS+branch;
-		if (branch.startsWith("-") || branch.startsWith("refs/") || branch.equals("HEAD") || !Repository.isValidRefName(name)) {
+		if (name.length()>4096 || branch.startsWith("-") || branch.startsWith("refs/") ||
+				branch.equals("HEAD") || !Repository.isValidRefName(name)) {
 			throw new IllegalArgumentException("Expected a local branch name");
 		}
 		return name;
@@ -168,19 +185,43 @@ public final class GitRepository implements AutoCloseable {
 	// serialise checkout changes with publication to the same branch.
 	private void checkWorktrees(String name) throws IOException {
 		var common=repo.getCommonDirectory().toPath();
-		if (!repo.isBare()) checkHead(common,name);
+		boolean reftable="reftable".equalsIgnoreCase(repo.getConfig().getString("extensions",null,"refStorage"));
+		if (common.equals(repo.getDirectory().toPath())) {
+			if (!repo.isBare()) checkHead(repo,name);
+		} else {
+			try (var main=openGitDir(common)) {
+				if (!main.isBare()) checkHead(main,name);
+			}
+		}
 		var worktrees=common.resolve("worktrees");
-		if (Files.isDirectory(worktrees)) {
-			try (var linked=Files.newDirectoryStream(worktrees)) {
-				for (Path dir:linked) checkHead(dir,name);
+		if (Files.notExists(worktrees)) return;
+		try (var linked=Files.newDirectoryStream(worktrees)) {
+			for (Path dir:linked) {
+				// JGit does not expose a reliable per-worktree reftable HEAD here.
+				if (reftable) throw new FileSystemException(name,null,"Cannot verify linked reftable worktrees");
+				try (var other=openGitDir(dir)) { checkHead(other,name); }
 			}
 		}
 	}
 
-	private static void checkHead(Path dir,String name) throws IOException {
-		String head=Files.readString(dir.resolve(Constants.HEAD)).strip();
-		if (head.startsWith("ref:") && head.substring(4).strip().equalsIgnoreCase(name)) {
-			throw new FileSystemException(name,null,"Branch is checked out in a working tree");
+	private static Repository openGitDir(Path dir) throws IOException {
+		return new FileRepositoryBuilder().setGitDir(dir.toFile()).setMustExist(true).build();
+	}
+
+	private static void checkHead(Repository worktree,String name) throws IOException {
+		// Only the ref database knows the active HEAD across storage formats.
+		var head=worktree.exactRef(Constants.HEAD);
+		if (head==null || (!head.isSymbolic() && head.getObjectId()==null)) {
+			throw new FileSystemException(name,null,"Cannot verify worktree HEAD");
+		}
+		while (head.isSymbolic()) {
+			head=head.getTarget();
+			if (head.getName().equalsIgnoreCase(name)) {
+				throw new FileSystemException(name,null,"Branch is checked out in a working tree");
+			}
+			if (!Repository.isValidRefName(head.getName())) {
+				throw new FileSystemException(name,null,"Cannot verify worktree HEAD");
+			}
 		}
 	}
 

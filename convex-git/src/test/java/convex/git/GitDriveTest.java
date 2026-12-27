@@ -25,6 +25,7 @@ import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.PersonIdent;
 import org.eclipse.jgit.lib.RefUpdate;
+import org.eclipse.jgit.lib.TagBuilder;
 import org.eclipse.jgit.lib.TreeFormatter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -32,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import convex.core.data.Blobs;
 import convex.core.data.Keyword;
 import convex.core.data.Strings;
 import convex.core.store.MemoryStore;
@@ -229,6 +231,79 @@ class GitDriveTest {
 		}
 		assertThrows(FileSystemException.class,() -> repo.advanceBranch("main",work,AUTHOR,"no"));
 		assertEquals(base,git.getRepository().resolve("HEAD"));
+	}
+
+	@Test void reftableCheckoutIsProtected() throws IOException {
+		repo.close();
+		var db=(org.eclipse.jgit.internal.storage.file.FileRepository)git.getRepository();
+		db.convertRefStorage("reftable",false,false);
+		repo=GitRepository.open(dir);
+		assertEquals(base,repo.snapshot("HEAD").baseCommit());
+		var work=repo.workingCopy("main");
+		work.resolve("run").delete();
+		assertThrows(FileSystemException.class,() -> repo.advanceBranch("main",work,AUTHOR,"no"));
+		assertEquals(base,repo.snapshot("HEAD").baseCommit());
+		assertEquals(base,repo.snapshot("main").baseCommit());
+		var id=repo.createBranch("review",work,AUTHOR,"review");
+		assertEquals(id,repo.snapshot("review").baseCommit());
+		assertEquals(base,repo.snapshot("HEAD").baseCommit());
+	}
+
+	@Test void revisionSelectionIsBounded() throws IOException {
+		assertThrows(IllegalArgumentException.class,() -> repo.snapshot("HEAD~1"));
+		ObjectId target=base;
+		try (var out=git.getRepository().newObjectInserter()) {
+			for (int i=0;i<=GitBudget.TAGS;i++) {
+				var tag=new TagBuilder();
+				tag.setObjectId(target,i==0?Constants.OBJ_COMMIT:Constants.OBJ_TAG);
+				tag.setTag("v"+i);
+				tag.setTagger(AUTHOR);
+				tag.setMessage("annotated");
+				target=out.insert(tag);
+				out.flush();
+				if (i==GitBudget.TAGS-1) assertEquals(base,repo.snapshot(target.name()).baseCommit());
+			}
+		}
+		String revision=target.name();
+		assertThrows(IOException.class,() -> repo.snapshot(revision));
+	}
+
+	@Test void reviewChargesTheSameTreeAtBothNames() throws IOException {
+		var work=repo.workingCopy("main");
+		var before=work.entry();
+		work.move("docs","manual");
+		var budget=new GitBudget();
+		budget.visit(GitBudget.ENTRIES-3);
+		assertThrows(IOException.class,() -> GitChange.between(before,work.entry(),budget));
+		assertEquals(2,work.changes().size());
+	}
+
+	@Test void exportCountsAllFilesAcrossTheCapturedView() throws IOException {
+		var view=repo.browse();
+		var budget=new GitBudget();
+		budget.data(GitBudget.BLOB_BYTES-5);
+		assertThrows(UncheckedIOException.class,() -> new GitExport(view,budget,0).toNode());
+		assertNotNull(view.toNode());
+		assertNotNull(repo.snapshot("main").entry().toNode());
+	}
+
+	@Test void overLimitEditsLeaveTheWorkingCopyAlone() throws IOException {
+		var work=repo.workingCopy("main");
+		var fs=work.fileSystem();
+		var before=work.value();
+		GitBudget.depth(GitBudget.DEPTH);
+		GitBudget.blob(GitBudget.BLOB_BYTES);
+		assertThrows(IOException.class,() -> Files.createDirectory(fs.getPath("a/".repeat(GitBudget.DEPTH)+"b")));
+		assertThrows(IOException.class,() -> fs.install(fs.getPath("run"),
+			Blobs.createZero(GitBudget.BLOB_BYTES+1L),DLFSCondition.ANY));
+		assertSame(before,work.value());
+	}
+
+	@Test void publicationLimitFailureLeavesTheBranchUncreated() throws IOException {
+		var work=repo.workingCopy("main");
+		assertThrows(IOException.class,() -> repo.createBranch("large",work,AUTHOR,"x".repeat(GitBudget.HEADER_BYTES)));
+		assertNull(git.getRepository().exactRef("refs/heads/large"));
+		assertEquals(base,repo.snapshot("main").baseCommit());
 	}
 
 	@Test void reviewComparesAgainstTheCommitWithoutPublishing() throws IOException {

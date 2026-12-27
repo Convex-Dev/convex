@@ -11,9 +11,10 @@ import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectChecker;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectInserter;
+import org.eclipse.jgit.lib.ObjectReader;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.lib.TreeFormatter;
-import org.eclipse.jgit.treewalk.TreeWalk;
+import org.eclipse.jgit.treewalk.CanonicalTreeParser;
 import org.eclipse.jgit.util.Paths;
 
 import convex.core.data.ABlob;
@@ -59,8 +60,33 @@ final class GitObjects {
 	ABlob readBlob(ObjectId id) throws IOException {
 		checkOpen();
 		try (var reader=repo.newObjectReader(); var out=BlobOutputStream.create(persister)) {
-			reader.open(id,Constants.OBJ_BLOB).copyTo(out);
+			GitBudget.blob(reader.getObjectSize(id,Constants.OBJ_BLOB));
+			var loader=reader.open(id,Constants.OBJ_BLOB);
+			GitBudget.blob(loader.getSize());
+			loader.copyTo(out);
 			return out.toBlob();
+		}
+	}
+
+	record Commit(ObjectId id,ObjectId tree) {}
+
+	/** Resolve bounded annotated tag chains without retaining a walk of all commits. */
+	Commit commit(ObjectId id,GitBudget budget) throws IOException {
+		try (var reader=repo.newObjectReader()) {
+			for (int depth=0;depth<=GitBudget.TAGS;depth++) {
+				long size=reader.getObjectSize(id,ObjectReader.OBJ_ANY);
+				budget.data(size);
+				if (size>GitBudget.HEADER_BYTES) throw new IOException("Git revision object too large");
+				var loader=reader.open(id);
+				int type=loader.getType();
+				if (type!=Constants.OBJ_TAG && type!=Constants.OBJ_COMMIT) return null;
+				byte[] bytes=loader.getCachedBytes(GitBudget.HEADER_BYTES);
+				new ObjectChecker().check(id,type,bytes);
+				// ObjectChecker validates the leading "tree " or "object " header.
+				if (type==Constants.OBJ_COMMIT) return new Commit(id,ObjectId.fromString(bytes,5));
+				id=ObjectId.fromString(bytes,7);
+			}
+			throw new IOException("Git tag depth limit exceeded");
 		}
 	}
 
@@ -89,14 +115,23 @@ final class GitObjects {
 		}
 		// Never decode a name lossily: two distinct Git paths must not alias.
 		AHashMap<AString,AVector<ACell>> result=Maps.empty();
-		try (var walk=new TreeWalk(repo)) {
+		try (var reader=repo.newObjectReader()) {
+			long size=reader.getObjectSize(id,Constants.OBJ_TREE);
+			if (size<0 || size>GitBudget.TREE_BYTES) throw new IOException("Git tree size limit exceeded");
+			var raw=reader.open(id,Constants.OBJ_TREE).getCachedBytes(GitBudget.TREE_BYTES);
 			var checker=new ObjectChecker();
-			walk.addTree(id);
-			while (walk.next()) {
-				var name=Strings.wrap(walk.getRawPath());
+			checker.checkTree(id,raw);
+			var parser=new CanonicalTreeParser();
+			parser.reset(raw);
+			while (!parser.eof()) {
+				if (result.size()>=GitBudget.TREE_ENTRIES) throw new IOException("Git tree entry limit exceeded");
+				int length=parser.getEntryPathLength();
+				if (length>DLFS.MAX_NAME_LENGTH) throw new IOException("Git name too long");
+				var name=Strings.wrap(java.util.Arrays.copyOf(parser.getEntryPathBuffer(),length));
 				checkName(name,checker);
 				if (result.containsKey(name)) throw new IOException("Duplicate Git tree entry");
-				result=result.assoc(name,node(walk.getFileMode(0),walk.getObjectId(0),null));
+				result=result.assoc(name,node(parser.getEntryFileMode(),parser.getEntryObjectId(),null));
+				parser.next(1);
 			}
 		}
 		synchronized (cache) {
@@ -116,18 +151,22 @@ final class GitObjects {
 
 	/** Only changed paths require insertion. Neither the index nor a checkout is involved. */
 	ObjectId write(ObjectInserter out,AVector<ACell> node) throws IOException {
-		return write(out,node,true);
+		return write(out,node,new GitBudget(),0);
 	}
 
-	private ObjectId write(ObjectInserter out,AVector<ACell> node,boolean root) throws IOException {
+	private ObjectId write(ObjectInserter out,AVector<ACell> node,GitBudget budget,int depth) throws IOException {
+		GitBudget.depth(depth);
 		if (node.get(2)==null && node.get(1)!=null) return id(node.get(1));
 		if (mode(node)!=FileMode.TREE) {
 			var bytes=(ABlob)node.get(2);
+			budget.data(bytes.count());
 			try (var in=bytes.getInputStream()) {
 				return out.insert(Constants.OBJ_BLOB,bytes.count(),in);
 			}
 		}
 		var children=new GitEntry(this,node).children();
+		budget.visit(children.size());
+		if (children.size()>GitBudget.TREE_ENTRIES) throw new IOException("Git tree entry limit exceeded");
 		var items=new ArrayList<Item>(children.size());
 		var checker=new ObjectChecker();
 		for (var e:children.entrySet()) {
@@ -135,15 +174,16 @@ final class GitObjects {
 		}
 		items.sort(null);
 		var tree=new TreeFormatter();
-		boolean empty=true;
+		int treeBytes=0;
 		for (var item:items) {
-			var child=write(out,item.node,false);
+			var child=write(out,item.node,budget,depth+1);
 			if (child==null) continue;
-			empty=false;
+			treeBytes+=TreeFormatter.entrySize(mode(item.node),item.name.length);
+			if (treeBytes>GitBudget.TREE_BYTES) throw new IOException("Git tree size limit exceeded");
 			tree.append(item.name,mode(item.node),child);
 		}
 		// Like a Git working tree, transient empty directories have no index entry.
-		if (empty && !root) return null;
+		if (treeBytes==0 && depth!=0) return null;
 		return out.insert(tree);
 	}
 }

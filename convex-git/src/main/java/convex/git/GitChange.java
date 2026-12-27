@@ -25,19 +25,22 @@ public record GitChange(String path, GitEntry before, GitEntry after) {
 		return (before.mode().getBits() & FileMode.TYPE_MASK)==(after.mode().getBits() & FileMode.TYPE_MASK)?'M':'T';
 	}
 
-	static List<GitChange> between(GitEntry base,GitEntry work) throws IOException {
+	static List<GitChange> between(GitEntry base,GitEntry work,GitBudget budget) throws IOException {
 		var result=new ArrayList<GitChange>();
-		compare("",base,work,result);
+		compare("",base,work,result,budget,0);
 		// Compare complete paths: "docs.txt" comes before "docs/note".
 		result.sort(Comparator.comparing(GitChange::path));
 		return List.copyOf(result);
 	}
 
-	private static void compare(String path,GitEntry a,GitEntry b,List<GitChange> result) throws IOException {
+	private static void compare(String path,GitEntry a,GitEntry b,List<GitChange> result,
+			GitBudget budget,int depth) throws IOException {
+		GitBudget.depth(depth);
+		budget.path(path.length());
 		if (a!=null && b!=null && a.node.equals(b.node)) return;
 		boolean left=a!=null && a.isDirectory(), right=b!=null && b.isDirectory();
 		if (!left && !right) {
-			if (a!=null && b!=null && a.mode()==b.mode() && a.objectId().equals(contentId(b))) return;
+			if (a!=null && b!=null && a.mode()==b.mode() && a.objectId().equals(contentId(b,budget))) return;
 			if (a!=null || b!=null) result.add(new GitChange(path,a,b));
 			return;
 		}
@@ -46,22 +49,31 @@ public record GitChange(String path, GitEntry before, GitEntry after) {
 		var names=new HashSet<AString>();
 		if (left && right && a.objectId().equals(GitEntry.id(b.node.get(1)))) {
 			// The underlying directory is unchanged. Only overlay names can differ.
-			names.addAll(GitEntry.edits(b.node).keySet());
+			var changes=GitEntry.edits(b.node);
+			budget.visit(changes.size());
+			names.addAll(changes.keySet());
 		} else {
-			if (left) names.addAll(a.children().keySet());
-			if (right) names.addAll(b.children().keySet());
+			if (left) addChildren(a,names,budget);
+			if (right) addChildren(b,names,budget);
 		}
 		for (var name:names) {
 			String child=path.isEmpty()?name.toString():path+"/"+name;
-			compare(child,left?a.child(name):null,right?b.child(name):null,result);
+			compare(child,left?a.child(name):null,right?b.child(name):null,result,budget,depth+1);
 		}
+	}
+
+	private static void addChildren(GitEntry entry,HashSet<AString> names,GitBudget budget) throws IOException {
+		var children=entry.children();
+		budget.visit(children.size());
+		names.addAll(children.keySet());
 	}
 
 	// Editing and then restoring the original bytes should give a clean review.
 	// Formatter computes the ID locally without inserting even a temporary object.
-	private static ObjectId contentId(GitEntry entry) throws IOException {
+	private static ObjectId contentId(GitEntry entry,GitBudget budget) throws IOException {
 		if (entry.objectId()!=null) return entry.objectId();
 		var data=entry.data();
+		budget.data(data.count());
 		try (var formatter=new ObjectInserter.Formatter(); var in=data.getInputStream()) {
 			return formatter.idFor(Constants.OBJ_BLOB,data.count(),in);
 		}

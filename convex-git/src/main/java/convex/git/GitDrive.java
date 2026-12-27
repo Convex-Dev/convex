@@ -52,7 +52,7 @@ public final class GitDrive extends ADLFSDrive<AVector<ACell>>
 	public List<GitChange> changes() throws IOException {
 		var work=entry();
 		var base=new GitEntry(objects,work.node.assoc(2,null));
-		try { return GitChange.between(base,work); }
+		try { return GitChange.between(base,work,new GitBudget()); }
 		catch (UncheckedIOException e) { throw e.getCause(); }
 	}
 
@@ -62,6 +62,7 @@ public final class GitDrive extends ADLFSDrive<AVector<ACell>>
 	}
 
 	private static void checkTarget(DLPath path) throws IOException {
+		GitBudget.depth(path.getNameCount());
 		if (path.getNameCount()==0) throw new FileSystemException("/",null,"Cannot replace the root");
 		GitObjects.checkName(path.getCVMFileName());
 	}
@@ -88,6 +89,7 @@ public final class GitDrive extends ADLFSDrive<AVector<ACell>>
 	}
 
 	@Override protected AVector<ACell> install(DLPath path,ABlob bytes,DLFSCondition condition) throws IOException {
+		GitBudget.blob(bytes.count());
 		var data=objects.persister==null?bytes:objects.persister.persist(bytes);
 		var previous=new AtomicReference<AVector<ACell>>();
 		edit(path,(root,old) -> {
