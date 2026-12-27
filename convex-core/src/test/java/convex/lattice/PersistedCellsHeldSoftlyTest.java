@@ -376,6 +376,9 @@ public class PersistedCellsHeldSoftlyTest {
 		assertEquals(snapshot,retained.value());
 		assertHeldSoftly(store,retained.value());
 		assertEquals(snapshot,store.getRootData(),"The write is not published until the next sync");
+		host.flush();
+		assertEquals(snapshot,host.durable().value());
+		assertHeldSoftly(store,host.durable().value());
 	}
 
 	@Test void aWriteDuringEverySaveNeverLeavesCellsStrong() {

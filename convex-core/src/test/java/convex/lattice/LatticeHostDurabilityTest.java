@@ -2,6 +2,7 @@ package convex.lattice;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -16,9 +17,96 @@ import org.junit.jupiter.api.Test;
 import convex.core.data.ACell;
 import convex.core.data.Ref;
 import convex.core.data.prim.CVMLong;
+import convex.core.store.AStore;
 import convex.core.store.MemoryStore;
+import convex.core.store.NullStore;
+import convex.etch.Etch;
+import convex.etch.EtchStore;
 
 class LatticeHostDurabilityTest {
+	@Test void durableWatchBatchesSyncsAndExcludesWorkingEdits() throws Exception {
+		try (var store=EtchStore.createTemp("host-durable")) {
+			var host=LatticeHost.create(CVMLong.ONE,store);
+			var durable=host.durable();
+			var events=new ArrayList<String>();
+			try (var watch=durable.watch((before,after) ->
+					events.add((before.exists()?before.value():"absent")+"->"+after.value()))) {
+				host.flush();
+				host.sync();
+				host.cursor().set(CVMLong.TWO);
+				host.sync();
+				host.cursor().set(CVMLong.ONE);
+				assertFalse(durable.exists());
+				assertTrue(events.isEmpty());
+				host.flush();
+				assertEquals(CVMLong.TWO,durable.value());
+				host.flush();
+				host.checkpoint();
+				host.checkpoint();
+				assertEquals(List.of("absent->2","2->1"),events);
+			}
+			host.cursor().set(CVMLong.TWO);
+			host.close();
+			assertEquals(CVMLong.TWO,durable.value());
+			assertEquals(2,events.size());
+		}
+	}
+
+	@Test void failedFlushKeepsLastConfirmationUntilRetry() throws Exception {
+		try (var store=new EtchStore(Etch.createTempEtch("host-retry")) {
+			boolean fail;
+			@Override public void flush() throws IOException {
+				if (fail) throw new IOException("disk unavailable");
+				super.flush();
+			}
+		}) {
+			var host=LatticeHost.create(CVMLong.ONE,store);
+			host.checkpoint();
+			host.cursor().set(CVMLong.TWO);
+			host.sync();
+			assertEquals(CVMLong.ONE,host.durable().value(),"First access after a later sync");
+			var events=new ArrayList<CVMLong>();
+			try (var watch=host.durable().watch((before,after) -> events.add(after.value()))) {
+				store.fail=true;
+				assertThrows(IOException.class,host::checkpoint);
+				assertEquals(CVMLong.TWO,host.retained().value());
+				assertEquals(CVMLong.ONE,host.durable().value());
+				assertTrue(events.isEmpty());
+				store.fail=false;
+				host.flush();
+				assertEquals(List.of(CVMLong.TWO),events);
+			}
+		}
+	}
+
+	@Test void automaticFlushConfirmsExistingNilOnlyAfterTheBarrier() throws Exception {
+		try (var store=EtchStore.createTemp("host-existing")) {
+			store.setRootData(null);
+			var host=LatticeHost.open(CVMLong.ONE,store);
+			assertFalse(host.durable().exists());
+			var confirmed=new CompletableFuture<CVMLong>();
+			try (var watch=host.durable().watch((before,after) -> confirmed.complete(after.value()));
+					var flusher=host.autoFlush(Duration.ofMillis(1))) {
+				assertNull(confirmed.get(10,TimeUnit.SECONDS));
+				assertTrue(host.durable().exists());
+			}
+		}
+	}
+
+	@Test void noDurableRootWithoutPersistentStorage() throws Exception {
+		try (var memory=new MemoryStore()) {
+			for (AStore store:new AStore[]{null,NullStore.INSTANCE,memory}) {
+				var host=LatticeHost.create(CVMLong.ONE,store);
+				var events=new ArrayList<CVMLong>();
+				try (var watch=host.durable().watch((before,after) -> events.add(after.value()))) {
+					host.checkpoint();
+					assertFalse(host.durable().exists());
+					assertTrue(events.isEmpty());
+				}
+			}
+		}
+	}
+
 	@Test void retentionPrecedesPublicationAndSurvivesLaterFailures() throws Exception {
 		var events=new ArrayList<String>();
 		try (var store=new MemoryStore() {

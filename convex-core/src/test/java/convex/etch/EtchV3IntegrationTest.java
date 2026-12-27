@@ -12,6 +12,8 @@ import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
+import java.util.concurrent.CompletableFuture;
+
 import org.junit.jupiter.api.Test;
 
 import convex.core.data.ACell;
@@ -98,6 +100,29 @@ public class EtchV3IntegrationTest {
 						"a real change must reopen the checkpoint before writing");
 			} finally {
 				store.close();
+			}
+		}
+	}
+
+	@Test
+	public void testDurableWatchSeesCommittedHeader() throws Exception {
+		File file=tempFile("etch-v3-durable-watch");
+		try (var store=new EtchStore(Etch.create(file,EtchConfig.create(EtchConstants.VERSION_3)))) {
+			var host=LatticeHost.create(value("durable host"),store);
+			var observed=new CompletableFuture<EtchV3Header>();
+			try (var watch=host.durable().watch((before,after) -> {
+				try {
+					observed.complete(readHeader(file,null));
+				} catch (Exception e) {
+					observed.completeExceptionally(e);
+				}
+			})) {
+				host.sync();
+				assertFalse(observed.isDone());
+				host.flush();
+				assertTrue(observed.isDone());
+				assertTrue(observed.join().isCleanClosed());
+				assertEquals(host.value().getHash(),observed.join().getRootHash());
 			}
 		}
 	}

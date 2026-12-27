@@ -71,7 +71,8 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	private final AStore store;
 	private final LatticeHost<V> origin;
 	private final ReentrantLock syncLock=new ReentrantLock();
-	private volatile RetainedRoot<V> retained;
+	private volatile StoreRoot<V> retained;
+	private volatile StoreRoot<V> durable;
 	private Function<V,V> publisher;
 	private volatile AutoSync autoSync;
 	private volatile AutoFlush autoFlush;
@@ -185,7 +186,8 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 * publisher runs or a checkpoint flushes. Failure of either later step
 	 * leaves the retained root in place. Callbacks run synchronously under
 	 * the host's publication lock and must not initiate or wait for publication.
-	 * Use {@link #watch} to follow working edits instead.</p>
+	 * Use {@link #watch} for working edits and {@link #durable()} for
+	 * confirmation of a persistent-store flush.</p>
 	 *
 	 * @return The retained root component, shared by all callers
 	 */
@@ -194,14 +196,44 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 		if (view!=null) return view;
 		syncLock.lock();
 		try {
-			if (retained==null) {
-				V value=store==null?null:store.getRootData();
-				boolean present=value!=null || (store!=null && Objects.equals(store.getRootHash(),Hash.NULL_HASH));
-				retained=new RetainedRoot<>(Root.create(present?Vectors.create(value):Vectors.empty()));
-			}
-			return retained;
+			return retainedView();
 		} catch (IOException e) {
 			throw new StoreException("Lattice host could not read the retained root",e);
+		} finally {
+			syncLock.unlock();
+		}
+	}
+
+	// Under syncLock. A host can flush an existing root before its first sync.
+	private StoreRoot<V> retainedView() throws IOException {
+		if (retained==null) {
+			V value=store==null?null:store.getRootData();
+			boolean present=value!=null || (store!=null && Objects.equals(store.getRootHash(),Hash.NULL_HASH));
+			retained=new StoreRoot<>(present?Vectors.create(value):Vectors.empty());
+		}
+		return retained;
+	}
+
+	/**
+	 * A live read-only view of the last root confirmed by a successful
+	 * {@link #flush()} on this host's persistent store. Initially absent even
+	 * on open, and always absent without a persistent store. Sync alone and
+	 * failed flushes leave this view unchanged.
+	 *
+	 * <p>Watches see only changes between confirmed roots. As for
+	 * {@link #retained()}, callbacks run synchronously under the publication
+	 * lock and must not initiate or wait for publication. A superseded root
+	 * has no protection against store garbage collection.</p>
+	 *
+	 * @return The durable root component, shared by all callers
+	 */
+	public ValueComponent<V> durable() {
+		var view=durable;
+		if (view!=null) return view;
+		syncLock.lock();
+		try {
+			if (durable==null) durable=new StoreRoot<>(Vectors.empty());
+			return durable;
 		} finally {
 			syncLock.unlock();
 		}
@@ -210,16 +242,16 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	// [] means unset and [nil] means nil. The private slot lets ordinary path
 	// watches see creation and keeps the store-backed cell's ref. The wrapper
 	// never goes to the store.
-	private static final class RetainedRoot<T extends ACell> extends ValueComponent<T> {
+	private static final class StoreRoot<T extends ACell> extends ValueComponent<T> {
 		private final Root<AVector<T>> slot;
 
-		RetainedRoot(Root<AVector<T>> slot) {
-			super(slot.<T>path(CVMLong.ZERO).readOnly());
-			this.slot=slot;
+		StoreRoot(AVector<T> initial) {
+			this(Root.create(initial));
 		}
 
-		void installed(T stored) {
-			slot.set(Vectors.create(stored));
+		private StoreRoot(Root<AVector<T>> slot) {
+			super(slot.<T>path(CVMLong.ZERO).readOnly());
+			this.slot=slot;
 		}
 	}
 
@@ -459,7 +491,9 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	}
 
 	/**
-	 * Flushes the underlying store using its own durability semantics; no-op without a store.
+	 * Flushes the underlying store using its own durability semantics. On a
+	 * persistent store, confirms the retained root to {@link #durable()}.
+	 * Does not sync working changes. No-op without a store.
 	 *
 	 * @throws IOException If the store flush fails
 	 */
@@ -467,7 +501,13 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 		syncLock.lock();
 		try {
 			ensureOpen();
-			if (store!=null) store.flush();
+			if (store==null) return;
+			AVector<V> snapshot=store.isPersistent()?retainedView().slot.get():null;
+			store.flush();
+			if (snapshot!=null) {
+				if (durable==null) durable=new StoreRoot<>(snapshot);
+				else durable.slot.set(snapshot);
+			}
 		} finally {
 			syncLock.unlock();
 		}
@@ -670,7 +710,12 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 		try {
 			V stored=store.setRootData(value).getValue();
 			var view=retained;
-			if (view!=null && store!=NullStore.INSTANCE) view.installed(stored);
+			if (view!=null && store!=NullStore.INSTANCE) {
+				view.slot.set(Vectors.create(stored));
+			} else if (store.isPersistent()) {
+				// Keep the store-backed snapshot for flush even before the first watch.
+				retained=new StoreRoot<>(Vectors.create(stored));
+			}
 			return stored;
 		} catch (IOException e) {
 			throw new StoreException("Lattice host sync failed: persistence error",e);
