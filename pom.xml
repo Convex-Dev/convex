@@ -23,6 +23,7 @@
 		<module>convex-x402</module>
 		<module>convex-restapi</module>
 		<module>convex-dlfs</module>
+		<module>convex-git</module>
 		<module>convex-social</module>
 		<module>convex-p2p</module>
 		<module>convex-integration</module>
