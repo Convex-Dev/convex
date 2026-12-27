@@ -5,78 +5,53 @@ Notable changes to Convex core modules will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.8.21-SNAPSHOT] - Unreleased
+## [0.8.21] - 2026-12-28
 
 ### Added
 
-- Browse trusted local repositories and prepare private DLFS working copies with the experimental [convex-git module](convex-git/README.md).
-- [Run an embedded consensus peer](convex-peer/README.md#embedding-a-peer-without-a-listener) without a listener or bind its TCP and TLS listeners to a specific local IP address.
-- [Resolve Convex account and CNS identities](convex-core/docs/CNS.md#computed-did-records) for P2P connections and signed publications from an application’s trusted network state.
-- Grant [SQL writes on a custom database view](convex-db/docs/JDBC.md#application-owned-writes) while keeping transactions under application control.
-- [Look up and enumerate validated node advertisements and principal publications](convex-p2p/docs/DISCOVERY.md#reading-and-observing-peers) from a live lattice or a snapshot.
-- Choose [who may read, receive updates and push values](convex-peer/docs/LATTICE_NETWORKING.md#group-access-policy) for each lattice replication group.
-- [Pull or push a lattice subtree](convex-peer/docs/LATTICE_NETWORKING.md#replicating-a-root-or-a-path) from a node's published view or a standalone client.
-- Capture [read-only component snapshots](convex-core/docs/LATTICE_APPLICATIONS.md#component-snapshots) with `snapshot()` and reopen retained DLFS versions without publishing edits.
-- Edit [live DLFS entries](convex-dlfs/docs/DLFS_DESIGN.md#live-entries) by path, capture immutable snapshots and save individual files from a working drive.
-- Edit [custom DLFS drives through Java NIO](convex-dlfs/docs/DLFS_DESIGN.md#custom-drives-and-java-nio) using the drive's own file operations.
-- Expose metadata, separate update times and optional aliases in [DLFS entries](convex-dlfs/docs/DLFS_DESIGN.md#entry-semantics).
-- Browse SQL tables as files, query directories with SQL, and combine both in a [read-only DLFS view](convex-db/README.md#filesystem-views).
-- Create anonymous DLFS drives, assign an owner and name later, and edit independent copies. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
-- Publish signed snapshots using an application's existing timestamp and record layout. ([Timestamped publication](convex-core/docs/LATTICE_APPLICATIONS.md#timestamped-publication))
-- Merge concurrent edits to hash maps and Indexes with `mergeThreeWay`, preserving stored keys and explicit nils. ([Cursor reconciliation](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
-- Support forks and transactions in custom local-state components. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
-- Let MCP server embedders serve MCP 2026-07-28, resources and Agent Skills, alongside older clients. ([Embedding the MCP server](convex-restapi/docs/MCP_SERVER.md))
-- Let MCP server embedders stream a long tool call and act on cancellations. ([CAD041](https://docs.convex.world/docs/cad/mcp#extensibility))
-- Add lazy cursors, so a component can create a child's location on its first write and give it a default until then. ([Component-supplied construction](convex-core/docs/LATTICE_CURSOR_DESIGN.md#component-supplied-construction))
-- Let applications on one host view a region another application merges, and use it in their own forks and transactions. ([Composition and sharing](convex-core/docs/LATTICE_APPLICATIONS.md#composition-and-sharing))
-- Add `ComponentChecks`, which tests a lattice component's merge and reconcile against the rules every component keeps. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
-- Let any lattice component save its working copy before publishing it, and release saved data from memory. ([Retention, durability and networking](convex-core/docs/LATTICE_APPLICATIONS.md#retention-durability-and-networking))
-- Read Convex Lisp from a stream one form at a time with `Reader.readOne`. ([#438](https://github.com/Convex-Dev/convex/issues/438))
+- Run a consensus peer inside an application without a listener, or bind its listeners to one local address. ([Embedding a peer](convex-peer/README.md#embedding-a-peer-without-a-listener))
+- Restore a peer from a backup or an Etch snapshot, from Java or the desktop app. ([Restoring a peer](convex-peer/README.md#restoring-a-peer))
+- Name P2P peers and sign publications with Convex account and CNS identities. ([Convex DIDs](convex-core/docs/CNS.md#computed-did-records))
+- Look up P2P nodes and published identities, live or from a snapshot. ([Discovery](convex-p2p/docs/DISCOVERY.md#reading-and-observing-peers))
+- Choose who may read, receive updates from and push to each lattice replication group. ([Group access policy](convex-peer/docs/LATTICE_NETWORKING.md#group-access-policy))
+- Pull or push part of a lattice. ([Replicating a path](convex-peer/docs/LATTICE_NETWORKING.md#replicating-a-root-or-a-path))
+- Browse SQL tables as files, and query directories with SQL. ([Filesystem views](convex-db/README.md#filesystem-views))
+- Open custom database views through JDBC, with writes under the application's control. ([Custom views](convex-db/docs/JDBC.md#custom-database-views))
+- Create anonymous DLFS drives, name and assign them later, and edit independent copies. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
+- Edit DLFS entries by path, and reopen earlier versions of a drive. ([Live entries](convex-dlfs/docs/DLFS_DESIGN.md#live-entries))
+- Serve MCP 2026-07-28, resources and Agent Skills alongside older MCP clients, and stream long tool calls. ([MCP server](convex-restapi/docs/MCP_SERVER.md))
+- Check UCAN tokens with a read-only MCP tool.
+- Accept HTTP/2 connections without TLS on the REST and DLFS servers.
+- Give lattice applications snapshots, timestamped publication, lazy cursors, shared regions and reusable component tests. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
+- Edit custom DLFS drives through Java NIO. ([Custom drives](convex-dlfs/docs/DLFS_DESIGN.md#custom-drives-and-java-nio))
+- Watch a lattice component for local changes, or a host for saved ones. ([Watching changes](convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes))
+- Experimental: browse trusted local Git repositories and prepare private DLFS working copies with the new convex-git module. ([Convex Git](convex-git/README.md))
+- Read Convex Lisp from a stream one form at a time. ([#438](https://github.com/Convex-Dev/convex/issues/438))
 
 ### Changed
 
-- Normalise DLFS paths consistently and avoid per-directory wrappers when reading mounted native trees. ([Path lookup](convex-dlfs/docs/DLFS_DESIGN.md#path-lookup))
-- Confirm a block only once a peer's own clock has reached its timestamp, with no allowance for blocks dated ahead. ([Consensus](convex-core/docs/CONSENSUS.md#forward-dating-two-stage-confirmation-policy))
-- `DLFSDrive.value()` now returns the whole drive record. Use `drive.root()` for the directory node. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
-- Let components reconcile concurrent edits in transactions and forks independently of incoming delivery, including for signed values. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md#ownership-and-authoring))
-- Avoid trial writes and redundant lookups when updating lattice paths, including resolved JSON paths. ([Cursor paths](convex-core/docs/LATTICE_CURSOR_DESIGN.md#atomic-operations-and-paths))
-- Collect map and Index keys with a single tree traversal. ([Benchmarks](convex-benchmarks/README.md#map-key-traversal))
-- Reuse immutable blob chunks when building blobs and strings. ([Benchmarks](convex-benchmarks/README.md#blobbuilder-chunk-reuse))
-- Speed up ordinary Index merges by sharing unchanged radix branches. ([Benchmarks](convex-benchmarks/README.md#ordinary-index-merge))
-- Speed up ordinary hash-map merges by reusing unchanged tree branches. ([Benchmarks](convex-benchmarks/README.md#ordinary-hash-map-merge))
-- Reconcile component updates without automatically persisting intermediate working state; applications choose when to save snapshots. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md#retention-durability-and-networking))
-- Refuse every write to a lattice entry its component cannot create; see [Component-supplied construction](convex-core/docs/LATTICE_CURSOR_DESIGN.md#component-supplied-construction) when upgrading.
-- Keep each lattice component's storage behind its domain operations, and give defaults only through lazy cursors; see [Composition and sharing](convex-core/docs/LATTICE_APPLICATIONS.md#composition-and-sharing) when upgrading.
-- Merge mail through its `Mail` and `Mailbox` components, which take the receipt authoriser; the mail lattice classes are removed. ([Lattice mail](docs/proposals/lattice-mail.md#merge-rule))
-- A lattice component's `merge` takes a value of any type and ignores one it does not accept. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
-- `LatticeHost.persist()` switches the host root to its stored cells, so they can leave memory before the next host sync. ([Persistence](convex-peer/docs/PERSISTENCE.md#logical-publication-and-durability))
-- Name the function a lattice component's working copy is persisted through at each `persist` call; the component base classes no longer take one at construction. ([Retention, durability and networking](convex-core/docs/LATTICE_APPLICATIONS.md#retention-durability-and-networking))
+- Rework how lattice components expose, merge and save their data; see the [migration guide](convex-core/docs/LATTICE_APPLICATIONS.md#migrating-component-access-from-0820) when upgrading.
+- Listen only on the local machine by default in Convex DB's PostgreSQL server, and require a password or an explicit opt-out on other addresses. ([PostgreSQL server](convex-db/README.md#postgresql-protocol-server))
+- Confirm a block only once a peer's own clock has reached its timestamp. ([Consensus](convex-core/docs/CONSENSUS.md#forward-dating-two-stage-confirmation-policy))
+- Return the whole drive record from a DLFS drive's value. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
+- Speed up map and Index merges, key listing and blob building. ([Benchmarks](convex-benchmarks/README.md))
+- Share a lattice node's inbound capacity fairly between connections.
+- Run the Docker image on Java 27.
 
 ### Fixed
 
-- Distinguish absolute and relative DLFS paths and match trailing names correctly in `Path.endsWith`. ([Path lookup](convex-dlfs/docs/DLFS_DESIGN.md#path-lookup))
-- Keep JDBC transactions on their original database across schema switches and refuse writes outside that transaction.
-- Evaluate SQL writes on one database draft and reject overlapping key moves consistently.
-- Keep PostgreSQL catalogue identifiers and key-column metadata consistent across scans.
-- Report [JDBC transaction support](convex-db/docs/JDBC.md#transaction-support) accurately and reject unsupported isolation levels.
-- Preserve unassigned CVM values on SQL `UPDATE` and reject writes against a changed table definition.
-- Keep earlier rows intact when a multi-row SQL `UPDATE` hits a duplicate key, including inside a transaction.
-- Fork [DLFS file and directory snapshots](convex-dlfs/docs/DLFS_DESIGN.md#live-entries) as writable working copies.
-- Reject moves from read-only DLFS drives before they can overwrite a destination on another drive.
-- Copy a directory from a read-only DLFS view without listing or rendering its children unless the copy is recursive.
-- Persist the full tree in `MemoryStore` before replacing the root. An incomplete update leaves the previous root available. ([CAD048](https://docs.convex.world/docs/cad/stores#root))
-- Relay and receive [private point messages](convex-p2p/docs/POINTS_OF_PRESENCE.md#private-bodies) with ciphertexts larger than 4 KiB.
-- Preserve concurrent edits when a fork cannot sign the combined value during sync. ([Ownership and authoring](convex-core/docs/LATTICE_APPLICATIONS.md#ownership-and-authoring))
-- Prevent transaction commits and fork syncs from restoring deleted entries or turning removed regions into stored nil. ([Cursor publication](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
-- Reject incompatible lazy cursor writes before they can change storage, including during transaction commit and fork sync. ([Cursor design](convex-core/docs/LATTICE_CURSOR_DESIGN.md#component-supplied-construction))
-- Prevent a failed publication attempt from restoring a withdrawn edit when a transaction or fork retries. ([Cursor publication](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
-- Keep path CAS results correct when an old branch is reloaded. Generic record fields are read-only to preserve record types. ([Cursor paths](convex-core/docs/LATTICE_CURSOR_DESIGN.md#atomic-operations-and-paths))
-- Storage cursors and their paths now match `compareAndSet` by reference and install equal copies supplied to `set`, `getAndSet` and atomic updates. Transactions and fork publication retain unchanged destination branches. ([Cursor design](convex-core/docs/LATTICE_CURSOR_DESIGN.md#values-and-the-cells-that-hold-them))
-- Keep a mail receipt once accepted, even after its signer is no longer authorised, instead of letting a redelivered envelope replace it. ([Lattice mail](docs/proposals/lattice-mail.md#merge-rule))
-- Report a conflict when a forked queue, topic or message queue syncs after entries were also appended at its destination, instead of dropping one side's entries. ([CAD040](https://docs.convex.world/docs/cad/lattice_queue))
-- Guard Etch GC recovery against leftover GC files beside a backup path, and against a completion marker it cannot remove. ([Etch GC](convex-core/docs/ETCH_GC.md))
-- Deliver the 413 response to an HTTP/2 client that offers `Expect: 100-continue` with a slightly oversized request body.
-- Release a listening port before a peer or lattice node reports that it has stopped accepting connections or closed.
+- Keep concurrent lattice edits, deletions and queue entries intact when forks and transactions publish. ([Publication](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
+- Keep SQL updates and JDBC transactions consistent across duplicate keys, key moves and schema changes. ([Transactions](convex-db/docs/JDBC.md#transaction-support))
+- Report JDBC transaction support and PostgreSQL catalogue details accurately.
+- Check SQL values against their column types when rows are written and read. ([SQL types](convex-db/docs/SQL-TYPES.md))
+- Improve DLFS path matching, and moves and copies from read-only drives. ([Path lookup](convex-dlfs/docs/DLFS_DESIGN.md#path-lookup))
+- Relay and receive private point messages larger than 4 KiB. ([Private messages](convex-p2p/docs/POINTS_OF_PRESENCE.md#private-bodies))
+- Keep a mail receipt once accepted, even after its signer is no longer authorised. ([Lattice mail](docs/proposals/lattice-mail.md#merge-rule))
+- Keep Etch garbage collection safe when files are left over from an earlier run. ([Etch GC](convex-core/docs/ETCH_GC.md))
+- Keep the previous data available if a memory store update fails part-way. ([CAD048](https://docs.convex.world/docs/cad/stores#root))
+- Improve how P2P nodes resolve and dial peer addresses.
+- Close listeners and connections cleanly, sending final updates first. ([Shutdown](convex-peer/docs/SHUTDOWN.md))
+- Deliver HTTP/2 error responses for oversized requests.
 
 ## [0.8.20] - 2026-11-18
 
