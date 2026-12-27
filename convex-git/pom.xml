@@ -9,7 +9,7 @@
 	</parent>
 	<artifactId>convex-git</artifactId>
 	<name>Convex Git</name>
-	<description>Git snapshots and transactional DLFS working copies for local repositories</description>
+	<description>Experimental: Git snapshots and transactional DLFS working copies for trusted local repositories</description>
 	<dependencies>
 		<dependency>
 			<groupId>world.convex</groupId>

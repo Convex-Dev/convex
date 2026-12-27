@@ -12,7 +12,7 @@ drive. An agent can read a particular revision, experiment in a private working
 copy and return a snapshot for review. The developer's checkout, index and branch
 stay in place.
 
-The optional Maven artifact is `world.convex:convex-git`. It depends on
+The optional, experimental Maven artifact is `world.convex:convex-git`. It depends on
 `convex-core` and Eclipse JGit. Applications that only use DLFS need neither
 this module nor JGit.
 
