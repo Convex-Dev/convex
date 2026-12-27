@@ -1013,6 +1013,32 @@ of recovery. A checkpoint retains one host snapshot and completes the store's
 barrier. It excludes private application drafts and writes arriving after that
 snapshot. A failed barrier does not roll back publication already performed.
 
+Use `host.watch(...)` for changes to the working root and
+`host.retained().watch(...)` for changes to the store root. For example, a
+service can observe what it saves while keeping application drafts private.
+
+```java
+try (Watch watch = host.retained().watch((before, after) -> saved.set(after.value()))) {
+    application.sync();  // commits to the working host
+    host.sync();         // a changed store root triggers the watch
+    host.flush();        // completes the store's durability barrier
+}
+```
+
+`retained()` is a live, read-only `ValueComponent`. It starts with the root
+already in the store, including one restored on open. Check `exists()` before
+reading an unset root. An explicitly stored nil is present. Without a store,
+or with a discarding `NullStore`, the view stays absent. Use one host to write
+the store root. Direct writes to the store bypass the view.
+
+The [watch](#watching-local-changes) fires synchronously once the store accepts
+a changed root, including during automatic sync, checkpoint and the final save
+on close. Neither `persist()` alone nor an unchanged sync fires it. A later
+publisher or flush failure leaves that change in place. Keep callbacks short
+and avoid calling or waiting for host publication. Use `checkpoint()` when
+acknowledging durability. Keeping a previous snapshot does not protect its
+cells from store garbage collection.
+
 Component `sync()` reconciles working state into its immediate destination. It
 does not persist intermediate working state. The destination owns its update
 behaviour, which may include signing or storage writes. An extender may add

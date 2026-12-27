@@ -3,6 +3,8 @@ package convex.lattice;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -11,10 +13,47 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
+import convex.core.data.ACell;
+import convex.core.data.Ref;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.MemoryStore;
 
 class LatticeHostDurabilityTest {
+	@Test void retentionPrecedesPublicationAndSurvivesLaterFailures() throws Exception {
+		var events=new ArrayList<String>();
+		try (var store=new MemoryStore() {
+			boolean reject=true;
+			@Override public <T extends ACell> Ref<T> setRootData(T data) {
+				if (reject) throw new IllegalStateException("Retain failed");
+				return super.setRootData(data);
+			}
+			@Override public void flush() {
+				events.add("flush");
+				throw new IllegalStateException("Flush failed");
+			}
+		}) {
+			var host=LatticeHost.create(CVMLong.ONE,store);
+			var retained=host.retained();
+			try (var watch=retained.watch((before,after) ->
+					events.add((before.exists()?before.value():"absent")+"->"+after.value()))) {
+				assertThrows(IllegalStateException.class,host::sync);
+				assertFalse(retained.exists());
+				assertTrue(events.isEmpty());
+				store.reject=false;
+				assertThrows(IllegalStateException.class,() -> host.sync(value -> {
+					events.add("publish "+value);
+					throw new IllegalStateException("Publish failed");
+				}));
+				assertEquals(CVMLong.ONE,retained.value());
+				host.cursor().set(CVMLong.TWO);
+				assertThrows(IllegalStateException.class,host::checkpoint);
+				assertEquals(CVMLong.TWO,retained.value());
+				host.sync();
+				assertEquals(List.of("absent->1","publish 1","1->2","flush"),events);
+			}
+		}
+	}
+
 	@Test void checkpointReturnsSavedSnapshotAndSerialisesPublicationWithFlush() throws Exception {
 		var entered=new CountDownLatch(1);
 		var release=new CountDownLatch(1);

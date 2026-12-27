@@ -80,9 +80,12 @@ class LatticeHostForkTest {
 			var retained=store.getRootData();
 
 			var persistent=origin.fork(forkStore);
+			var saved=persistent.retained();
+			assertFalse(saved.exists());
 			add(live(persistent),2);
 			add(originApp,1);
 			persistent.sync();
+			assertEquals(Sets.of(2),items(saved.value()));
 			assertEquals(Sets.of(2),items(forkStore.getRootData()),"a fork's store holds what the fork published, before the exchange");
 			assertEquals(Sets.of(1,2),items(origin),"the fork's root was delivered to the origin");
 			assertEquals(Sets.of(1,2),items(persistent),"the exchange brought the origin's root back");

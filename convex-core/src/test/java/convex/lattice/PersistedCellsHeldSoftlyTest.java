@@ -363,6 +363,7 @@ public class PersistedCellsHeldSoftlyTest {
 
 	@Test void aWriteDuringASaveStillLeavesTheRootHeldSoftly() throws IOException {
 		var host=LatticeHost.create(tree(),hostStore());
+		var retained=host.retained();
 		var snapshot=host.cursor().get();
 		var published=host.sync(persisted -> {
 			write(host,9000);
@@ -372,6 +373,8 @@ public class PersistedCellsHeldSoftlyTest {
 		assertHeldSoftly(store,root);
 		assertTrue(holds(root,9000),"The write is kept");
 		assertEquals(snapshot,published,"The sync published the snapshot it took");
+		assertEquals(snapshot,retained.value());
+		assertHeldSoftly(store,retained.value());
 		assertEquals(snapshot,store.getRootData(),"The write is not published until the next sync");
 	}
 

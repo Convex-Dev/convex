@@ -10,11 +10,16 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
 import convex.core.data.ACell;
+import convex.core.data.AVector;
 import convex.core.data.Cells;
+import convex.core.data.Hash;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
+import convex.core.data.Vectors;
+import convex.core.data.prim.CVMLong;
 import convex.core.exceptions.StoreException;
 import convex.core.store.AStore;
+import convex.core.store.NullStore;
 import convex.core.store.Persister;
 import convex.core.util.Cleanup;
 import convex.lattice.cursor.AForkableCursor;
@@ -66,6 +71,7 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	private final AStore store;
 	private final LatticeHost<V> origin;
 	private final ReentrantLock syncLock=new ReentrantLock();
+	private volatile RetainedRoot<V> retained;
 	private Function<V,V> publisher;
 	private volatile AutoSync autoSync;
 	private volatile AutoFlush autoFlush;
@@ -167,6 +173,54 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	/** Returns the host store, or null for in-memory operation. The caller owns its lifecycle. */
 	public AStore store() {
 		return store;
+	}
+
+	/**
+	 * A live read-only view of the root retained by this host's store. Initially
+	 * absent on an empty store, always absent without a store or with a
+	 * {@link NullStore}. An explicitly stored nil is present. The host must be
+	 * the sole writer of the store root.
+	 *
+	 * <p>Watches see a changed root when the store accepts it, before the
+	 * publisher runs or a checkpoint flushes. Failure of either later step
+	 * leaves the retained root in place. Callbacks run synchronously under
+	 * the host's publication lock and must not initiate or wait for publication.
+	 * Use {@link #watch} to follow working edits instead.</p>
+	 *
+	 * @return The retained root component, shared by all callers
+	 */
+	public ValueComponent<V> retained() {
+		var view=retained;
+		if (view!=null) return view;
+		syncLock.lock();
+		try {
+			if (retained==null) {
+				V value=store==null?null:store.getRootData();
+				boolean present=value!=null || (store!=null && Objects.equals(store.getRootHash(),Hash.NULL_HASH));
+				retained=new RetainedRoot<>(Root.create(present?Vectors.create(value):Vectors.empty()));
+			}
+			return retained;
+		} catch (IOException e) {
+			throw new StoreException("Lattice host could not read the retained root",e);
+		} finally {
+			syncLock.unlock();
+		}
+	}
+
+	// [] means unset and [nil] means nil. The private slot lets ordinary path
+	// watches see creation and keeps the store-backed cell's ref. The wrapper
+	// never goes to the store.
+	private static final class RetainedRoot<T extends ACell> extends ValueComponent<T> {
+		private final Root<AVector<T>> slot;
+
+		RetainedRoot(Root<AVector<T>> slot) {
+			super(slot.<T>path(CVMLong.ZERO).readOnly());
+			this.slot=slot;
+		}
+
+		void installed(T stored) {
+			slot.set(Vectors.create(stored));
+		}
 	}
 
 	/** Returns the host this fork was taken from, or null for a host that is not a fork. */
@@ -614,7 +668,10 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	private V storeRoot(V value) {
 		if (store==null) return value;
 		try {
-			return store().setRootData(value).getValue();
+			V stored=store.setRootData(value).getValue();
+			var view=retained;
+			if (view!=null && store!=NullStore.INSTANCE) view.installed(stored);
+			return stored;
 		} catch (IOException e) {
 			throw new StoreException("Lattice host sync failed: persistence error",e);
 		}
