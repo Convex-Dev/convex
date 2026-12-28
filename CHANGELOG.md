@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pull or push part of a lattice. ([Replicating a path](convex-peer/docs/LATTICE_NETWORKING.md#replicating-a-root-or-a-path))
 - Browse SQL tables as files, and query directories with SQL. ([Filesystem views](convex-db/README.md#filesystem-views))
 - Open custom database views through JDBC, with writes under the application's control. ([Custom views](convex-db/docs/JDBC.md#custom-database-views))
+- Supply your own table adapters for custom database views, for example to generate stored columns. ([Custom views](convex-db/docs/JDBC.md#custom-database-views))
+- Show SQL `DATE` columns in custom database views. ([SQL types](convex-db/docs/SQL-TYPES.md))
+- Order every write from a single SQL writer with an optional increasing clock. ([Clock](convex-db/docs/LATTICE-DB-ARCHITECTURE.md#clock))
 - Create anonymous DLFS drives, name and assign them later, and edit independent copies. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
 - Edit DLFS entries by path, and reopen earlier versions of a drive. ([Live entries](convex-dlfs/docs/DLFS_DESIGN.md#live-entries))
 - Serve MCP 2026-07-28, resources and Agent Skills alongside older MCP clients, and stream long tool calls. ([MCP server](convex-restapi/docs/MCP_SERVER.md))
@@ -27,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Experimental: watch DLFS directories from Java, or over HTTP if you enable it. ([Directory watches](convex-dlfs/docs/DLFS_DESIGN.md#directory-watches))
 - Experimental: watch a lattice component for local changes, or a host for saved ones. ([Watching changes](convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes))
 - Experimental: run a lattice watch callback on a new virtual thread per change, or let a watch expire with its owner. ([Watching changes](convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes))
+- Experimental: watch P2P nodes, published identities and private bookmarks for local changes. ([Watching discovery](convex-p2p/docs/DISCOVERY.md#watching-local-discovery-changes))
+- Experimental: watch which nodes a lattice node has authenticated connections with. ([Watching routes](convex-peer/docs/LATTICE_NETWORKING.md#watching-authenticated-routes))
 - Experimental: keep a history of a lattice component, look up earlier versions by time and branch from them. ([Keeping history](convex-core/docs/LATTICE_APPLICATIONS.md#keeping-history))
 - Experimental: browse trusted local Git repositories and prepare private DLFS working copies with the new convex-git module. ([Convex Git](convex-git/README.md))
 - Compare two maps or indexes and visit only their differences, for every key or chosen ones. ([Map differences](convex-core/README.md#visiting-map-differences))
@@ -49,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep concurrent lattice edits, deletions and queue entries intact when forks and transactions publish. ([Publication](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
 - Keep SQL updates and JDBC transactions consistent across duplicate keys, key moves and schema changes. ([Transactions](convex-db/docs/JDBC.md#transaction-support))
 - Read each SQL query from one snapshot of the database, even while other connections write. ([Transactions](convex-db/docs/JDBC.md#transaction-support))
+- Keep SQL rows apart when text, number and binary keys share the same bytes. ([SQL types](convex-db/docs/SQL-TYPES.md))
 - Report JDBC transaction support and PostgreSQL catalogue details accurately.
 - Check SQL values against their column types when rows are written and read. ([SQL types](convex-db/docs/SQL-TYPES.md))
 - Improve DLFS path matching, and moves and copies from read-only drives. ([Path lookup](convex-dlfs/docs/DLFS_DESIGN.md#path-lookup))
@@ -57,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep Etch garbage collection safe when files are left over from an earlier run. ([Etch GC](convex-core/docs/ETCH_GC.md))
 - Keep the previous data available if a memory store update fails part-way. ([CAD048](https://docs.convex.world/docs/cad/stores#root))
 - Improve how P2P nodes resolve and dial peer addresses.
+- Route P2P messages using the latest node records. ([Sending a message](convex-p2p/docs/DISCOVERY.md#sending-a-message))
+- Ignore messages from a connection that has just been replaced.
 - Close listeners and connections cleanly, sending final updates first. ([Shutdown](convex-peer/docs/SHUTDOWN.md))
 - Deliver HTTP/2 error responses for oversized requests.
 
