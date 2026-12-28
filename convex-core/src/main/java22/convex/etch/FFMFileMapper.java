@@ -188,8 +188,10 @@ final class FFMFileMapper extends AFileMapper {
 			try {
 				cipher.decrypt(input,destination,currentOffset);
 			} catch (IllegalStateException e) {
-				// Retrying could reuse the wrong part of the cipher stream.
-				throw new IOException("Etch mapping changed during encrypted read",e);
+				current=mappingFor(currentPosition,current);
+				// A failed decrypt leaves the cipher part-way through this chunk
+				cipher.initialise(currentPosition);
+				continue;
 			}
 			currentPosition+=count;
 			currentOffset+=count;
