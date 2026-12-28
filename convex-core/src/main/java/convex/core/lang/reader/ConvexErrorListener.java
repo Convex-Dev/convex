@@ -5,6 +5,9 @@ import org.antlr.v4.runtime.NoViableAltException;
 import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.Token;
+import convex.core.lang.reader.antlr.ConvexParser;
+import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.Parser;
 
 import convex.core.exceptions.ParseException;
 
@@ -13,10 +16,14 @@ public class ConvexErrorListener extends BaseErrorListener {
 	@Override
 	public void syntaxError(Recognizer<?, ?> recognizer, Object offendingSymbol, int line, int charPositionInLine,
 			String msg, RecognitionException e) {
-		if (e instanceof NoViableAltException nvae) {
-			Token startToken = nvae.getStartToken();
+		Token startToken=(e instanceof NoViableAltException nvae)?nvae.getStartToken():null;
+		if (!isOpenBracket(startToken)) {
+			Token open=outermostOpenBracket(recognizer);
+			if (open!=null) startToken=open;
+		}
+		if (startToken!=null) {
 			String startText=startToken.getText();
-			boolean isUnclosed="(".equals(startText)||"[".equals(startText)||"{".equals(startText);
+			boolean isUnclosed=isOpenBracket(startToken);
 			if (isUnclosed) {
 				String openPos=startToken.getLine()+":"+startToken.getCharPositionInLine();
 				if (offendingSymbol instanceof Token tok && "<EOF>".equals(tok.getText())) {
@@ -27,8 +34,36 @@ public class ConvexErrorListener extends BaseErrorListener {
 				} else {
 					msg="unmatched '"+startText+"' at "+openPos;
 				}
+			} else if (!(e instanceof NoViableAltException)) {
+				msg=describeToken(offendingSymbol,msg);
 			}
-		} else if (offendingSymbol instanceof Token tok) {
+		} else {
+			msg=describeToken(offendingSymbol,msg);
+		}
+		throw new ParseException("Parse error at "+line+":"+charPositionInLine+": "+msg,e);
+	}
+
+	/**
+	 * Gets the opening bracket of the outermost data structure being read when
+	 * an error is found, or null if the error is not inside one.
+	 */
+	private static Token outermostOpenBracket(Recognizer<?, ?> recognizer) {
+		if (!(recognizer instanceof Parser parser)) return null;
+		Token result=null;
+		for (ParserRuleContext ctx=parser.getContext(); ctx!=null; ctx=ctx.getParent()) {
+			if (ctx instanceof ConvexParser.DataStructureContext) result=ctx.getStart();
+		}
+		return result;
+	}
+
+	private static boolean isOpenBracket(Token token) {
+		if (token==null) return false;
+		String text=token.getText();
+		return "(".equals(text)||"[".equals(text)||"{".equals(text);
+	}
+
+	private static String describeToken(Object offendingSymbol, String msg) {
+		if (offendingSymbol instanceof Token tok) {
 			// Parser error: produce human-readable messages instead of ANTLR jargon
 			String text=AntlrReader.truncate(tok.getText());
 			if ("<EOF>".equals(text)) {
@@ -38,11 +73,10 @@ public class ConvexErrorListener extends BaseErrorListener {
 			} else {
 				msg="unexpected '"+text+"'";
 			}
-		} else {
-			// Lexer error: offendingSymbol is null, rewrite common patterns
-			msg=describeLexerError(msg);
+			return msg;
 		}
-		throw new ParseException("Parse error at "+line+":"+charPositionInLine+": "+msg,e);
+		// Lexer error: offendingSymbol is null, rewrite common patterns
+		return describeLexerError(msg);
 	}
 
 	private static String describeLexerError(String msg) {
