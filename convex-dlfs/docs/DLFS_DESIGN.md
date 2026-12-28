@@ -762,6 +762,10 @@ avoid conservative modification notices. A custom drive can override
 
 #### HTTP event stream
 
+The DLFS server has this endpoint only when it is enabled, with `http.watch: true`
+in the configuration file or `server.setWatchEnabled(true)` before starting.
+It is off by default.
+
 `GET /api/v1/dlfs/watch/{drive}/{path}` with `Accept: text/event-stream`
 watches an existing directory. Omit the path for the drive root. The server
 uses WebDAV's identity routing. Omit credentials for anonymous mounts or send

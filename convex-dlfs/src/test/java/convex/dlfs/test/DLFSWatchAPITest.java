@@ -51,7 +51,7 @@ class DLFSWatchAPITest {
 		var other=anonymous.getOrCreateDrive("home").createDirectory("my notes");
 		var manager=new DLFSDriveManager(anonymous).mount(DID.forKey(user.getAccountKey()).toString(),drives);
 		try (var client=HttpClient.newHttpClient();var server=DLFSServer.createWithAudience(manager,serverKey)) {
-			server.start(0);
+			server.setWatchEnabled(true).start(0);
 			var request=watch(server,"home/my%20notes").header("Authorization","Bearer "+token).build();
 			var response=client.send(request,BodyHandlers.ofInputStream());
 			try (var reader=new BufferedReader(new InputStreamReader(response.body(),StandardCharsets.UTF_8))) {
@@ -75,10 +75,26 @@ class DLFSWatchAPITest {
 		}
 	}
 
-	@Test void rejectInvalidRequestsAndStopAnIdleStream() throws Exception {
+	@Test void noStreamIsServedUnlessEnabled() throws Exception {
 		try (var client=HttpClient.newHttpClient();var server=DLFSServer.createEphemeral()) {
 			server.getDriveManager().createDrive(null,"home");
 			server.start(0);
+			var base="http://127.0.0.1:"+server.getPort();
+			var webdav=HttpRequest.newBuilder(URI.create(base+"/dlfs/home")).build();
+			assertEquals(200,client.send(webdav,BodyHandlers.discarding()).statusCode());
+			var response=client.send(watch(server,"home").build(),BodyHandlers.ofString());
+			assertEquals(404,response.statusCode());
+			// With no route there is not even a check of credentials or Accept
+			assertEquals(404,client.send(watch(server,"home").header("Authorization","Bearer invalid").build(),BodyHandlers.discarding()).statusCode());
+			assertEquals(404,client.send(watch(server,"home").setHeader("Accept","application/json").build(),BodyHandlers.discarding()).statusCode());
+			assertThrows(IllegalStateException.class,() -> server.setWatchEnabled(true));
+		}
+	}
+
+	@Test void rejectInvalidRequestsAndStopAnIdleStream() throws Exception {
+		try (var client=HttpClient.newHttpClient();var server=DLFSServer.createEphemeral()) {
+			server.getDriveManager().createDrive(null,"home");
+			server.setWatchEnabled(true).start(0);
 			assertEquals(406,client.send(watch(server,"home").setHeader("Accept","application/json").build(),BodyHandlers.discarding()).statusCode());
 			assertEquals(401,client.send(watch(server,"home").header("Authorization","Bearer invalid").build(),BodyHandlers.discarding()).statusCode());
 			assertEquals(404,client.send(watch(server,"home/missing").build(),BodyHandlers.discarding()).statusCode());

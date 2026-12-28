@@ -134,6 +134,7 @@ public final class Main {
 			}
 			server.setBindHost(config.getHTTPBindHost());
 			server.setMaxRequestSize(config.getMaxRequestBytes());
+			server.setWatchEnabled(config.isHTTPWatchEnabled());
 			server.start(config.getHTTPPort());
 		} catch (IOException | InterruptedException | RuntimeException e) {
 			// A failed start closes what it opened, in reverse: the node, the host, the store

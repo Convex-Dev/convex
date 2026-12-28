@@ -233,9 +233,14 @@ provisional until it is.
 ### Watch a directory
 
 **Experimental in 0.8.21.** Directory watches are available through DLFS
-components, Java NIO and HTTP.
+components and Java NIO, and as an HTTP event stream if you enable it.
 
-With the server running and a `home` drive mounted for anonymous reads, try
+The HTTP stream is off by default. To serve it, set `http.watch: true` in the
+configuration file, or call `server.setWatchEnabled(true)` before starting an
+embedded server. Anyone who can read a drive over WebDAV can then watch it.
+`convex dlfs start` does not serve it.
+
+With the stream enabled and a `home` drive mounted for anonymous reads, try
 
 ```sh
 curl -N -H 'Accept: text/event-stream' http://127.0.0.1:8080/api/v1/dlfs/watch/home
