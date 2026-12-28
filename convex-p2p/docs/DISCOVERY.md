@@ -282,13 +282,27 @@ book.update(did, old -> old.assoc(Strings.create("room"), Strings.create("resear
 var entry = book.get(did);
 ```
 
-* The value is a hash map from canonical DID strings to open hash maps of
-  Convex values. The component reserves no metadata keys. Nil storage means
-  an empty book. An entry may be an empty map. A missing entry reads as null.
-* `put` replaces an entry. `update` edits it atomically, receiving null for
-  absence and deleting on a null result. The edit may run more than once.
-  `remove` reports whether an entry existed. `entries()` reads the entire
-  private book in one immutable version.
+The book maps each canonical DID string to a record. For example, the first
+entry below has live metadata and the second has been removed.
+
+```clojure
+{"did:convex:13" {:timestamp 1790000000000
+                  :metadata {"description" "Research account" :tags [:work]}}
+ "did:web:old.example" {:timestamp 1790000000100}}
+```
+
+* `get` and `entries` show live metadata. The application owns every key in
+  that hash map. An empty map is a live entry. Missing or removed entries
+  read as null. Nil storage means an empty book.
+* `record(did)` returns the complete record, including `:timestamp`, or null
+  for an unknown DID. `put` replaces just the metadata. `update` edits it
+  atomically, receiving null for absence and deleting on a null result.
+  The edit may run more than once. Both preserve additional record fields
+  on live edits. `remove` reports whether it removed a live entry.
+* A changed local entry takes the application's time in epoch milliseconds.
+  Supply a clock with `AddressBook.bind(slot, clock)` or use the system clock.
+  An unchanged edit keeps its timestamp. A removal keeps only the DID and
+  its deletion timestamp. Treat those as private too.
 * To look up a saved node, use `DID.forKey(key)` with its public key. Bind
   bookmarks and notes to separate private slots. Forgetting a bookmark or
   losing a route leaves the notes intact. Aliases and agents on that node
@@ -296,6 +310,29 @@ var entry = book.get(did);
 * No edit starts a connection, changes permissions or publishes a record.
   Use a transaction over the private parent if two edits must commit together.
   See [CAD045](https://docs.convex.world/docs/cad/lattice_apps) for publication boundaries.
+
+### Merging private replicas
+
+Only the embedding application knows which copies belong to the same owner
+and who may supply one. After checking both, it can call
+`book.mergeReplica(other.value())` with the complete private value, including
+deletions. `entries()` omits the information needed for this. The component
+does not subscribe, transmit, authenticate or accept ordinary network
+delivery. Protect any transfer separately.
+
+`AddressBook.lattice()` combines independent DIDs using the [CAD024](https://docs.convex.world/docs/cad/data_lattice)
+union and [CAD045](https://docs.convex.world/docs/cad/lattice_apps) timestamp
+rules. For one DID the entire record with the greater timestamp wins.
+Received records keep their original timestamp. Invalid DID keys and
+malformed records are ignored. Two different records at the same time each
+stay on their own replica until a later edit. For reliable ordering use a
+clock that advances between changes. Keep deletion records while older
+replicas might return.
+
+The initial unreleased prototype stored metadata directly under each DID.
+For data from that prototype, copy the old metadata into a fresh private
+book with `put` before merging. Arbitrary metadata can resemble a wrapped
+record, so the component does not guess the format.
 
 ## Discovering consensus peers
 

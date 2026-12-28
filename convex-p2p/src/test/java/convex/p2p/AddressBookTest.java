@@ -4,10 +4,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 
 import convex.auth.did.DID;
+import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AString;
 import convex.core.data.AccountKey;
@@ -15,6 +17,7 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
+import convex.core.data.prim.CVMLong;
 import convex.etch.EtchStore;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.LazyCursor;
@@ -26,6 +29,104 @@ class AddressBookTest {
 	private static final AString PEER=DID.forKey(NODE);
 	private static final AString PERSON=Strings.create("did:web:example.com%3A8080");
 	private static final Keyword TAGS=Keyword.intern("tags");
+
+	@Test
+	void editsStampOnlyChangesAndKeepApplicationKeysNested() {
+		var time=new AtomicLong(20);
+		var book=AddressBook.bind(Cursors.root(null),() -> CVMLong.create(time.getAndIncrement()));
+		var payload=Maps.of(Keywords.TIMESTAMP,999L,Keywords.METADATA,"mine");
+		book.put(PEER,payload);
+		var record=book.record(PEER);
+		assertEquals(Maps.of(Keywords.TIMESTAMP,20L,Keywords.METADATA,payload),record);
+		book.put(PEER,Maps.of(Keywords.TIMESTAMP,999L,Keywords.METADATA,"mine"));
+		book.update(PEER,metadata -> metadata);
+		assertEquals(record,book.record(PEER));
+		assertEquals(21,time.get());
+		assertEquals(payload,book.update(PEER,m -> m.assoc(TAGS,PERSON)));
+		assertEquals(CVMLong.create(21),book.record(PEER).get(Keywords.TIMESTAMP));
+		book.remove(PEER);
+		assertEquals(Maps.of(Keywords.TIMESTAMP,22L),book.record(PEER));
+		assertNull(book.get(PEER));
+		assertTrue(book.entries().isEmpty());
+		assertFalse(book.remove(PEER));
+		assertEquals(23,time.get());
+		book.put(PEER,Maps.empty());
+		assertEquals(Maps.empty(),book.get(PEER));
+		assertEquals(CVMLong.create(23),book.record(PEER).get(Keywords.TIMESTAMP));
+	}
+
+	@Test
+	void mergeSelectsWholeRecordsAndRetainsDeletionsAcrossReplays() {
+		var clock=new AtomicLong(10);
+		var first=AddressBook.bind(Cursors.root(null),() -> CVMLong.create(clock.getAndIncrement()));
+		var second=AddressBook.bind(Cursors.root(null),() -> CVMLong.create(clock.getAndIncrement()));
+		first.put(PEER,Maps.of("old",true));
+		second.put(PERSON,Maps.of("name","Alice"));
+		second.put(PEER,Maps.of("new",true));
+		var old=second.value();
+		first.mergeReplica(old);
+		second.mergeReplica(first.value());
+		assertEquals(13,clock.get());
+		assertEquals(first.value(),second.value());
+		assertEquals(Maps.of("new",true),first.get(PEER));
+		assertEquals(2,first.entries().count());
+		first.remove(PEER);
+		first.mergeReplica(old);
+		second.mergeReplica(first.value());
+		second.mergeReplica(old);
+		assertEquals(first.value(),second.value());
+		assertNull(second.get(PEER));
+		assertEquals(1,second.entries().count());
+		second.put(PEER,Maps.empty());
+		first.mergeReplica(second.value());
+		assertEquals(Maps.empty(),first.get(PEER));
+		assertEquals(15,clock.get());
+	}
+
+	@Test
+	void equalTimesKeepTheHeldValueAndLaterEditsPreserveExtensionFields() {
+		var time=new AtomicLong(10);
+		var book=AddressBook.bind(Cursors.root(null),() -> CVMLong.create(time.get()));
+		var extra=Keyword.intern("future");
+		var incoming=Maps.of(Keywords.TIMESTAMP,10L,Keywords.METADATA,Maps.empty(),extra,PERSON);
+		book.mergeReplica(Maps.of(PEER,incoming));
+		book.mergeReplica(Maps.of(PEER,Maps.of(Keywords.TIMESTAMP,10L)));
+		assertEquals(incoming,book.record(PEER));
+		time.set(11);
+		book.put(PEER,Maps.of("revision",2L));
+		assertEquals(PERSON,book.record(PEER).get(extra));
+		assertEquals(CVMLong.create(11),book.record(PEER).get(Keywords.TIMESTAMP));
+	}
+
+	@Test
+	void invalidIncomingRecordsCannotReplaceMetadataOrBecomeRemovals() {
+		var book=AddressBook.bind(Cursors.root(null),() -> CVMLong.ONE);
+		book.put(PERSON,Maps.empty());
+		var initial=book.value();
+		for (ACell bad:new ACell[] {PERSON,Maps.empty(),Maps.of(Keywords.TIMESTAMP,"bad"),
+				Maps.of(Keywords.TIMESTAMP,2L,Keywords.METADATA,null),
+				Maps.of(Keywords.TIMESTAMP,2L,Keywords.METADATA,"bad"),
+				Maps.of(Keywords.TIMESTAMP,2L,"other","bad")}) {
+			book.mergeReplica(Maps.of(PERSON,bad,PEER,bad));
+			assertEquals(initial,book.value());
+		}
+		book.mergeReplica(Maps.of("invalid",book.record(PERSON),null,book.record(PERSON)));
+		assertEquals(initial,book.value());
+		assertThrows(IllegalArgumentException.class,() -> book.mergeReplica(PERSON));
+	}
+
+	@Test
+	void concurrentLocalForksUseTheSameClockAndMergeByDID() {
+		var time=new AtomicLong(1);
+		var root=AddressBook.bind(Cursors.root(Maps.empty()),() -> CVMLong.create(time.getAndIncrement()));
+		var fork=root.fork();
+		fork.put(PEER,Maps.empty());
+		root.put(PERSON,Maps.empty());
+		fork.sync();
+		assertEquals(2,root.entries().count());
+		assertEquals(CVMLong.ONE,root.record(PEER).get(Keywords.TIMESTAMP));
+		assertEquals(3,time.get());
+	}
 
 	@Test
 	void exactDIDsAndOpenMetadata() {
