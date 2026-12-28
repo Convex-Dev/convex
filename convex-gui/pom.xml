@@ -15,7 +15,7 @@
 	<url>https://convex.world</url>
 	
 	<properties>
-		<zxing.version>3.5.4</zxing.version>
+		<zxing.version>3.6.0</zxing.version>
 		<flatlaf.version>3.8</flatlaf.version>
 		<!-- FlatLaf loads its native library through JNI, which needs native access from
 		     JDK 24 (convex.jar's manifest grants it to the shipped GUI) -->
@@ -65,7 +65,7 @@
 		<dependency>
 			<groupId>com.miglayout</groupId>
 			<artifactId>miglayout-swing</artifactId>
-			<version>11.5.2</version>
+			<version>11.5.3</version>
 		</dependency>
 
 		<dependency>
