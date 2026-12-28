@@ -1,6 +1,6 @@
 # .github/workflows/qa.yml
 # Release candidate checks, run on pushes to the qa branch. They add to build.yml,
-# which runs the extended test suite on every branch, on JDK 21 and 25, and checks
+# which runs the extended test suite on this branch, on JDK 21 and 25, and checks
 # the release profile. Nothing here publishes, needs a secret or contacts a public peer.
 name: QA
 
