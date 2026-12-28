@@ -239,10 +239,13 @@ increasing stamps, even if a copy missed the drop and the table was created agai
 writes only the tombstone: a dropped table holds just the rows written after it was
 dropped, which no reader sees.
 
-When rows merge, `RowLWW` adjusts the stored live count for rows that became live
-or stopped being live. Unchanged branches need no recount. For older entries
-without a count, readers count the live rows, excluding tombstones, as required by
-[CAD039](https://docs.convex.world/docs/cad/convex_sql).
+When two whole tables merge, `RowLWW` adjusts each stored live count for rows
+that became live or stopped being live relative to that table. If the results
+disagree or either count is missing, it recounts the merged rows, excluding
+tombstones. This repairs a single stale count while skipping shared branches
+when counts agree. Two counts with the same error can still agree. A delivery
+of individual rows adjusts only the held count. Readers count live rows when
+the count is absent, as required by [CAD039](https://docs.convex.world/docs/cad/convex_sql).
 
 A table entry without a `ctime` carries only rows, from a delivery below the entry: its
 rows merge into a table that exists, live or dropped, as those of a whole entry would,

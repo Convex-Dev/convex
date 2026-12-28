@@ -180,6 +180,27 @@ public class RowLWWTest {
 	}
 
 	@Test
+	public void testWholeTableMergeRepairsStaleLiveCount() {
+		var a = entry(SCHEMA, 1, Index.of(R, row("r", 2)));
+		var b = entry(SCHEMA, 1, Index.of(Q, row("q", 3)));
+		var both = entry(SCHEMA, 1, Index.of(R, row("r", 2), Q, row("q", 3)));
+		var stale = a.assoc(SQLTable.POS_LIVE_COUNT, CVMLong.ZERO);
+		assertEquals(both, RowLWW.mergeTable(stale, b));
+		assertEquals(both, RowLWW.mergeTable(b, stale));
+
+		// Even replicas that already agree on the rows must agree on the count.
+		var wrong = both.assoc(SQLTable.POS_LIVE_COUNT, CVMLong.ONE);
+		assertEquals(both, RowLWW.mergeTable(wrong, both));
+		assertEquals(both, RowLWW.mergeTable(both, wrong));
+
+		// All rows can come from the stale side. Its tombstone is still a dead row.
+		var deleted = entry(SCHEMA, 1, rows(both).assoc(Q, SQLRow.createTombstone(CVMLong.create(4))));
+		var staleDelete = deleted.assoc(SQLTable.POS_LIVE_COUNT, CVMLong.TWO);
+		assertEquals(deleted, RowLWW.mergeTable(staleDelete, both));
+		assertEquals(deleted, RowLWW.mergeTable(both, staleDelete));
+	}
+
+	@Test
 	public void testWholeTableMergeSkipsSharedRowsWhenCounting() {
 		var table = partiallyLoadedTable();
 		var deleted = Blob.fromHex("ab20");

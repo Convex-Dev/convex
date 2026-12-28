@@ -145,22 +145,7 @@ public class RowLWW {
 			mergedRows = null; // a tombstone holding no rows keeps its form
 		}
 
-		// RowLWW retains deletion tombstones, so the index size includes dead rows.
-		// A single writer that removes deleted keys can use the index size directly.
-		// Adjusting a stored count assumes it was accurate. Only a recount can repair a stale count.
-		long liveCount;
-		if (mergedRows == null || mergedRows.isEmpty()) {
-			liveCount = 0;
-		} else if (mergedRows == rowsA) {
-			liveCount = SQLTable.getLiveCount(own);
-		} else if (mergedRows == rowsB) {
-			liveCount = SQLTable.getLiveCount(other);
-		} else {
-			// Only a whole entry can remove held rows outside the delivery via its ctime.
-			CVMLong held = SQLTable.storedLiveCount(own);
-			liveCount = held == null ? SQLTable.computeLiveCount(mergedRows)
-				: held.longValue() + liveChange(rowsA, mergedRows, timeB == null ? rowsB : null);
-		}
+		long liveCount = mergedLiveCount(own, other, rowsA, rowsB, mergedRows);
 
 		// The schema winner's version. On a tie of timestamp and schema the higher version
 		// is kept, restoring a version that an older implementation dropped when it
@@ -212,9 +197,32 @@ public class RowLWW {
 		return (otherTime == null) ? base.merge(incoming, rule) : base.mergeDifferences(incoming, rule);
 	}
 
+	/** RowLWW retains tombstones, so the index size includes dead rows. */
+	private static long mergedLiveCount(AVector<ACell> own, AVector<ACell> other,
+			Index<ABlob, AVector<ACell>> rowsA, Index<ABlob, AVector<ACell>> rowsB,
+			Index<ABlob, AVector<ACell>> merged) {
+		if (merged == null || merged.isEmpty()) return 0;
+		CVMLong held = SQLTable.storedLiveCount(own);
+		if (held == null) return SQLTable.computeLiveCount(merged);
+		if (other.get(SQLTable.POS_CTIME) == null) {
+			// A row delivery says nothing about keys outside the delivery.
+			return held.longValue() + liveChange(rowsA, merged, rowsB);
+		}
+
+		// Either whole table can have a stale count, even when its rows won unchanged.
+		// Compare both counts after accounting for differences, skipping shared branches.
+		CVMLong incoming = SQLTable.storedLiveCount(other);
+		if (incoming == null) return SQLTable.computeLiveCount(merged);
+		long fromA = held.longValue() + liveChange(rowsA, merged, null);
+		long fromB = incoming.longValue() + liveChange(rowsB, merged, null);
+		if (fromA == fromB && fromA >= 0 && fromA <= merged.count()) return fromA;
+		return SQLTable.computeLiveCount(merged);
+	}
+
 	/** Count only transitions into or out of a live row, optionally restricted to delivered keys. */
 	private static long liveChange(Index<ABlob, AVector<ACell>> before, Index<ABlob, AVector<ACell>> after,
 			Index<ABlob, AVector<ACell>> delivered) {
+		if (before == after) return 0;
 		if (before == null) before = Index.none();
 		long[] change = {0};
 		before.visitDifferences(after, delivered, (oldRow, newRow) -> {
