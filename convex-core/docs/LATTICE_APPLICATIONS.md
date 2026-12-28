@@ -691,6 +691,31 @@ the order. Use `validateOrder()` to check an imported vector once before
 accepting it. For an existing vector known to be sorted, `history.asOf(t, reader)`
 also works without configuring an append policy.
 
+#### Try the time machine
+
+Run [TimeMachineExample](../src/test/java/convex/lattice/app/TimeMachineExample.java)
+as a Java application, or run this command from the repository root.
+On Windows use `.\mvnw.cmd` in place of `./mvnw`.
+
+```sh
+./mvnw -q -pl convex-core test-compile org.codehaus.mojo:exec-maven-plugin:3.6.3:java "-Dexec.classpathScope=test" "-Dexec.mainClass=convex.lattice.app.TimeMachineExample"
+```
+
+Each landing saves the fuel level and a DLFS file, `/flight.txt`, in one
+transaction. Rewinding to day 7 takes you back to the Moon. Compare the
+root hash with the one printed on day 5. Fork that checkpoint and the
+ship can fly to Venus while the original ends up on Ceres.
+
+Try adding `"-Dexec.args=14 Europa"` to the command. Pick any day from
+0 to 20 and a destination. Each run starts a fresh mission in memory.
+
+The mission uses `history.prefixAsOf(day)` to get a fixed timeline
+**including** every checkpoint on that day. Its last entry and the
+timeline together reconstruct the application just after that save.
+[TimeMachineTest](../src/test/java/convex/lattice/app/TimeMachineTest.java)
+also shows how to recover a deleted file and how a rejected checkpoint
+rolls back the entire flight.
+
 ## Forks and transactions
 
 A **fork** is a reusable private working copy. A **transaction** creates a
@@ -1405,6 +1430,7 @@ These executable assemblies and tests exercise the design boundaries.
 
 | Scenario | Source |
 |---|---|
+| Rewind a mission and fork its DLFS flight log | [TimeMachineExample](../src/test/java/convex/lattice/app/TimeMachineExample.java) and [TimeMachineTest](../src/test/java/convex/lattice/app/TimeMachineTest.java) |
 | Signed user records, local edits and private drafts | [FavouritesExample](../src/test/java/convex/lattice/app/FavouritesExample.java) |
 | Atomic edits versus mergeable drafts | [FavouritesTransactionTest](../src/test/java/convex/lattice/app/FavouritesTransactionTest.java) and [TaskBoardApplicationTest](../src/test/java/convex/lattice/app/TaskBoardApplicationTest.java) |
 | Shared regions and independent publication | [SharedRegionsTest](../src/test/java/convex/lattice/app/SharedRegionsTest.java) |

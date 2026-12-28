@@ -132,20 +132,30 @@ public final class History<V extends ACell> extends ALatticeComponent<AVector<V>
 	public ImmutableCursor<V> asOf(long time,ToLongFunction<? super V> reader) {
 		Objects.requireNonNull(reader);
 		AVector<V> versions=value();
+		long end=upperBound(versions,time,reader);
+		return end==0?Cursors.absent():Cursors.immutable(versions.get(end-1));
+	}
+
+	/**
+	 * A fixed history through the last append at or before the given time,
+	 * empty if none qualify. Both the cutoff and the prefix use one snapshot.
+	 * @throws IllegalStateException if no order was configured
+	 */
+	public History<V> prefixAsOf(long time) {
+		var reader=requireOrder();
+		AVector<V> versions=value();
+		return rebind(Cursors.immutable(versions.slice(0,upperBound(versions,time,reader))));
+	}
+
+	private static <V extends ACell> long upperBound(AVector<V> versions,long time,ToLongFunction<? super V> reader) {
 		// Upper bound includes every tie and works even at Long.MAX_VALUE.
 		long low=0, high=versions.count();
-		V match=null;
 		while (low<high) {
 			long mid=low+((high-low)>>>1);
-			V candidate=versions.get(mid);
-			if (reader.applyAsLong(candidate)<=time) {
-				match=candidate;
-				low=mid+1;
-			} else {
-				high=mid;
-			}
+			if (reader.applyAsLong(versions.get(mid))<=time) low=mid+1;
+			else high=mid;
 		}
-		return low==0?Cursors.absent():Cursors.immutable(match);
+		return low;
 	}
 
 	/**

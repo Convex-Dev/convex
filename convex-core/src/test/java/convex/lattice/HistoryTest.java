@@ -56,6 +56,24 @@ class HistoryTest {
 		assertThrows(ReadOnlyCursorException.class,() -> beforeTie.set(record(100,0)));
 	}
 
+	@Test void prefixAsOfTakesTheCutoffAndRecordsFromOneRead() {
+		var reads=new AtomicInteger();
+		var storage=new Root<AVector<CVMLong>>(Vectors.of(1,2,2,3)) {
+			@Override public AVector<CVMLong> get() {
+				reads.incrementAndGet();
+				return super.get();
+			}
+		};
+		var history=new History<>(storage,CVMLong::longValue);
+		var past=history.prefixAsOf(2);
+		assertEquals(1,reads.get());
+		assertEquals(Vectors.of(1,2,2),past.value());
+		assertThrows(ReadOnlyCursorException.class,() -> past.append(CVMLong.TWO));
+		assertEquals(0,history.prefixAsOf(0).size());
+		assertEquals(history.value(),history.prefixAsOf(Long.MAX_VALUE).value());
+		assertEquals(CVMLong.ONE,past.asOf(1).get());
+	}
+
 	@Test void orderedAppendsAcceptTheFullLongRangeAndRejectInvalidTimesAtomically() {
 		var history=History.create(ATimestampedComponent.mapOrder());
 		assertThrows(IllegalArgumentException.class,() -> history.append(null));
