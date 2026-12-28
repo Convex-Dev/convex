@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Listen only on the local machine by default in Convex DB's PostgreSQL server, and require a password or an explicit opt-out on other addresses. ([PostgreSQL server](convex-db/README.md#postgresql-protocol-server))
 - Confirm a block only once a peer's own clock has reached its timestamp. ([Consensus](convex-core/docs/CONSENSUS.md#forward-dating-two-stage-confirmation-policy))
 - Return the whole drive record from a DLFS drive's value. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
+- Require `CREATE` or `CREATE_NEW` to create a DLFS file from Java, and refuse the unsupported `SYNC`, `DSYNC` and `DELETE_ON_CLOSE` options. ([File options](convex-dlfs/README.md#design))
 - Speed up map and Index merges, key listing and blob building. ([Benchmarks](convex-benchmarks/README.md))
 - Share a lattice node's inbound capacity fairly between connections.
 - Run the Docker image on Java 27.
