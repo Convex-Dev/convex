@@ -1578,8 +1578,9 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 				visitSlot(a,b,selection==null?null:selection.entry,visitor);
 			}
 			int sm=selection==null?0xffff:selection.maskAt(split);
-			int am=before.visitMask(split,sm),bm=after.visitMask(split,sm);
-			if (selection!=null && split>prefix && Integer.bitCount(sm)>1) {
+			int am=sm==0?0:before.maskAt(split);
+			int bm=sm==0?0:after.maskAt(split);
+			if (selection!=null && split>prefix) {
 				if ((am&sm)!=0 && !before.matchesPrefix(selection,prefix,split)) am=0;
 				if ((bm&sm)!=0 && !after.matchesPrefix(selection,prefix,split)) bm=0;
 			}
@@ -1609,13 +1610,6 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 	private boolean matchesPrefix(Index<?,?> keys,long start,long split) {
 		return sameBranch(getRef(0),keys.getRef(0))
 				|| getPrefix().hexMatch(keys.getPrefix(),start,split-start)==split-start;
-	}
-
-	/** A single selected digit can carry an intact subtree to the full-key check. */
-	private int visitMask(long split,int selected) {
-		if (selected==0) return 0;
-		if (getDepth()>split && entry==null && cachedPrefix==null && Integer.bitCount(selected)==1) return selected;
-		return maskAt(split);
 	}
 
 	/** Equal depths can hide different compressed prefixes. Check complete logical keys here. */

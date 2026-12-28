@@ -806,9 +806,8 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 	}
 	
 	/**
-	 * Partition by a digit present in at least one tree. Check compressed
-	 * prefixes before following multiple selection branches. A single route
-	 * can defer the check to the full key hashes in the leaf.
+	 * Partition at the first branch. Check skipped digits against the selection
+	 * before descent, since even a single selected digit can lead to a large subtree.
 	 */
 	static <K extends ACell,V extends ACell> void visitChanges(AHashMap<K,V> before,AHashMap<K,V> after,
 			AHashMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,int prefix) {
@@ -822,16 +821,17 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		}
 		int split=Math.min(branchAt(before),branchAt(after));
 		if (selection!=null) split=Math.min(split,branchAt(selection));
-		int sm=selection==null?0xffff:digitsAt(selection,split,0xffff);
-		int am=digitsAt(before,split,sm),bm=digitsAt(after,split,sm);
-		if (split>prefix && Integer.bitCount(sm)>1 && selection instanceof MapTree<?,?> keys) {
+		int sm=selection==null?0xffff:digitsAt(selection,split);
+		int am=digitsAt(before,split),bm=digitsAt(after,split);
+		if (split>prefix && selection instanceof MapTree<?,?> keys) {
 			if ((am&sm)!=0 && before instanceof MapTree<?,?> a && !a.matchesPrefix(keys,split)) am=0;
 			if ((bm&sm)!=0 && after instanceof MapTree<?,?> b && !b.matchesPrefix(keys,split)) bm=0;
 		}
+		Ref<AHashMap<K,V>> empty=Maps.emptyRef();
 		for (int bits=sm & (am|bm);bits!=0;bits&=bits-1) {
 			int digit=Integer.numberOfTrailingZeros(bits);
-			var a=visitPart(before,split,am,digit);
-			var b=visitPart(after,split,bm,digit);
+			var a=(am & (1<<digit))==0?empty:part(before,split,digit);
+			var b=(bm & (1<<digit))==0?empty:part(after,split,digit);
 			if (sameBranch(a,b)) continue;
 			var keys=selection==null?null:part(selection,split,digit).getValue();
 			visitChanges(a.getValue(),b.getValue(),keys,visitor,split+1);
@@ -843,17 +843,9 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 				|| getFirstHash().commonHexPrefixLength(keys.getFirstHash(),split)==split;
 	}
 
-	private static <K extends ACell,V extends ACell> Ref<AHashMap<K,V>> visitPart(AHashMap<K,V> map,int split,int mask,int digit) {
-		if ((mask & (1<<digit))==0) return Maps.emptyRef();
-		if (map instanceof MapTree<?,?> tree && tree.shift>split) return map.getRef();
-		return part(map,split,digit);
-	}
-
-	private static int digitsAt(AHashMap<?,?> map,int split,int selected) {
+	private static int digitsAt(AHashMap<?,?> map,int split) {
 		if (map instanceof MapTree<?,?> tree) {
 			if (tree.shift==split) return tree.mask&0xffff;
-			// Follow a single candidate directly. Otherwise disambiguate once.
-			if (tree.firstHash==null && Integer.bitCount(selected)==1) return selected;
 			return 1<<tree.getFirstHash().getHexDigit(split);
 		}
 		int bits=0;

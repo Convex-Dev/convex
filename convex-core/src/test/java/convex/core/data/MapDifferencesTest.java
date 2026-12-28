@@ -221,32 +221,21 @@ class MapDifferencesTest {
 
 	@ParameterizedTest @ValueSource(booleans={false,true})
 	@SuppressWarnings({"rawtypes","unchecked"})
-	void onlyAmbiguousRoutesRequireAStoredPrefix(boolean index) {
+	void singleSelectedDigitStillRequiresAMatchingPrefix(boolean index) {
 		var data=empty(index);
 		var selection=empty(index);
-		for (int i=0;data.count()<1024;i++) {
-			var key=Blob.wrap(index?new byte[]{1,(byte)i,(byte)(i>>>8)}
-					:new byte[]{(byte)(i>>>16),(byte)(i>>>8),(byte)i});
-			if (!index && key.getHash().getHexDigit(0)!=1) continue;
-			data=data.assoc(key,ONE);
-			if ((index?key:key.getHash()).getHexDigit(index?2:1)==15) selection=selection.assoc(key,null);
+		// Data branches at 1*, selection at 2f*. Digit f alone would point into 1f*.
+		for (int i=0;data.count()<512 || selection.count()<32;i++) {
+			var key=Blob.wrap(new byte[]{(byte)i,(byte)(i>>>8),(byte)(i>>>16)});
+			var path=index?key:key.getHash();
+			if (path.getHexDigit(0)==1 && data.count()<512) data=data.assoc(key,ONE);
+			if (path.getHexDigit(0)==2 && path.getHexDigit(1)==15) selection=selection.assoc(key,null);
 		}
-		assertTrue(selection.count()>15);
-		var first=data.getRef(0);
-		AMap<ABlobLike<?>,ACell> cold=data.updateRefs(r->r==first?Ref.forHash(r.getHash(),NullStore.INSTANCE).markEmbedded(false):r);
-		if (index) cold=Index.unsafeCreate(2,null,(Ref[])cold.getChildRefs(),0xffff,cold.count());
-
-		// The selection uses only the last child. The unavailable first child is irrelevant.
-		var seen=new HashSet<ACell>();
-		empty(index).visitDifferences(cold,selection,(a,b)->assertTrue(seen.add(b.getKey())));
-		assertEquals(selection.count(),seen.size());
-
-		// Splitting the selection above the data now requires the missing prefix.
-		var extra=Blob.fromHex("ffff");
-		assertNotEquals(1,(index?extra:extra.getHash()).getHexDigit(0));
-		var split=selection.assoc(extra,null);
-		var missing=cold;
-		assertThrows(MissingDataException.class,()->empty(index).visitDifferences(missing,split,(a,b)->fail()));
+		assertEquals(16,data.getRefCount());
+		var last=data.getRef(15);
+		AMap<ABlobLike<?>,ACell> cold=data.updateRefs(r->r==last?Ref.forHash(r.getHash(),NullStore.INSTANCE).markEmbedded(false):r);
+		if (index) cold=Index.unsafeCreate(1,null,(Ref[])cold.getChildRefs(),0xffff,cold.count());
+		empty(index).visitDifferences(cold,selection,(a,b)->fail());
 	}
 
 	@ParameterizedTest @ValueSource(booleans={false,true})
@@ -303,6 +292,11 @@ class MapDifferencesTest {
 				if (digit==2 && selection.count()<256) selection=selection.assoc(key,null);
 			}
 		}
+		// Adding a third prefix above the data forces a split at digit zero.
+		var extra=Blob.fromHex("ffff");
+		int digit=(index?extra:extra.getHash()).getHexDigit(0);
+		assertTrue(digit!=1 && digit!=2);
+		var broader=data.assoc(extra,TWO);
 		var reads=new Reads();
 		data=data.updateRefs(reads);
 		selection=selection.updateRefs(reads);
@@ -311,9 +305,10 @@ class MapDifferencesTest {
 			selection=Index.unsafeCreate(2,null,(Ref[])selection.getChildRefs(),0xffff,selection.count());
 		}
 		reads.count=0;
-		empty(index).visitDifferences(data,selection,(a,b)->fail());
+		data.visitDifferences(broader,selection,(a,b)->fail());
 		assertEquals(index?4:2,reads.count);
 		reads.count=0;
+		empty(index).visitDifferences(data,selection,(a,b)->fail());
 		data.visitDifferences(empty(index),selection,(a,b)->fail());
 		assertEquals(0,reads.count);
 	}
