@@ -590,6 +590,19 @@ not wait for it. Calls can overlap and run out of order even with one writer.
 Closing the watch neither waits for nor cancels callbacks already dispatched.
 Slow callbacks can accumulate without limit, each holding its snapshots.
 
+To handle a single writer's changes in order, pass them from a synchronous
+watch to a single-thread executor. Changes from concurrent writers can still
+arrive out of order. The executor's queue is also unlimited. Here, closing
+stops the watch first, then waits for the changes already queued.
+
+```java
+try (var worker = Executors.newSingleThreadExecutor();
+        Watch watch = component.watch((before, after) ->
+            worker.execute(() -> save(after.value())))) {
+    // Edit the component while the worker saves each version.
+}
+```
+
 If a consumer only needs to refresh, use a synchronous watch to signal a
 [LatestUpdateQueue](../src/main/java/convex/core/util/LatestUpdateQueue.java)
 directly. The queue holds one pending signal. A single consumer can wait on
