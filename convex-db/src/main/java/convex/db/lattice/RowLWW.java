@@ -1,6 +1,8 @@
 package convex.db.lattice;
 
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
@@ -53,6 +55,21 @@ import convex.db.ConvexDB;
 public class RowLWW {
 
 	private RowLWW() {}
+
+	/**
+	 * A clock for a single writer. Each stamp is at least the runtime millisecond
+	 * timestamp and strictly greater than the last stamp. Share one supplier across
+	 * the writer's bindings. A burst of writes can run ahead of wall time.
+	 *
+	 * @param lastStamp Highest stamp previously issued by this writer, or zero for a new database
+	 * @return Clock to pass to {@link ConvexDB#create(java.util.function.BinaryOperator, Supplier)}
+	 * @throws ArithmeticException on a read after the stamp reaches {@link Long#MAX_VALUE}
+	 */
+	public static Supplier<CVMLong> increasingClock(long lastStamp) {
+		AtomicLong last = new AtomicLong(lastStamp);
+		return () -> CVMLong.create(last.updateAndGet(previous ->
+				Math.max(Utils.getCurrentTimestamp(), Math.incrementExact(previous))));
+	}
 
 	/**
 	 * Merges two database states.

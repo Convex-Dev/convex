@@ -3,6 +3,7 @@ package convex.db.lattice;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
@@ -65,6 +66,22 @@ public class RowLWWTest {
 	}
 
 	// ========== One writer ==========
+
+	@Test
+	public void increasingClockOrdersSuccessiveVersionsAndResumesAboveTheLastStamp() {
+		var clock = RowLWW.increasingClock(Long.MAX_VALUE - 4);
+		var writer = ConvexDB.create(RowLWW::merge, clock).database("main");
+		var reader = ConvexDB.create(RowLWW::merge).database("main");
+		writer.tables().createTable("t", new String[] {"id", "v"});
+		writer.tables().insert("t", 1, 10);
+		reader.merge(writer.value());
+		writer.tables().insert("t", 1, 20);
+		reader.merge(writer.value());
+		assertEquals(Vectors.of(1, 20), reader.tables().selectByKey("t", CVMLong.ONE));
+		var resumed = RowLWW.increasingClock(Long.MAX_VALUE - 1);
+		assertEquals(CVMLong.MAX_VALUE, resumed.get());
+		assertThrows(ArithmeticException.class, resumed::get);
+	}
 
 	/** Every copy that has seen the writer's latest state holds it, whatever else it saw and in whatever order. */
 	@Test
