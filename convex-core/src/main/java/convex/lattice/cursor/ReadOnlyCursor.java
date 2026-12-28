@@ -51,7 +51,7 @@ public abstract sealed class ReadOnlyCursor<V extends ACell> extends AForkableCu
 
 		@Override public V get() { return source.get(); }
 		@Override protected Object readValue() { return source.readValue(); }
-		@Override Watch onChange(WatchRoute route) { return source.onChange(route); }
+		@Override Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) { return source.onChange(route,delivery); }
 		@Override protected Claim claim() { return source.claim(); }
 	}
 

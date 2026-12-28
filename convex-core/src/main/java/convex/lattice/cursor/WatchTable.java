@@ -1,5 +1,6 @@
 package convex.lattice.cursor;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -17,6 +18,8 @@ import convex.core.data.Sets;
 import convex.core.data.prim.CVMLong;
 import convex.core.exceptions.MissingDataException;
 import convex.core.util.Utils;
+import convex.lattice.cursor.WatchRoute.Delivery;
+import convex.lattice.cursor.WatchRoute.Reader;
 
 /**
  * Immutable registrations at one cursor prefix. Only registration and close copy
@@ -34,19 +37,20 @@ final class WatchTable {
 		this.keys=keys;
 	}
 
-	static WatchTable update(WatchTable table,WatchRoute route,boolean add) {
+	/** Supply the live delivery to register, or null to remove the same route. */
+	static WatchTable update(WatchTable table,WatchRoute route,Delivery delivery) {
 		List<WatchRoute.Listener> listeners=table==null?List.of():table.listeners;
 		List<View> projections=table==null?List.of():table.projections;
 		Keys keys=table==null?null:table.keys;
 		if (route instanceof WatchRoute.Listener listener) {
 			var copy=new ArrayList<>(listeners);
-			if (add) copy.add(listener);
+			if (delivery!=null) copy.add(listener);
 			else copy.remove(listener);
 			listeners=List.copyOf(copy);
 		} else {
 			var step=(WatchRoute.Step)route;
-			if (!step.keyed()) projections=View.update(projections,step,add);
-			else keys=(keys==null?Keys.EMPTY:keys).update(step.key(),step,add);
+			if (!step.keyed()) projections=View.update(projections,step,delivery);
+			else keys=(keys==null?Keys.EMPTY:keys).update(step.key(),step,delivery);
 		}
 		if (keys==null && listeners.isEmpty() && projections.isEmpty()) return null;
 		return new WatchTable(listeners,projections,keys);
@@ -70,16 +74,29 @@ final class WatchTable {
 		log.log(System.Logger.Level.WARNING,"Watch delivery failed",failure);
 	}
 
-	/** Plain paths share a lookup. Arbitrary transforms share only by identity. */
-	private record View(Object binding,ATransformCursor<?,?> cursor,WatchTable child) {
-		static List<View> update(List<View> views,WatchRoute.Step step,boolean add) {
+	/**
+	 * Strong and weak subscribers share the same read by binding identity.
+	 * Only a live delivery keeps the reader alive. Its token still identifies
+	 * this branch for cleanup after the last subscriber becomes unreachable.
+	 */
+	private record View(WeakReference<Reader> token,WatchTable child) {
+		static List<View> update(List<View> views,WatchRoute.Step step,Delivery delivery) {
+			var projection=step.projection();
 			int i=0;
-			while (i<views.size() && views.get(i).binding!=step.binding()) i++;
-			var child=WatchTable.update(i==views.size()?null:views.get(i).child,step.next(),add);
+			for (;i<views.size();i++) {
+				var token=views.get(i).token;
+				if (projection==null?token==null:projection.matches(token,delivery)) break;
+			}
+			var existing=i<views.size()?views.get(i):null;
+			var child=WatchTable.update(existing==null?null:existing.child,step.next(),delivery);
 			var copy=new ArrayList<>(views);
 			if (child==null) copy.remove(i);
-			else if (i==views.size()) copy.add(new View(step.binding(),step.view(),child));
-			else copy.set(i,new View(step.binding(),step.view(),child));
+			else {
+				var token=projection==null?null:projection.token(delivery);
+				var updated=new View(token,child);
+				if (existing==null) copy.add(updated);
+				else copy.set(i,updated);
+			}
 			return List.copyOf(copy);
 		}
 
@@ -95,12 +112,10 @@ final class WatchTable {
 			for (int i=0;i<views.size();i++) {
 				var view=views.get(i);
 				try {
-					var cursor=view.cursor;
-					if (view.binding instanceof WatchRoute.WeakView weak) {
-						cursor=weak.get();
-						if (cursor==null) continue;
-					}
-					if (cursor!=null) {
+					if (view.token!=null) {
+						var reader=view.token.get();
+						if (reader==null) continue;
+						var cursor=reader.cursor();
 						view.child.dispatch(cursor.fromSource(before),cursor.fromSource(after));
 					} else if (change!=null) {
 						view.child.dispatch(value(change.before),value(change.after));
@@ -135,12 +150,12 @@ final class WatchTable {
 			return new Keys(new Group[]{group},null,null);
 		}
 
-		Keys update(ACell key,WatchRoute.Step step,boolean add) {
+		Keys update(ACell key,WatchRoute.Step step,Delivery delivery) {
 			CVMLong slot;
 			if (groups.length==1) slot=Utils.equals(groups[0].key,key)?CVMLong.ZERO:null;
 			else slot=slots.get(key);
 			if (slot==null) {
-				var group=new Group(key,View.update(List.of(),step,add));
+				var group=new Group(key,View.update(List.of(),step,delivery));
 				return switch (groups.length) {
 					case 0 -> single(group);
 					case 1 -> EMPTY.append(groups[0]).append(group);
@@ -148,7 +163,7 @@ final class WatchTable {
 				};
 			}
 			int i=(int)slot.longValue();
-			var views=View.update(groups[i].views,step,add);
+			var views=View.update(groups[i].views,step,delivery);
 			if (!views.isEmpty()) {
 				var copy=groups.clone();
 				copy[i]=new Group(key,views);

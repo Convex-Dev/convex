@@ -71,16 +71,8 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 
 	@Override protected Object readValue() { return fromSource(base.readValue()); }
 
-	@Override Watch onChange(WatchRoute route) {
-		return base.onChange(WatchRoute.Step.project(this,route));
-	}
-
-	// All weak registrations through this cursor can share one projection read.
-	private WatchRoute.WeakView weakView;
-
-	final synchronized WatchRoute.WeakView weakView() {
-		if (weakView==null) weakView=new WatchRoute.WeakView(this);
-		return weakView;
+	@Override Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) {
+		return base.onChange(WatchRoute.Step.project(this,route),delivery);
 	}
 
 	/** Views of the same key with the same binding identity must read identically. */

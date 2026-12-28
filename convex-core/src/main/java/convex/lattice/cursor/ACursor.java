@@ -38,7 +38,7 @@ public abstract class ACursor<V extends ACell> {
 	protected Object readValue() { return get(); }
 
 	/** Register through this binding. Listener arguments preserve readValue's absence marker. */
-	Watch onChange(WatchRoute route) {
+	Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) {
 		throw new UnsupportedOperationException("No observable working root for "+getClass().getSimpleName());
 	}
 

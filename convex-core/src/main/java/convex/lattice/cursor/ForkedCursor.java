@@ -98,8 +98,8 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 
 	// ===== Working storage =====
 
-	@Override Watch onChange(WatchRoute route) {
-		return working.onChange(route);
+	@Override Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) {
+		return working.onChange(route,delivery);
 	}
 
 	/** The working root already shares the fork's claim and has no destination. */

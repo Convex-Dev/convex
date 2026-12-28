@@ -613,8 +613,9 @@ type. For example, if `Counter.rebind` supports fixed snapshots, callers of
 }
 ```
 
-Watches on ordinary paths and map entries share common prefixes. At a
-branch in a hash map or Index, only changed watched keys need their views
+Strong and weak watches share common path prefixes, including separately
+constructed entry views of the same key on one map component. At a branch
+in a hash map or Index, only changed watched keys need their views
 evaluated. Other containers and general projections use their ordinary
 reads. Delivery order across locations is unspecified.
 

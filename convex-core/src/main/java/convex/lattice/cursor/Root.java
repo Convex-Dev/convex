@@ -35,8 +35,8 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 	// storage during delivery, even if a callback changes the registrations.
 	private volatile WatchTable observers;
 
-	@Override synchronized Watch onChange(WatchRoute route) {
-		observers=WatchTable.update(observers,route,true);
+	@Override synchronized Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) {
+		observers=WatchTable.update(observers,route,delivery);
 		return new Registration(this,route);
 	}
 
@@ -52,7 +52,7 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 		@Override public synchronized void close() {
 			if (root==null) return;
 			synchronized (root) {
-				root.observers=WatchTable.update(root.observers,route,false);
+				root.observers=WatchTable.update(root.observers,route,null);
 			}
 			root=null;
 			route=null;

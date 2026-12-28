@@ -93,7 +93,7 @@ public final class BoundaryCursor<V extends ACell> extends AForkableCursor<V> {
 	@Override protected boolean matches(ACell actual,ACell expected) { return source.matches(actual,expected); }
 	@Override public V get() { return source.get(); }
 	@Override protected Object readValue() { return source.readValue(); }
-	@Override Watch onChange(WatchRoute route) { return source.onChange(route); }
+	@Override Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) { return source.onChange(route,delivery); }
 	@Override Object updateLocation(LocationUpdate<V> edit,boolean readBack) {
 		return write(() -> source.updateLocation(edit,readBack));
 	}

@@ -9,6 +9,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
@@ -17,6 +19,7 @@ import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.ImmutableCursor;
 import convex.lattice.cursor.ProjectionCursor;
 import convex.lattice.cursor.Root;
 
@@ -191,6 +194,48 @@ class WatchLifetimeTest {
 		try (var sibling=root.watch((x,y) -> {})) {
 			awaitCollection(abandonProjectedPath(root));
 			Reference.reachabilityFence(root);
+		}
+	}
+
+	@ParameterizedTest @ValueSource(booleans={false,true})
+	void mixedWatchesShareAReaderUntilTheLastClose(boolean weakFirst) {
+		var root=Root.create(CVMLong.ZERO);
+		var reads=new AtomicInteger();
+		var calls=new AtomicInteger();
+		var projected=ProjectionCursor.create(root,n -> {
+			reads.incrementAndGet();
+			return n;
+		},(a,b) -> b);
+		BiConsumer<ImmutableCursor<CVMLong>,ImmutableCursor<CVMLong>> callback=(x,y) -> calls.incrementAndGet();
+		try (var first=weakFirst?projected.watchWeak(callback):projected.watch(callback);
+				var second=weakFirst?projected.watch(callback):projected.watchWeak(callback)) {
+			root.set(CVMLong.ONE);
+			assertEquals(2,reads.get());
+			assertEquals(2,calls.get());
+			first.close();
+			System.gc();
+			root.set(CVMLong.TWO);
+			assertEquals(4,reads.get());
+			assertEquals(3,calls.get());
+		}
+		root.set(CVMLong.ZERO);
+		assertEquals(4,reads.get());
+	}
+
+	@Test void collectingFirstWeakWatchLeavesSharedEntryLive() throws InterruptedException {
+		var root=new Root<AHashMap<Keyword,AHashMap<ACell,ACell>>>(Maps.empty());
+		var tables=new MapComponent<>(root);
+		var calls=new AtomicInteger();
+		var key=Strings.create("discarded sibling");
+		var first=tables.entry(KEY).path(key).watchWeak((a,b) -> calls.incrementAndGet());
+		try (var second=tables.entry(KEY).path(KEY).watchWeak((a,b) -> calls.incrementAndGet())) {
+			var dropped=new WeakReference<>(first);
+			var removedKey=new WeakReference<>(key);
+			first=null;
+			key=null;
+			awaitCollection(dropped,removedKey);
+			root.set(Maps.of(KEY,Maps.of(KEY,1L)));
+			assertEquals(1,calls.get());
 		}
 	}
 

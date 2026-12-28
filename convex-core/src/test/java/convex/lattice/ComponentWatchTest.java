@@ -127,7 +127,8 @@ class ComponentWatchTest {
 		assertEquals(2,reads[0],"one child ref from each snapshot, no second lookup");
 	}
 
-	@Test void freshEntryBindingsShareOneCheckedParentRead() {
+	@ParameterizedTest @ValueSource(booleans={false,true})
+	void freshEntryBindingsShareOneCheckedParentRead(boolean weak) {
 		class Tables extends IndexComponent<Keyword,AHashMap<CVMLong,CVMLong>> {
 			int reads;
 			Tables(Root<Index<Keyword,AHashMap<CVMLong,CVMLong>>> root) { super(root); }
@@ -140,9 +141,10 @@ class ComponentWatchTest {
 		var tables=new Tables(root);
 		var watches=new ArrayList<Watch>();
 		var seen=new ArrayList<CVMLong>();
-		for (long i=0;i<256;i++) {
+		for (long i=0;i<1024;i++) {
 			var key=CVMLong.create(i);
-			watches.add(tables.entry(A).path(key).watch((a,b) -> seen.add(key)));
+			var child=tables.entry(A).path(key);
+			watches.add(weak?child.watchWeak((a,b) -> seen.add(key)):child.watch((a,b) -> seen.add(key)));
 		}
 		watches.add(tables.entry(B).watch((a,b) -> seen.add(CVMLong.ZERO)));
 		root.set(Index.of(A,Maps.of(1L,1L)));
@@ -151,9 +153,12 @@ class ComponentWatchTest {
 		root.set(Index.of(A,Maps.of(1L,1L,2L,2L)));
 		assertEquals(4,tables.reads);
 		assertEquals(List.of(CVMLong.ONE,CVMLong.TWO),seen);
+		root.set(Index.of(A,Maps.of(1L,1L,2L,2L,2000L,1L)));
+		assertEquals(6,tables.reads,"unwatched sibling also needs only one shared read per snapshot");
+		assertEquals(List.of(CVMLong.ONE,CVMLong.TWO),seen);
 		watches.forEach(Watch::close);
 		root.set(null);
-		assertEquals(4,tables.reads);
+		assertEquals(6,tables.reads);
 	}
 
 	@Test void nestedPathsShareTheirPrefixAcrossBindings() {

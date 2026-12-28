@@ -46,13 +46,13 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 		return new PathCursor<>(base,path);
 	}
 
-	@Override Watch onChange(WatchRoute route) {
+	@Override Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) {
 		// Subclasses can restrict containers or supply their own read semantics.
-		if (getClass()!=PathCursor.class) return super.onChange(route);
+		if (getClass()!=PathCursor.class) return super.onChange(route,delivery);
 		for (int i=path.length-1;i>=0;i--) {
 			route=WatchRoute.Step.path(path[i],route);
 		}
-		return base.onChange(route);
+		return base.onChange(route,delivery);
 	}
 
 	@Override protected boolean matches(ACell actual,ACell expected) {
