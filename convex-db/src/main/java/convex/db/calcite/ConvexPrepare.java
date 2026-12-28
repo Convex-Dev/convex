@@ -7,6 +7,7 @@ import java.util.function.UnaryOperator;
 import org.apache.calcite.adapter.enumerable.EnumerableConvention;
 import org.apache.calcite.adapter.enumerable.EnumerableRel;
 import org.apache.calcite.adapter.java.JavaTypeFactory;
+import org.apache.calcite.avatica.Meta;
 import org.apache.calcite.config.CalciteConnectionConfig;
 import org.apache.calcite.interpreter.BindableConvention;
 import org.apache.calcite.jdbc.CalcitePrepare;
@@ -36,6 +37,17 @@ import org.apache.calcite.sql2rel.SqlRexConvertletTable;
  * tables and missing columns) at the point Calcite creates them.
  */
 public class ConvexPrepare extends CalcitePrepareImpl {
+
+	/** Bind a fresh read context on every execution, including reuse of a prepared plan. */
+	@Override
+	public <T> CalciteSignature<T> prepareSql(Context context, Query<T> query, Type elementType, long maxRowCount) {
+		CalciteSignature<T> plan = super.prepareSql(context, query, elementType, maxRowCount);
+		if (plan.statementType != Meta.StatementType.SELECT) return plan;
+		// The delegated signature already applies the JDBC row limit.
+		return new CalciteSignature<>(plan.sql, plan.parameters, plan.internalParameters, plan.rowType,
+				plan.columns, plan.cursorFactory, plan.rootSchema, plan.getCollationList(), -1,
+				ctx -> plan.enumerable(new ConvexSchemaFactory.QueryContext(ctx)), plan.statementType);
+	}
 
 	@Override
 	protected CalcitePreparingStmt getPreparingStmt(

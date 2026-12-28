@@ -81,8 +81,12 @@ state format, merge policy and transaction scope.
 
 Calcite resolves the table again on execution and checks the binding before
 reading it. Keep caller visibility and transaction state out of the plan.
-Scans, lookups and counts must agree for the same view. An application that
-needs one snapshot across multiple tables supplies views over that snapshot.
+Scans, lookups and counts must agree for the same view. For a standard database
+Calcite uses `SQLDatabase.snapshot()` to capture the mounted database once per
+query execution. This shares the immutable database value without copying rows
+or taking a writer claim. The snapshot is read-only and holds no signing key.
+An application mounting a custom view controls its own read scope and supplies
+views over one snapshot when it needs consistency across multiple tables.
 See [custom JDBC views](JDBC.md#custom-database-views) for mounting examples.
 
 The standard database implements `TransactionalComponent`. Both transaction

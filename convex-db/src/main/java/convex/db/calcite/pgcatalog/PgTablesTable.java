@@ -46,7 +46,7 @@ public class PgTablesTable extends AbstractTable implements ScannableTable {
 	public Enumerable<Object[]> scan(DataContext root) {
 		List<Object[]> rows = new ArrayList<>();
 
-		for (var relation : PgCatalogSchema.relations(convexSchema)) {
+		for (var relation : PgCatalogSchema.relations(root, convexSchema)) {
 			rows.add(new Object[]{
 				"public", relation.name(), "convex", null,
 				relation.hasIndex(), false, false, false

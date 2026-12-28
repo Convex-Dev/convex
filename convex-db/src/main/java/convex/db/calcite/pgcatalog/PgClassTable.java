@@ -48,12 +48,12 @@ public class PgClassTable extends AbstractTable implements ScannableTable {
 	public Enumerable<Object[]> scan(DataContext root) {
 		List<Object[]> rows = new ArrayList<>();
 
-		for (var relation : PgCatalogSchema.relations(convexSchema)) {
+		for (var relation : PgCatalogSchema.relations(root, convexSchema)) {
 			var table = relation.table();
 			var binding = table.getBinding();
 			rows.add(new Object[]{
 				relation.oid(), relation.name(), PgNamespaceTable.OID_PUBLIC,
-				0, 10, "r", (float) table.getRowCount(),
+				0, 10, "r", (double) table.getRowCount(),
 				relation.hasIndex(), "p", (short) binding.columnNames().length
 			});
 		}

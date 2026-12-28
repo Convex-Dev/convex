@@ -48,7 +48,7 @@ public class PgAttributeTable extends AbstractTable implements ScannableTable {
 	public Enumerable<Object[]> scan(DataContext root) {
 		List<Object[]> rows = new ArrayList<>();
 
-		for (var relation : PgCatalogSchema.relations(convexSchema)) {
+		for (var relation : PgCatalogSchema.relations(root, convexSchema)) {
 			var binding = relation.table().getBinding();
 			var columns = binding.columnNames();
 			var types = ConvexColumnType.forBinding(binding);

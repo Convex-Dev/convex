@@ -19,6 +19,7 @@ import convex.db.ConvexDB;
 import convex.db.calcite.ConvexSchema;
 import convex.db.lattice.RowLWW;
 import convex.db.lattice.SQLDatabase;
+import convex.lattice.cursor.ReadOnlyCursor;
 import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
 
@@ -42,9 +43,15 @@ class ReadOnlyConnectionTest {
 		assertTrue(reader.isReadOnly());
 		assertSame(db.value(), reader.value());
 		var snapshot = reader.fork();
+		var fixed = db.snapshot();
+		assertSame(db.value(), fixed.value());
+		assertTrue(fixed.isReadOnly());
+		assertNull(fixed.getKeyPair());
 		db.tables().insert("t", 1L);
 		assertNotNull(reader.tables().selectByKey("t", CVMLong.ONE));
 		assertNull(snapshot.tables().selectByKey("t", CVMLong.ONE));
+		assertNull(fixed.tables().selectByKey("t", CVMLong.ONE));
+		assertThrows(ReadOnlyCursorException.class, () -> fixed.tables().insert("t", 2L));
 		assertThrows(ReadOnlyCursorException.class, () -> reader.tables().insert("t", 2L));
 		assertThrows(ReadOnlyCursorException.class, () -> snapshot.tables().insert("t", 2L));
 		assertThrows(ReadOnlyCursorException.class, snapshot::sync);
@@ -52,6 +59,90 @@ class ReadOnlyConnectionTest {
 		assertTrue(rebound.isReadOnly());
 		assertNull(rebound.getKeyPair());
 		assertThrows(ReadOnlyCursorException.class, () -> rebound.tables().insert("t", 2L));
+	}
+
+	@Test void preparedJoinReadsOneDatabaseVersionPerExecution() throws Exception {
+		var db = database().database("test");
+		try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+			s.execute("CREATE TABLE u (id INTEGER, v INTEGER)");
+			s.execute("INSERT INTO u VALUES (1, 10)");
+		}
+		var before = db.value();
+		db.transactExclusively(draft -> {
+			draft.tables().insert("T", 1L, 20L);
+			draft.tables().insert("U", 1L, 20L);
+			return null;
+		});
+		var after = db.value();
+
+		// Simulate publication immediately after the execution's first read of the root.
+		// Both versions have matching values, whichever side of the join opens first.
+		var reads = new AtomicLong();
+		var reader = db.readOnly().rebind(ReadOnlyCursor.computed(
+				() -> reads.getAndIncrement() == 0 ? before : after));
+		try (var c = ConvexDriver.connect(reader);
+				var query = c.prepareStatement("SELECT t.v, u.v FROM t JOIN u ON t.id = u.id")) {
+			reads.set(0);
+			for (long expected : new long[] {10, 20}) {
+				try (var result = query.executeQuery()) {
+					assertTrue(result.next());
+					assertEquals(expected, result.getLong(1));
+					assertEquals(expected, result.getLong(2));
+					assertFalse(result.next());
+				}
+			}
+			assertEquals(2, reads.get());
+		}
+	}
+
+	@Test void catalogueAndKeyLookupShareTheQuerySnapshot() throws Exception {
+		var db = database().database("test");
+		var before = db.value();
+		db.tables().insert("T", 2L, 20L);
+		var reads = new AtomicLong();
+		var reader = db.readOnly().rebind(ReadOnlyCursor.computed(
+				() -> reads.getAndIncrement() == 0 ? before : db.value()));
+		try (var c = ConvexDriver.connect(reader); var query = c.prepareStatement("""
+				SELECT t.v, p."reltuples" FROM t CROSS JOIN "pg_catalog"."pg_class" p
+				WHERE t.id = ? AND p."relname" = 'T'
+				""")) {
+			query.setLong(1, 1);
+			reads.set(0);
+			try (var result = query.executeQuery()) {
+				assertTrue(result.next());
+				assertEquals(10, result.getLong(1));
+				assertEquals(1, result.getInt(2));
+				assertFalse(result.next());
+			}
+			assertEquals(1, reads.get());
+		}
+	}
+
+	@Test void insertSelectPinsTheSourceAndWritesOnlyTheTargetDraft() throws Exception {
+		var source = database().database("test");
+		var before = source.value();
+		source.tables().insert("T", 1L, 20L);
+		var reads = new AtomicLong();
+		var reader = source.readOnly().rebind(ReadOnlyCursor.computed(
+				() -> reads.getAndIncrement() == 0 ? before : source.value()));
+		var target = database().database("test");
+		try (var c = ConvexDriver.connect(target)) {
+			c.unwrap(CalciteConnection.class).getRootSchema().add("SRC", new ConvexSchema(reader, "SRC"));
+			c.setAutoCommit(false);
+			try (var insert = c.prepareStatement("""
+					INSERT INTO t SELECT a.v, b.v FROM src.t a JOIN src.t b ON a.id = b.id
+					""")) {
+				reads.set(0);
+				assertEquals(1, insert.executeUpdate());
+				assertEquals(1, reads.get());
+			}
+			try (var s = c.createStatement(); var r = s.executeQuery("SELECT v FROM t WHERE id = 10")) {
+				assertTrue(r.next());
+				assertEquals(10, r.getLong(1));
+			}
+			assertEquals(1, target.tables().getRowCount("T"));
+			c.rollback();
+		}
 	}
 
 	@Test void restrictedBindingSeesNewWritesButTransactionsKeepSnapshots() throws Exception {
