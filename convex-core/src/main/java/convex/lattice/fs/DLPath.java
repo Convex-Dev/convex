@@ -345,6 +345,7 @@ public final class DLPath implements Path {
 		return toAbsolutePath();
 	}
 
+	/** Experimental. Registers this directory with the mount's DLFS watch service. */
 	@Override
 	public WatchKey register(WatchService watcher, Kind<?>[] events, Modifier... modifiers) throws IOException {
 		Objects.requireNonNull(watcher);

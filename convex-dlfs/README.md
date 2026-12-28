@@ -232,6 +232,9 @@ provisional until it is.
 
 ### Watch a directory
 
+**Experimental in 0.8.21.** Directory watches are available through DLFS
+components, Java NIO and HTTP.
+
 With the server running and a `home` drive mounted for anonymous reads, try
 
 ```sh

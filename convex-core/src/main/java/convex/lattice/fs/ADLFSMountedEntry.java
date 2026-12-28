@@ -40,7 +40,7 @@ public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryCompon
 	@Override public boolean isReadOnly() { return drive().isReadOnly(); }
 
 	/**
-	 * Observe immediate child changes at this logical path, without an initial listing.
+	 * Experimental. Observe immediate child changes at this logical path without an initial listing.
 	 * The registration follows the path across removal and recreation until closed.
 	 * As with component watches, callbacks run on the committing thread and concurrent
 	 * commits may deliver concurrently or out of order. Keep callbacks short.

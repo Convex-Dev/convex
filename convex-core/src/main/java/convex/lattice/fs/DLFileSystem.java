@@ -191,6 +191,7 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 		throw new UnsupportedOperationException();
 	}
 
+	/** Experimental. Creates a watch service for directories on this DLFS mount. */
 	@Override
 	public synchronized WatchService newWatchService() throws IOException {
 		checkOpen();

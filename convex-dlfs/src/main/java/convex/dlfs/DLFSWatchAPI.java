@@ -23,7 +23,7 @@ import convex.lattice.fs.DLPath;
 import io.javalin.http.Context;
 
 /**
- * Embeddable server-sent events for DLFS directories. Share one instance
+ * Experimental. Embeddable server-sent events for DLFS directories. Share one instance
  * across requests and close it before stopping the HTTP server. The host
  * supplies path resolution and authorisation.
  */

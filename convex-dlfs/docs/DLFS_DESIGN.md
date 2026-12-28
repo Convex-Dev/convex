@@ -678,6 +678,10 @@ the source can be deleted conditionally.
 
 ### Directory watches
 
+**Experimental in 0.8.21.** This applies to `watchChanges`, the DLFS
+`WatchService` implementation and the HTTP event stream, including its
+embeddable handler. The API and delivery guarantees may change.
+
 A watch observes commits at one working location. This includes component
 edits, NIO and WebDAV writes, and incoming merges that change the local view.
 A private draft stays private. Its parent sees the published result on sync.

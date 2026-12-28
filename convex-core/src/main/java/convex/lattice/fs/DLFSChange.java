@@ -8,7 +8,7 @@ import convex.core.data.AString;
 import convex.core.data.AVector;
 
 /**
- * Change to an immediate child of a watched directory. A child directory
+ * Experimental. Change to an immediate child of a watched directory. A child directory
  * changes when its subtree changes. INVALIDATED means the directory ceased
  * to exist at that path. OVERFLOW asks the observer to list it again.
  * Both have a null name.
