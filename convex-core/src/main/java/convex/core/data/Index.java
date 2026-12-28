@@ -1880,10 +1880,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 	 * Structural recursive merge of two Index nodes. See {@link #mergeDifferences(Index, MergeFunction)}.
 	 */
 	static <K extends ABlobLike<?>, V extends ACell> Index<K, V> mergeNode(Index<K, V> a, Index<K, V> b, MergeFunction<V> func) {
-		if (a == b) return a;                                // shared structure: O(1), no alloc, no hashing
-		Hash ah=a.cachedHash();
-		Hash bh=b.cachedHash();
-		if (ah!=null&&bh!=null&&ah.equals(bh)) return a;      // equal known structure: no child resolution
+		if (a.sameRoot(b)) return a;
 		if (a.count == 0) return applySide(b, func, false);  // a empty: all of b is right-side
 		if (b.count == 0) return applySide(a, func, true);   // b empty: all of a is left-side
 

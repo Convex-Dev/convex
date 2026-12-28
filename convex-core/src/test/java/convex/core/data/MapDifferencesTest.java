@@ -210,6 +210,11 @@ class MapDifferencesTest {
 		assertNotSame(missing.getRef(0),edited.getRef(0));
 		missing.visitDifferences(edited,(old,next)->assertEquals(key,next.getKey()));
 		missing.visitDifferences(b,empty(index).assoc(key,null),(old,next)->assertEquals(key,next.getKey()));
+		// A partial delivery is its own selection. A held-only branch is unavailable.
+		var incoming=empty(index).assoc(key,TWO);
+		calls.clear();
+		missing.visitDifferences(incoming,incoming,(old,next)->calls.add(next.getKey()));
+		assertEquals(List.of(key),calls);
 		var required=empty(index).assoc(before.entryAt(0).getKey(),null);
 		assertThrows(MissingDataException.class,()->missing.visitDifferences(b,required,(old,next)->fail()));
 	}
