@@ -201,14 +201,14 @@ keys themselves are reserved for ecosystem regions allocated in
 <dependency>
     <groupId>world.convex</groupId>
     <artifactId>convex-p2p</artifactId>
-    <version>0.8.20</version>
+    <version>0.8.21</version>
 </dependency>
 ```
 
 ### Gradle
 
 ```groovy
-implementation 'world.convex:convex-p2p:0.8.20'
+implementation 'world.convex:convex-p2p:0.8.21'
 ```
 
 ## Usage
