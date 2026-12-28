@@ -16,14 +16,12 @@ import convex.core.data.ASet;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
-import convex.core.data.Cells;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.lang.RT;
-import convex.core.util.MergeFunction;
 import convex.core.util.Utils;
 
 /**
@@ -154,33 +152,25 @@ final class NodeDirectory {
 	/**
 	 * Brings the validated index up to the current registry and returns the remote
 	 * records that are new or newer than before, for the node to turn into
-	 * connection candidates. Only records that differ from the registry last indexed
-	 * are read, so a refresh with nothing changed costs one comparison. Records no
-	 * longer held leave the index.
+	 * connection candidates. Only changed records are parsed. Refreshing the same
+	 * snapshot costs one comparison. Records no longer held leave the index.
 	 */
-	@SuppressWarnings({"unchecked","rawtypes"})
 	synchronized List<NodeInfo> refresh() {
 		AHashMap<ACell,SignedData<ACell>> nodes=application.registry().records();
-		if (nodes.equals(indexed)) return List.of();
+		if (nodes==indexed) return List.of();
 		List<NodeInfo> changed=new ArrayList<>();
 		AccountKey ownKey=ownKey();
-		((AHashMap)indexed).mergeDifferences(nodes,new MergeFunction<ACell>() {
-			@Override public ACell merge(ACell a,ACell b) {
-				throw new IllegalStateException("Directory refresh requires the entry key");
+		indexed.visitDifferences(nodes,(before,after) -> {
+			AccountKey peerKey=RT.ensureAccountKey((after==null?before:after).getKey());
+			if (peerKey==null) return;
+			NodeInfo updated=after==null?null:NodeInfo.parse(peerKey,after.getValue());
+			if (updated==null) {
+				records.remove(peerKey);
+				return;
 			}
-			@Override public ACell merge(Object key,ACell a,ACell b) {
-				AccountKey peerKey=(key instanceof ACell cell)?RT.ensureAccountKey(cell):null;
-				if (peerKey==null || Cells.equals(a,b)) return a;
-				NodeInfo updated=NodeInfo.parse(peerKey,b);
-				if (updated==null) {
-					records.remove(peerKey);
-					return a;
-				}
-				NodeInfo existing=records.put(peerKey,updated);
-				boolean newer=(existing==null || updated.timestamp()>existing.timestamp());
-				if (newer && !peerKey.equals(ownKey)) changed.add(updated);
-				return a;
-			}
+			NodeInfo existing=records.put(peerKey,updated);
+			boolean newer=(existing==null || updated.timestamp()>existing.timestamp());
+			if (newer && !peerKey.equals(ownKey)) changed.add(updated);
 		});
 		indexed=nodes;
 		return changed;

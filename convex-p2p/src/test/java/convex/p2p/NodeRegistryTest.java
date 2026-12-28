@@ -150,6 +150,22 @@ public class NodeRegistryTest {
 		assertEquals(record(bob,1).get(bob.getAccountKey()),held().get(bob.getAccountKey()),"a newer record it cannot use leaves the held one");
 	}
 
+	@Test void aPartialOfferCanMixUpdatesAndMalformedRecords() {
+		alice.merge(registry(records(0,3,1)));
+		alice.directory().refresh();
+		var updated=key(0).getAccountKey();
+		var incoming=Maps.of(updated,record(key(0),2).get(updated),
+			key(1).getAccountKey(),CVMLong.ONE,key(3).getAccountKey(),null);
+		alice.mergeAt(incoming,P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
+
+		var changes=alice.directory().refresh();
+		assertEquals(1,changes.size());
+		assertEquals(updated,changes.getFirst().peerKey());
+		assertEquals(2,changes.getFirst().timestamp());
+		assertEquals(3,held().count());
+		assertEquals(3,alice.directory().records().size());
+	}
+
 	@Test void theDirectoryDropsRecordsNoLongerHeld() {
 		AKeyPair routed=key(100);
 		alice.registry().setPinned(() -> Set.of(routed.getAccountKey()));
