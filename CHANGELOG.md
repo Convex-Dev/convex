@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Give lattice applications snapshots, timestamped publication, lazy cursors, shared regions and reusable component tests. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
 - Edit custom DLFS drives through Java NIO. ([Custom drives](convex-dlfs/docs/DLFS_DESIGN.md#custom-drives-and-java-nio))
 - Watch a lattice component for local changes, or a host for saved ones. ([Watching changes](convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes))
+- Experimental: keep a history of a lattice component, look up earlier versions by time and branch from them. ([Keeping history](convex-core/docs/LATTICE_APPLICATIONS.md#keeping-history))
 - Experimental: browse trusted local Git repositories and prepare private DLFS working copies with the new convex-git module. ([Convex Git](convex-git/README.md))
 - Read Convex Lisp from a stream one form at a time. ([#438](https://github.com/Convex-Dev/convex/issues/438))
 
