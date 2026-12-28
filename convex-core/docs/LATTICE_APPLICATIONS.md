@@ -582,8 +582,8 @@ exception leaves the commit intact and other watches active. Closing a watch
 is idempotent and allows an in-progress dispatch to finish.
 
 An ordinary `watch` keeps the callback active even if you discard its handle.
-For a subscription that should end with its owner, store the result of
-`watchWeak` on that owner. For example, a view can hold a field like this
+For a subscription that should end with its owner, store the result of the
+experimental `watchWeak` on that owner. For example, a view can hold a field like this
 and close it when the view is disposed.
 
 ```java

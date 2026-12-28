@@ -33,7 +33,7 @@ public interface Watcher<T extends ALatticeComponent<?>> {
 	Watch watch(BiConsumer<? super T,? super T> callback);
 
 	/**
-	 * Watches while the returned handle remains reachable. Keep it in a field
+	 * Experimental. Watches while the returned handle remains reachable. Keep it in a field
 	 * or use try-with-resources. The handle keeps the callback alive, even if
 	 * it is a temporary lambda. Losing the handle allows eventual cleanup even
 	 * on an idle source. Close it for immediate removal.

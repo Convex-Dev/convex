@@ -29,7 +29,7 @@ public abstract class AForkableCursor<V extends ACell> extends ACursor<V> {
 		return onChange(new WatchRoute.Listener(delivery),delivery);
 	}
 
-	/** Observe while the returned handle is reachable. Close for immediate removal. */
+	/** Experimental. Observe while the returned handle is reachable. Close for immediate removal. */
 	public final Watch watchWeak(BiConsumer<ImmutableCursor<V>,ImmutableCursor<V>> callback) {
 		var delivery=delivery(callback);
 		return Watch.<Object>weak(listener -> onChange(new WatchRoute.Listener(listener),delivery),delivery);

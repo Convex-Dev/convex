@@ -270,7 +270,7 @@ public abstract class ALatticeComponent<V extends ACell> {
 	}
 
 	/**
-	 * Like {@link #watch}, with automatic removal when the returned handle
+	 * Experimental. Like {@link #watch}, with automatic removal when the returned handle
 	 * becomes unreachable. Keep the handle for as long as the callback is
 	 * needed. Delegates to the weak registration of {@link #getWatcher()}.
 	 * See {@link Watcher#watchWeak} for lifetime and cleanup semantics.
