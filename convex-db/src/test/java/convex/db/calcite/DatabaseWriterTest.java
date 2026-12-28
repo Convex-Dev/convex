@@ -12,6 +12,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.apache.calcite.jdbc.CalciteConnection;
+import org.apache.calcite.plan.RelOptTable;
+import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.schema.ColumnStrategy;
+import org.apache.calcite.sql2rel.InitializerContext;
+import org.apache.calcite.sql2rel.InitializerExpressionFactory;
+import org.apache.calcite.sql2rel.NullInitializerExpressionFactory;
 import org.junit.jupiter.api.Test;
 
 import convex.core.data.ACell;
@@ -81,6 +87,36 @@ class DatabaseWriterTest {
 			}
 			cursor().set(Vectors.create(next));
 			return changes.rows().size();
+		}
+	}
+
+	@Test void customTableSuppliesStoredColumnDuringPlanning() throws Exception {
+		var items = new Items();
+		var initializer = new NullInitializerExpressionFactory() {
+			@Override public ColumnStrategy generationStrategy(RelOptTable table, int column) {
+				return column == 2 ? ColumnStrategy.STORED : super.generationStrategy(table, column);
+			}
+
+			@Override public RexNode newColumnDefaultValue(RelOptTable table, int column, InitializerContext context) {
+				return column == 2 ? context.getRexBuilder().makeLiteral("generated")
+						: super.newColumnDefaultValue(table, column, context);
+			}
+		};
+		var mount = new ConvexSchema(items, items, "APP") {
+			@Override public ConvexTable getConvexTable(String name) {
+				return new ConvexTable(this, name) {
+					@Override public <T> T unwrap(Class<T> type) {
+						return type == InitializerExpressionFactory.class ? type.cast(initializer) : super.unwrap(type);
+					}
+				};
+			}
+		};
+		try (var c = ConvexDriver.connectView("APP", items, items); var s = c.createStatement()) {
+			c.unwrap(CalciteConnection.class).getRootSchema().add("APP", mount);
+			assertEquals(1, s.executeUpdate("INSERT INTO items VALUES (1, 2)"));
+			assertEquals(Vectors.of(1, 2, "generated"), items.last.rows().get(0).after());
+			assertThrows(SQLException.class, () -> s.executeUpdate("INSERT INTO items (owner,item,label) VALUES (1,3,NULL)"));
+			assertEquals(1, items.value().count());
 		}
 	}
 
