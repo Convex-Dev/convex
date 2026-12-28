@@ -7,6 +7,7 @@ import java.nio.file.NotDirectoryException;
 import java.nio.file.ProviderMismatchException;
 import java.nio.file.ReadOnlyFileSystemException;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import convex.core.data.ABlob;
@@ -15,6 +16,7 @@ import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Path;
 import convex.core.data.util.BlobOutputStream;
+import convex.lattice.Watch;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -36,6 +38,17 @@ public abstract class ADLFSMountedEntry<V extends ACell> extends DLFSEntryCompon
 	protected abstract ADLFSDrive<?> drive();
 
 	@Override public boolean isReadOnly() { return drive().isReadOnly(); }
+
+	/**
+	 * Experimental. Observe immediate child changes at this logical path without an initial listing.
+	 * The registration follows the path across removal and recreation until closed.
+	 * As with component watches, callbacks run on the committing thread and concurrent
+	 * commits may deliver concurrently or out of order. Keep callbacks short.
+	 */
+	public Watch watchChanges(Consumer<DLFSChange> listener) {
+		drive().checkOpen();
+		return drive().directory().watchDirectory(path(),Objects.requireNonNull(listener));
+	}
 
 	private ADLFSDrive<?> directoryForEdit() {
 		drive().checkOpen();

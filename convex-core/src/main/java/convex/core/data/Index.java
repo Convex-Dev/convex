@@ -1552,6 +1552,83 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 	}
 
 	@Override
+	public void visitDifferences(AMap<K,V> after,AMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		if (!(after instanceof Index<K,V> next) || (selection!=null && !(selection instanceof Index))) {
+			throw new IllegalArgumentException("Expected indexes");
+		}
+		Objects.requireNonNull(visitor);
+		if ((selection!=null && selection.isEmpty()) || sameRoot(next)) return;
+		visitChanges(this,next,(Index<?,?>)selection,visitor,0,0);
+	}
+
+	/** Only needed below the recursive depth limit. Keep child refs lazy until their turn. */
+	private record Pending<K extends ABlobLike<?>,V extends ACell>(Ref<Index<K,V>> before,Ref<Index<K,V>> after,
+			Ref<? extends Index<?,?>> selection,long split,Pending<K,V> rest) {}
+
+	private static <K extends ABlobLike<?>,V extends ACell> void visitChanges(Index<K,V> before,Index<K,V> after,
+			Index<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,long prefix,int level) {
+		Pending<K,V> pending=null;
+		for (;;) {
+			long split=Math.min(before.branchDepth(),after.branchDepth());
+			if (selection!=null) split=Math.min(split,selection.branchDepth());
+			if (split<prefix) throw new IllegalArgumentException("Non-increasing Index depth");
+			MapEntry<K,V> a=before.getDepth()==split?before.entry:null;
+			MapEntry<K,V> b=after.getDepth()==split?after.entry:null;
+			if (selection==null || (selection.getDepth()==split && selection.entry!=null)) {
+				visitSlot(a,b,selection==null?null:selection.entry,visitor);
+			}
+			int sm=selection==null?0xffff:selection.maskAt(split);
+			int am=sm==0?0:before.maskAt(split);
+			int bm=sm==0?0:after.maskAt(split);
+			if (selection!=null && split>prefix) {
+				if ((am&sm)!=0 && !before.matchesPrefix(selection,prefix,split)) am=0;
+				if ((bm&sm)!=0 && !after.matchesPrefix(selection,prefix,split)) bm=0;
+			}
+			for (int bits=sm & (am|bm);bits!=0;bits&=bits-1) {
+				int digit=Integer.numberOfTrailingZeros(bits);
+				var left=before.part(split,am,digit);
+				var right=after.part(split,bm,digit);
+				if (sameBranch(left,right)) continue;
+				var keys=selection==null?null:selection.part(split,sm,digit);
+				if (level<64) {
+					visitChanges(left==null?none():left.getValue(),right==null?none():right.getValue(),
+							keys==null?null:keys.getValue(),visitor,split+1,level+1);
+				} else {
+					pending=new Pending<>(left,right,keys,split,pending);
+				}
+			}
+			if (pending==null) return;
+			before=pending.before==null?none():pending.before.getValue();
+			after=pending.after==null?none():pending.after.getValue();
+			selection=pending.selection==null?null:pending.selection.getValue();
+			prefix=pending.split+1;
+			pending=pending.rest;
+		}
+	}
+
+	/** A shared entry key or child proves the common prefix without a read. */
+	private boolean matchesPrefix(Index<?,?> keys,long start,long split) {
+		return sameBranch(getRef(0),keys.getRef(0))
+				|| getPrefix().hexMatch(keys.getPrefix(),start,split-start)==split-start;
+	}
+
+	/** Equal depths can hide different compressed prefixes. Check complete logical keys here. */
+	private static <K extends ABlobLike<?>,V extends ACell> void visitSlot(MapEntry<K,V> a,MapEntry<K,V> b,
+			MapEntry<?,?> selected,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		if (a==b) return;
+		if (selected!=null) {
+			ABlobLike<?> key=(ABlobLike<?>)selected.getKey();
+			if (!entryKeyMatch(key,a)) a=null;
+			if (!entryKeyMatch(key,b)) b=null;
+		} else if (a!=null && b!=null && !a.keyEquals(b) && !keyMatch(a.getKey(),b.getKey())) {
+			visitor.accept(a,null);
+			visitor.accept(null,b);
+			return;
+		}
+		if (!Utils.equals(a,b)) visitor.accept(a,b);
+	}
+
+	@Override
 	public Index<K,V> mergeThreeWay(AMap<K,V> base,AMap<K,V> own,ThreeWayMerge<MapEntry<K,V>> merge) {
 		if (!(base instanceof Index<K,V> b) || !(own instanceof Index<K,V> o)) {
 			throw new IllegalArgumentException("Expected two indexes");
@@ -1797,10 +1874,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 	 * Structural recursive merge of two Index nodes. See {@link #mergeDifferences(Index, MergeFunction)}.
 	 */
 	static <K extends ABlobLike<?>, V extends ACell> Index<K, V> mergeNode(Index<K, V> a, Index<K, V> b, MergeFunction<V> func) {
-		if (a == b) return a;                                // shared structure: O(1), no alloc, no hashing
-		Hash ah=a.cachedHash();
-		Hash bh=b.cachedHash();
-		if (ah!=null&&bh!=null&&ah.equals(bh)) return a;      // equal known structure: no child resolution
+		if (a.sameRoot(b)) return a;
 		if (a.count == 0) return applySide(b, func, false);  // a empty: all of b is right-side
 		if (b.count == 0) return applySide(a, func, true);   // b empty: all of a is left-side
 

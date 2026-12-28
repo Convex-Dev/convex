@@ -127,6 +127,20 @@ class DLFSMapViewTest {
 		assertSame(before,files.get());
 	}
 
+	@Test void watchesCompareProjectedChildrenWithoutExportingTheDirectory() throws IOException {
+		drive.resolve(A).setData(ONE);
+		var fs=drive.fileSystem();
+		try (var service=fs.newWatchService()) {
+			var key=fs.getRoot().register(service,java.nio.file.StandardWatchEventKinds.ENTRY_CREATE,
+					java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY);
+			files.updateAndGet(map->map.assoc(B,TWO));
+			assertSame(key,service.poll());
+			var events=key.pollEvents();
+			assertEquals(1,events.size());
+			assertEquals(fs.getPath("b"),events.getFirst().context());
+		}
+	}
+
 	@Test void aSnapshotKeepsItsMapAndSupportsAPrivateWorkingCopy() {
 		drive.resolve(A).setData(ONE);
 		var frozen=drive.snapshot();

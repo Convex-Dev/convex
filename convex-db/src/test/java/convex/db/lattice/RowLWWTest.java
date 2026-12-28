@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -22,6 +23,7 @@ import convex.core.data.Ref;
 import convex.core.data.RefSoft;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
+import convex.core.data.prim.CVMBigInteger;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.NullStore;
 import convex.db.ConvexDB;
@@ -103,6 +105,18 @@ public class RowLWWTest {
 		assertEquals(RowLWW.mergeTable(a, b), RowLWW.mergeTable(b, a));
 	}
 
+	@Test
+	public void testLiveCountByIntegerValue() {
+		var held = Index.of(R, row("r", 1));
+		var incoming = entry(SCHEMA, 0, Index.of(Q, row("q", 1)));
+		for (var count : List.of(CVMLong.ONE, CVMBigInteger.wrap(BigInteger.ONE), CVMBigInteger.wrap(new byte[]{1}))) {
+			AVector<ACell> own = Vectors.of(SCHEMA, held, CVMLong.ZERO, count);
+			assertEquals(CVMLong.TWO, RowLWW.mergeTable(own, incoming).get(SQLTable.POS_LIVE_COUNT));
+			assertEquals(CVMLong.ONE, SQLTable.storedLiveCount(own));
+			assertEquals(1, SQLTable.getLiveCount(own));
+		}
+	}
+
 	/** Two creations of a table are different tables: rows written to the earlier one before the later creation are dropped. */
 	@Test
 	public void testIndependentCreationsAreDifferentTables() {
@@ -150,13 +164,9 @@ public class RowLWWTest {
 		assertNull(RowLWW.mergeTable(null, rowsOnly(fresh)), "an absent table takes nothing");
 	}
 
-	/**
-	 * A row delivery reads only the delivered rows' paths. Rows elsewhere in the table are
-	 * hash-only here and would fail if read, as a persisted table would load them.
-	 */
+	/** Descendants under ab10 are hash-only and would fail if read. */
 	@SuppressWarnings({ "rawtypes", "unchecked" })
-	@Test
-	public void testRowDeliveryDoesNotReadTheRestOfTheTable() {
+	private static AVector<ACell> partiallyLoadedTable() {
 		ABlob nearKey = Blob.fromHex("ab10");
 		Index<ABlob, AVector<ACell>> g1 = Index.of(Blob.fromHex("ab1010"), row("g1", 2));
 		Index<ABlob, AVector<ACell>> g2 = Index.of(Blob.fromHex("ab1020"), row("g2", 2));
@@ -166,7 +176,49 @@ public class RowLWWTest {
 		Index<ABlob, AVector<ACell>> resident = Index.of(Blob.fromHex("ab20"), row("resident", 2));
 		Index<ABlob, AVector<ACell>> rows = Index.unsafeCreate(2, MapEntry.create(Blob.fromHex("ab"), row("root", 2)),
 			new Ref[] { sibling.getRef(), resident.getRef() }, (1 << 1) | (1 << 2), 5);
-		AVector<ACell> table = Vectors.of(SCHEMA, rows, CVMLong.create(1), CVMLong.create(5));
+		return Vectors.of(SCHEMA, rows, CVMLong.create(1), CVMLong.create(5));
+	}
+
+	@Test
+	public void testWholeTableMergeRepairsStaleLiveCount() {
+		var a = entry(SCHEMA, 1, Index.of(R, row("r", 2)));
+		var b = entry(SCHEMA, 1, Index.of(Q, row("q", 3)));
+		var both = entry(SCHEMA, 1, Index.of(R, row("r", 2), Q, row("q", 3)));
+		var stale = a.assoc(SQLTable.POS_LIVE_COUNT, CVMLong.ZERO);
+		assertEquals(both, RowLWW.mergeTable(stale, b));
+		assertEquals(both, RowLWW.mergeTable(b, stale));
+
+		// Even replicas that already agree on the rows must agree on the count.
+		var wrong = both.assoc(SQLTable.POS_LIVE_COUNT, CVMLong.ONE);
+		assertEquals(both, RowLWW.mergeTable(wrong, both));
+		assertEquals(both, RowLWW.mergeTable(both, wrong));
+
+		// All rows can come from the stale side. Its tombstone is still a dead row.
+		var deleted = entry(SCHEMA, 1, rows(both).assoc(Q, SQLRow.createTombstone(CVMLong.create(4))));
+		var staleDelete = deleted.assoc(SQLTable.POS_LIVE_COUNT, CVMLong.TWO);
+		assertEquals(deleted, RowLWW.mergeTable(staleDelete, both));
+		assertEquals(deleted, RowLWW.mergeTable(both, staleDelete));
+	}
+
+	@Test
+	public void testWholeTableMergeSkipsSharedRowsWhenCounting() {
+		var table = partiallyLoadedTable();
+		var deleted = Blob.fromHex("ab20");
+		var local = Blob.fromHex("ab30");
+		var own = table.assoc(SQLTable.POS_ROWS, rows(table).assoc(local, row("local", 4)))
+			.assoc(SQLTable.POS_LIVE_COUNT, CVMLong.create(6));
+		var other = table.assoc(SQLTable.POS_ROWS, rows(table).assoc(deleted, SQLRow.createTombstone(CVMLong.create(3))))
+			.assoc(SQLTable.POS_LIVE_COUNT, CVMLong.create(4));
+		for (var merged : List.of(RowLWW.mergeTable(own, other), RowLWW.mergeTable(other, own))) {
+			assertEquals(5, SQLTable.getLiveCount(merged));
+			assertEquals(row("local", 4), rows(merged).get(local));
+			assertTrue(SQLRow.isTombstone(rows(merged).get(deleted)));
+		}
+	}
+
+	@Test
+	public void testRowDeliveryDoesNotReadTheRestOfTheTable() {
+		AVector<ACell> table = partiallyLoadedTable();
 
 		// A new row, a newer version of a held row, and a deletion
 		AVector<ACell> added = RowLWW.mergeTable(table, rowsOnly(Index.of(Blob.fromHex("ab25"), row("new", 3))));
@@ -199,6 +251,7 @@ public class RowLWWTest {
 			assertEquals(a, RowLWW.mergeTable(a, a));
 			for (AVector<ACell> b : entries) {
 				AVector<ACell> ab = RowLWW.mergeTable(a, b);
+				assertEquals(SQLTable.computeLiveCount(rows(ab)), SQLTable.getLiveCount(ab));
 				boolean tie = a.get(SQLTable.POS_CTIME).equals(b.get(SQLTable.POS_CTIME))
 					&& !java.util.Objects.equals(a.get(SQLTable.POS_SCHEMA), b.get(SQLTable.POS_SCHEMA));
 				if (!tie) assertEquals(ab, RowLWW.mergeTable(b, a));

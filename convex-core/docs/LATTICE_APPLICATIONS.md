@@ -553,6 +553,8 @@ See [fixed snapshots](LATTICE_CURSOR_DESIGN.md#fixed-snapshots).
 
 ### Watching local changes
 
+Watches are experimental, both `watch` and `watchWeak`, on components and cursors.
+
 Use `component.watch(callback)` to follow a working location until you close
 the returned `Watch`. For example, a watch on a fork sees its private edits.
 The destination sees only the result published by `sync()`.
@@ -581,9 +583,28 @@ Concurrent commits can deliver concurrently and out of order. A callback
 exception leaves the commit intact and other watches active. Closing a watch
 is idempotent and allows an in-progress dispatch to finish.
 
-By default, `component.watch(callback)` delegates to
-`component.getWatcher().watch(callback)`. Components can override either
-method. The default watcher uses the visible value and needs no `rebind()`.
+An ordinary `watch` keeps the callback active even if you discard its handle.
+For a subscription that should end with its owner, store the result of
+`watchWeak` on that owner. For example, a view can hold a field like this
+and close it when the view is disposed.
+
+```java
+private final Watch updates = component.watchWeak((before, after) -> refresh());
+```
+
+Keep the handle for as long as you want to receive updates. It keeps
+temporary callbacks and cursor views usable. Once the handle becomes
+unreachable, its registration is removed automatically, even on an idle
+source. Keeping only the callback is insufficient. Cleanup depends on
+garbage collection, so close the handle for immediate removal.
+
+By default, `component.watch(...)` and `component.watchWeak(...)` call the
+corresponding methods on `component.getWatcher()`. Override `getWatcher()`
+to customise both. An override of just `watch(...)` applies to strong
+registrations only. Custom watchers that capture an owner in a projection
+or require cleanup on a particular thread should supply their own
+`watchWeak(...)` or use `Watcher.create` with an observable cursor.
+The default watcher uses the visible value and needs no `rebind()`.
 For typed domain methods, override `getWatcher()` with a more specific return
 type. For example, if `Counter.rebind` supports fixed snapshots, callers of
 `counter.getWatcher().watch(...)` can use `Counter` methods on both snapshots.
@@ -594,7 +615,12 @@ type. For example, if `Counter.rebind` supports fixed snapshots, callers of
 }
 ```
 
-The basic implementation checks every watch on the changed working root.
+Strong and weak watches share common path prefixes, including separately
+constructed entry views of the same key on one map component. At a branch
+in a hash map or Index, only changed watched keys need their views
+evaluated. Other containers and general projections use their ordinary
+reads. Delivery order across locations is unspecified.
+
 Fixed snapshots and computed cursors without a working root reject registration.
 See [ComponentWatchTest](../src/test/java/convex/lattice/ComponentWatchTest.java).
 
@@ -605,12 +631,48 @@ edits that will never be published. For an exact publication, keep the
 published value including any signed envelope. A later signature over the
 same payload cannot tell you which envelope was present at capture.
 
-An application that keeps a timeline can store a vector of version records
-under its retained root. Include the actual immutable values as children so
-unchanged branches are shared. A timestamp can repeat and the same content
-can recur. Use the position in the timeline or an application version ID
-to distinguish events. A hash identifies content but a hash stored as bytes
-doesn't retain that content.
+The experimental [`History<V>`](../src/main/java/convex/lattice/History.java)
+component stores exactly one `AVector<V>`. Each element is the immutable
+value itself, so unchanged branches can be shared. Its zero-based position
+identifies the event even when the same value recurs. A hash stored as bytes
+would identify content without retaining it.
+
+For example, a root holding an application and two earlier versions could be
+
+```clojure
+{:state   {"counter" 2}
+ :history [{"counter" 0} {"counter" 1}]}
+```
+
+Keep the history alongside the application. Capturing the enclosing root
+would nest the previous vector in every entry. To reconstruct this two-field
+root immediately before append `i`, pair the state at `i` with the first
+`i` entries. For example, at position 1 the counter was 1 and the history
+contained only `{"counter" 0}`.
+
+```java
+var state = Keyword.create("state");
+var versions = Keyword.create("history");
+var root = Cursors.root(Maps.of(state, Maps.of("counter", 0), versions, Vectors.empty()));
+var app = new ValueComponent<ACell>(root.path(state));
+var history = new History<ACell>(root.path(versions));
+long i = history.capture(app);
+var past = app.rebind(history.at(i));
+var priorRoot = Maps.of(state, past.value(), versions, history.prefix(i).value());
+```
+
+Use `History.create()` for an independent timeline. To record a subtree,
+pass the resolved component to `capture`. To revisit a path with its original
+parent context, capture the parent and resolve the path on its historical
+binding. A component that supports forks can edit a private copy of a
+historical version. Syncing it back to the immutable cursor fails.
+
+Capture reads the working value once, then appends it atomically. For an
+exact pre-append root under concurrent writes, bind both components to a
+common transaction draft. A missing source fails and a stored nil is recorded.
+Concurrent edits to a history fork and its destination conflict on sync.
+The prototype defines no network merge or automatic pruning.
+See [HistoryTest](../src/test/java/convex/lattice/HistoryTest.java).
 
 Capture alone gives no durability or garbage collection guarantee. Checkpoint
 the root containing the versions you need. On reopening, read the retained
@@ -620,6 +682,65 @@ and configuration. Keep its reads independent of live services and clocks,
 or save the rendered output if exact reproduction requires it.
 See [CAD048](https://docs.convex.world/docs/cad/stores) and
 [CAD049](https://docs.convex.world/docs/cad/etch_gc).
+
+#### Looking up a version by time
+
+Supply a timestamp reader to keep the same vector in non-decreasing time
+order. For a drive with a standard `:timestamp` record, use the existing
+map reader.
+
+```java
+var history = History.create(ATimestampedComponent.mapOrder());
+history.capture(drive);
+// After further captures, revisit the drive at the requested time.
+var version = history.asOf(time);
+if (version.exists()) {
+    var past = drive.rebind(version);
+    var workingCopy = past.fork();
+}
+```
+
+`asOf(t)` uses binary search to find the **last append at or before t**.
+Equal timestamps retain append order. A time before the first entry gives
+an absent immutable cursor. An older append fails and leaves the history
+unchanged, even if the source clock has moved backwards.
+
+The reader can be any stable `ToLongFunction<V>`. For a directory node,
+for example, use `new TimestampOrder<>(DLFSNode::getUTime)`. The reader
+selects the meaning of time. To search by capture time, store that time
+with each value. Reading a live clock during a search would change the
+ordering of earlier versions.
+
+The reader belongs to the binding. Supply it again when reopening stored
+history with `new History<>(cursor, reader)`. All writers must preserve
+the order. Use `validateOrder()` to check an imported vector once before
+accepting it. For an existing vector known to be sorted, `history.asOf(t, reader)`
+also works without configuring an append policy.
+
+#### Try the time machine
+
+Run [TimeMachineExample](../src/test/java/convex/lattice/app/TimeMachineExample.java)
+as a Java application, or run this command from the repository root.
+On Windows use `.\mvnw.cmd` in place of `./mvnw`.
+
+```sh
+./mvnw -q -pl convex-core test-compile org.codehaus.mojo:exec-maven-plugin:3.6.3:java "-Dexec.classpathScope=test" "-Dexec.mainClass=convex.lattice.app.TimeMachineExample"
+```
+
+Each landing saves the fuel level and a DLFS file, `/flight.txt`, in one
+transaction. Rewinding to day 7 takes you back to the Moon. Compare the
+root hash with the one printed on day 5. Fork that checkpoint and the
+ship can fly to Venus while the original ends up on Ceres.
+
+Try adding `"-Dexec.args=14 Europa"` to the command. Pick any day from
+0 to 20 and a destination. Each run starts a fresh mission in memory.
+
+The mission uses `history.prefixAsOf(day)` to get a fixed timeline
+**including** every checkpoint on that day. Its last entry and the
+timeline together reconstruct the application just after that save.
+[TimeMachineTest](../src/test/java/convex/lattice/app/TimeMachineTest.java)
+also shows how to recover a deleted file and how a rejected checkpoint
+rolls back the entire flight.
 
 ## Forks and transactions
 
@@ -1335,6 +1456,7 @@ These executable assemblies and tests exercise the design boundaries.
 
 | Scenario | Source |
 |---|---|
+| Rewind a mission and fork its DLFS flight log | [TimeMachineExample](../src/test/java/convex/lattice/app/TimeMachineExample.java) and [TimeMachineTest](../src/test/java/convex/lattice/app/TimeMachineTest.java) |
 | Signed user records, local edits and private drafts | [FavouritesExample](../src/test/java/convex/lattice/app/FavouritesExample.java) |
 | Atomic edits versus mergeable drafts | [FavouritesTransactionTest](../src/test/java/convex/lattice/app/FavouritesTransactionTest.java) and [TaskBoardApplicationTest](../src/test/java/convex/lattice/app/TaskBoardApplicationTest.java) |
 | Shared regions and independent publication | [SharedRegionsTest](../src/test/java/convex/lattice/app/SharedRegionsTest.java) |

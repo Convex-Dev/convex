@@ -230,6 +230,27 @@ publish: serving drives to chosen nodes only is not supported
 ([#823](https://github.com/Convex-Dev/convex/issues/823)), and the option is
 provisional until it is.
 
+### Watch a directory
+
+**Experimental in 0.8.21.** Directory watches are available through DLFS
+components and Java NIO, and as an HTTP event stream if you enable it.
+
+The HTTP stream is off by default. To serve it, set `http.watch: true` in the
+configuration file, or call `server.setWatchEnabled(true)` before starting an
+embedded server. Anyone who can read a drive over WebDAV can then watch it.
+`convex dlfs start` does not serve it.
+
+With the stream enabled and a `home` drive mounted for anonymous reads, try
+
+```sh
+curl -N -H 'Accept: text/event-stream' http://127.0.0.1:8080/api/v1/dlfs/watch/home
+```
+
+After `: ready`, create a file on the drive. Each event names an immediate
+child. A change inside a subdirectory reports a modification of that directory.
+List again after overflow or a reconnect. See [directory watches](docs/DLFS_DESIGN.md#directory-watches)
+for Java examples, identity routing and delivery guarantees.
+
 ### Host DLFS in a lattice application
 
 `DLFSApplication` is a `Regions` component over the complete hosted lattice root,
@@ -425,6 +446,10 @@ root recognise the same working drive; atomic moves are supported within that
 drive. Cross-drive moves copy first and remove the source only if it still matches
 the copied snapshot. A concurrent source edit leaves both versions and reports an
 error. `ATOMIC_MOVE` across independent drives is rejected.
+
+Opening a file with `SYNC`, `DSYNC` or `DELETE_ON_CLOSE` throws
+`UnsupportedOperationException`. Opening a missing file for writing needs `CREATE`
+or `CREATE_NEW`.
 
 Nodes have an optional content modification time (`mtime`) independent of their
 application-controlled merge clock. NIO `COPY_ATTRIBUTES` and moves preserve

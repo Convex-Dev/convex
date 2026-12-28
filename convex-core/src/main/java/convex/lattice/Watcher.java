@@ -16,9 +16,10 @@ import convex.lattice.cursor.AForkableCursor;
 public interface Watcher<T extends ALatticeComponent<?>> {
 
 	/**
-	 * Calls the observer with read-only snapshots before and after each change,
+	 * Experimental. Calls the observer with read-only snapshots before and after each change,
 	 * including creation and removal. There is no initial call. A stored nil is
-	 * present, and an equal replacement is silent.
+	 * present, and an equal replacement is silent. The default watcher keeps
+	 * the callback registered until close, even if the handle is discarded.
 	 *
 	 * <p>Delivery runs on the committing thread after installation, possibly
 	 * under a claim. Concurrent writers may call the observer concurrently or
@@ -32,6 +33,21 @@ public interface Watcher<T extends ALatticeComponent<?>> {
 	Watch watch(BiConsumer<? super T,? super T> callback);
 
 	/**
+	 * Experimental. Watches while the returned handle remains reachable. Keep it in a field
+	 * or use try-with-resources. The handle keeps the callback alive, even if
+	 * it is a temporary lambda. Losing the handle allows eventual cleanup even
+	 * on an idle source. Close it for immediate removal.
+	 *
+	 * <p>The default adapter delegates to {@link #watch}. Custom registrations
+	 * must keep the supplied listener while active and allow close from the
+	 * cleaner thread. Override this method if the source would independently
+	 * retain the owner or cleanup must run on a particular thread.</p>
+	 */
+	default Watch watchWeak(BiConsumer<? super T,? super T> callback) {
+		return Watch.<T>weak(this::watch,callback);
+	}
+
+	/**
 	 * Watches a cursor through a component's snapshot binding, typically
 	 * {@code Watcher.create(storage, this::rebind)}. The binding must use only
 	 * the supplied fixed cursor for state and support absent locations.
@@ -40,9 +56,16 @@ public interface Watcher<T extends ALatticeComponent<?>> {
 			AForkableCursor<V> storage,Function<AForkableCursor<V>,T> bind) {
 		Objects.requireNonNull(storage);
 		Objects.requireNonNull(bind);
-		return callback -> {
-			Objects.requireNonNull(callback);
-			return storage.watch((before,after) -> callback.accept(bind.apply(before),bind.apply(after)));
+		return new Watcher<>() {
+			@Override public Watch watch(BiConsumer<? super T,? super T> callback) {
+				Objects.requireNonNull(callback);
+				return storage.watch((before,after) -> callback.accept(bind.apply(before),bind.apply(after)));
+			}
+
+			@Override public Watch watchWeak(BiConsumer<? super T,? super T> callback) {
+				Objects.requireNonNull(callback);
+				return storage.watchWeak((before,after) -> callback.accept(bind.apply(before),bind.apply(after)));
+			}
 		};
 	}
 }

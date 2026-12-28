@@ -13,6 +13,7 @@ import convex.core.data.AVector;
 import convex.core.data.Blob;
 import convex.core.data.CAD3Encoder;
 import convex.core.data.Index;
+import convex.core.data.Ref;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.AInteger;
@@ -20,6 +21,7 @@ import convex.core.data.prim.CVMBigInteger;
 import convex.core.data.prim.CVMDouble;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
+import convex.core.store.NullStore;
 
 class DLFSTimestampTest {
 	private static final AString NAME=Strings.create("file");
@@ -107,5 +109,54 @@ class DLFSTimestampTest {
 			assertFalse(DLFSNode.isValidTree(incoming));
 			assertSame(own,LATTICE.merge(own,incoming));
 		}
+	}
+
+	@Test void importingAndReplayingDeletionsReusesTheWinningIndex() {
+		var older=deleted(CVMLong.ONE);
+		var newer=deleted(CVMLong.TWO);
+		var extra=Strings.create("extra");
+		var tombs=DLFSNode.getTombstones(newer).assoc(extra,CVMLong.ONE);
+		var incoming=newer.assoc(DLFSNode.POS_TOMBS,tombs);
+		assertSame(tombs,DLFSNode.getTombstones(DLFSNode.merge(older,incoming)));
+		assertSame(incoming,DLFSNode.merge(incoming,older));
+
+		var live=file(CVMLong.TWO);
+		var recreated=Vectors.of(Index.of(NAME,live,extra,live),null,null,CVMLong.TWO);
+		assertSame(recreated,DLFSNode.merge(recreated,incoming));
+	}
+
+	@Test void tiedLiveNamesKeepTheLocalOperationAlongsideDisjointDeletions() {
+		var a=Strings.create("a");
+		var b=Strings.create("b");
+		var x=Strings.create("x");
+		var y=Strings.create("y");
+		var time=CVMLong.TWO;
+		var left=Vectors.of(Index.of(a,file(time)),null,null,time,Index.of(b,time,x,time));
+		var right=Vectors.of(Index.of(b,file(time)),null,null,time,Index.of(a,time,y,time));
+		var lr=DLFSNode.merge(left,right);
+		var rl=DLFSNode.merge(right,left);
+		assertEquals(DLFSNode.getDirectoryEntries(left),DLFSNode.getDirectoryEntries(lr));
+		assertEquals(DLFSNode.getDirectoryEntries(right),DLFSNode.getDirectoryEntries(rl));
+		assertEquals(Index.of(b,time,x,time,y,time),DLFSNode.getTombstones(lr));
+		assertEquals(Index.of(a,time,x,time,y,time),DLFSNode.getTombstones(rl));
+	}
+
+	@Test void mixedDeletionsKeepBothWinningEntriesWithoutReadingAnUnchangedBranch() {
+		// Three separate radix branches. Only the first two have changed.
+		var a=Strings.create("a");
+		var b=Strings.create("b");
+		var cold=Strings.create("c".repeat(200));
+		Index<AString,AInteger> base=Index.of(a,CVMLong.ONE,b,CVMLong.ONE,cold,CVMLong.ONE);
+		var left=base.assoc(a,CVMLong.TWO);
+		var right=base.assoc(b,CVMLong.TWO);
+		var hidden=base.getRef(2);
+		var unavailable=Ref.forHash(hidden.getHash(),NullStore.INSTANCE).markEmbedded(false);
+		var dir=DLFSNode.createDirectory(CVMLong.TWO);
+		var local=dir.append(left.updateRefs(r->r==hidden?unavailable:r));
+		var incoming=dir.append(right.updateRefs(r->r==hidden?unavailable:r));
+		var result=DLFSNode.getTombstones(DLFSNode.merge(local,incoming));
+		assertSame(left.getEntry(a),result.getEntry(a));
+		assertSame(right.getEntry(b),result.getEntry(b));
+		assertSame(unavailable,result.getRef(2));
 	}
 }

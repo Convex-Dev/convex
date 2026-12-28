@@ -6,6 +6,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.ClosedFileSystemException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardWatchEventKinds;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -46,6 +47,33 @@ public class DLFSOwnershipTest {
 
 	private static DLFSRegion author() {
 		return DLFSRegion.connect(Cursors.root(DLFSRegion.LATTICE.zero()),null,ALICE::signData,CLOCK);
+	}
+
+	@Test void readOnlyDirectoryWatchSeesOnlyPublishedEditsWithinItsScope() throws Exception {
+		var region=author();
+		var owner=ALICE.getAccountKey();
+		var drive=region.drives(owner).createDrive("home");
+		drive.createDirectory("docs");
+		var signatures=new AtomicInteger();
+		var draft=region.draftDrives(owner,value->{
+			signatures.incrementAndGet();
+			return ALICE.signData(value);
+		});
+		try (var view=drive.subtree("docs");var service=view.fileSystem().newWatchService()) {
+			var fs=view.fileSystem();
+			var key=fs.getRoot().register(service,StandardWatchEventKinds.ENTRY_CREATE);
+			var work=draft.component().drive("home");
+			work.createFile("outside");
+			work.resolve("docs").createFile("inside");
+			assertNull(service.poll());
+			assertEquals(0,signatures.get());
+			draft.sync();
+			assertEquals(1,signatures.get());
+			assertSame(key,service.poll());
+			var batch=key.pollEvents();
+			assertEquals(1,batch.size());
+			assertEquals(fs.getPath("inside"),batch.getFirst().context());
+		}
 	}
 
 	@Test void anExplicitSignerCannotFallBackToTheRegionsDefaultSigner() {

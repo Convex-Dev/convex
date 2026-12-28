@@ -244,7 +244,7 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 		Binding binding = binding(state);
 		if (binding == null) return null;
 		SQLSchema.checkVersion(name, binding.version());
-		return new ReadView(binding, (Index<ABlob, AVector<ACell>>) state.get(POS_ROWS), rowCount(state));
+		return new ReadView(binding, (Index<ABlob, AVector<ACell>>) state.get(POS_ROWS), getLiveCount(state));
 	}
 
 	// CAD039 version 0. Check at the local write and logical read boundaries.
@@ -344,21 +344,10 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	}
 
 	/**
-	 * Gets the number of live (non-tombstone) rows. O(1).
+	 * Gets the number of live (non-tombstone) rows. O(1) for entries with a stored count.
 	 */
 	public long getRowCount() {
-		return rowCount(cursor().getOrDefault(null));
-	}
-
-	private static long rowCount(AVector<ACell> state) {
-		if (state == null) return 0;
-		if (state.count() <= POS_LIVE_COUNT) {
-			// Legacy state vector without liveCount — fall back to Index.count()
-			Index<?, ?> rows = (Index<?, ?>) state.get(POS_ROWS);
-			return (rows != null) ? rows.count() : 0;
-		}
-		CVMLong lc = (CVMLong) state.get(POS_LIVE_COUNT);
-		return (lc != null) ? lc.longValue() : 0;
+		return getLiveCount(cursor().getOrDefault(null));
 	}
 
 	// ========== Mutation Methods ==========
@@ -527,13 +516,18 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 		}
 	}
 
-	/**
-	 * Extracts the live count from a state vector, handling legacy format.
-	 */
+	/** The stored count when representable as a long, absent in legacy entries. */
+	static CVMLong storedLiveCount(AVector<ACell> state) {
+		if (state.count() <= POS_LIVE_COUNT) return null;
+		return state.get(POS_LIVE_COUNT) instanceof AInteger count ? count.ensureLong() : null;
+	}
+
+	/** CAD039 requires counting live rows when the entry omits the count. */
+	@SuppressWarnings("unchecked")
 	static long getLiveCount(AVector<ACell> state) {
-		if (state == null || state.count() <= POS_LIVE_COUNT) return 0;
-		CVMLong lc = (CVMLong) state.get(POS_LIVE_COUNT);
-		return (lc != null) ? lc.longValue() : 0;
+		if (state == null) return 0;
+		CVMLong count = storedLiveCount(state);
+		return count != null ? count.longValue() : computeLiveCount((Index<ABlob, AVector<ACell>>) state.get(POS_ROWS));
 	}
 
 	/**

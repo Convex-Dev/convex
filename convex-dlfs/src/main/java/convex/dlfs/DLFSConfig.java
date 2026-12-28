@@ -82,6 +82,7 @@ public final class DLFSConfig {
 	// HTTP keys
 	public static final AString BIND=Strings.intern("bind");
 	public static final AString MAX_REQUEST_BYTES=Strings.intern("maxRequestBytes");
+	public static final AString WATCH=Strings.intern("watch");
 
 	// Security keys and values
 	public static final AString LATTICE_INBOUND=Strings.intern("latticeInbound");
@@ -344,6 +345,14 @@ public final class DLFSConfig {
 		return size.longValue();
 	}
 
+	/** Experimental. Whether to serve directory changes as an HTTP event stream, off by default. */
+	public boolean isHTTPWatchEnabled() {
+		ACell value=getSection(HTTP).get(WATCH);
+		if (value==null) return false;
+		if (value instanceof CVMBool bool) return bool.booleanValue();
+		throw new IllegalArgumentException("http.watch must be a boolean");
+	}
+
 	/** Whether every inbound connection receives the complete primary lattice view. */
 	public boolean isPublicLatticeInbound() {
 		String policy=getString(getSection(SECURITY),LATTICE_INBOUND,INBOUND_DENY,
@@ -403,6 +412,7 @@ public final class DLFSConfig {
 		String bind=getHTTPBindHost();
 		getHTTPPort();
 		getMaxRequestBytes();
+		isHTTPWatchEnabled();
 		isPublicLatticeInbound();
 		String writeAuth=getWriteAuthentication();
 		boolean allowUnauthenticated=isUnauthenticatedPublicHTTPAllowed();

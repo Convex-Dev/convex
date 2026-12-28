@@ -18,6 +18,9 @@ import convex.core.cvm.Peer;
 import convex.core.cvm.State;
 import convex.core.cvm.transactions.Invoke;
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
+import convex.core.data.Maps;
+import convex.core.data.Symbol;
 import convex.core.init.Init;
 import convex.core.util.JSON;
 
@@ -33,6 +36,20 @@ public class VerifyNetworkUpgradeTest {
 	void noVerificationFailures() {
 		assertEquals(0,verification.failures,verification.report::toJSON);
 		assertEquals(0,verification.warnings,verification.report::toJSON);
+	}
+
+	@Test
+	public void testEnvironmentDifferences() {
+		AHashMap<Symbol, ACell> empty = Maps.empty();
+		var nil = empty.assoc(Symbol.create("x"), null);
+		assertEquals("x", VerifyNetworkUpgrade.envDiffSymbols(nil, empty));
+		assertEquals("+x", VerifyNetworkUpgrade.envDiffSymbols(empty, nil));
+		assertEquals("x", VerifyNetworkUpgrade.envDiffSymbols(nil, nil.assoc(Symbol.create("x"), Symbol.create("y"))));
+		assertEquals("", VerifyNetworkUpgrade.envDiffSymbols(nil, nil));
+		var many = empty;
+		for (int i = 0; i < 7; i++) many = many.assoc(Symbol.create("s" + i), null);
+		assertEquals(6, VerifyNetworkUpgrade.envDiffSymbols(empty, many).split(",").length);
+		assertEquals("...", VerifyNetworkUpgrade.envDiffSymbols(many, empty).split(",")[5]);
 	}
 
 	@Test

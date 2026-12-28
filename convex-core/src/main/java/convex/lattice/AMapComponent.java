@@ -117,6 +117,8 @@ public abstract class AMapComponent<K extends ACell,V extends ACell,M extends AM
 			this.key=key;
 		}
 
+		@Override protected WatchKey watchKey() { return new WatchKey(key,AMapComponent.this); }
+
 		@Override protected Object locate(ACell stored) {
 			M map=requireMap(stored);
 			var entry=map==null?null:map.getEntry(key);

@@ -402,6 +402,12 @@ manual transaction on a reader when several queries must see the same snapshot.
 
 Connections start in auto-commit mode. The standard database reports
 `Connection.TRANSACTION_REPEATABLE_READ` as its fixed JDBC isolation level.
+Each query execution takes one snapshot of each standard database mount
+on first access. Table scans, primary key lookups and virtual catalogue
+reads within that mount see the same version, even if a writer commits
+between scans. Reusing a prepared query takes a fresh snapshot on each
+execution. Separate mounts have independent snapshots.
+
 Within a manual transaction, reads of that database see its starting snapshot
 plus the transaction's own edits, including DDL. Concurrent writers can make
 decisions from the same snapshot and merge their changes at commit. This can

@@ -1,16 +1,13 @@
 package convex.lattice.cursor;
 
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
-import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.store.Persister;
-import convex.core.util.ConsumerDispatcher;
 import convex.core.util.Utils;
 import convex.lattice.Watch;
 
@@ -34,24 +31,37 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 	/** The current value, or a {@link Claimed} pairing it with the root's one claim. */
 	private final AtomicReference<Object> state;
 
-	private record Change(ACell before,ACell after) {}
-	// A flat list for now. Each watch projects both sides of an installation
-	// through its own cursor chain, without reading the live root again.
-	private volatile ConsumerDispatcher<Change> observers;
+	// Publish a complete registration snapshot. Commits neither lock nor read live
+	// storage during delivery, even if a callback changes the registrations.
+	private volatile WatchTable observers;
 
-	@Override synchronized Watch onChange(BiConsumer<Object,Object> callback) {
-		if (observers==null) observers=new ConsumerDispatcher<>(System.Logger.Level.WARNING);
-		ConsumerDispatcher<Change> dispatcher=observers;
-		Consumer<Change> listener=change -> callback.accept(change.before,change.after);
-		dispatcher.add(listener);
-		return () -> dispatcher.remove(listener);
+	@Override synchronized Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) {
+		observers=WatchTable.update(observers,route,delivery);
+		return new Registration(this,route);
+	}
+
+	private static final class Registration implements Watch {
+		private Root<?> root;
+		private WatchRoute route;
+
+		Registration(Root<?> root,WatchRoute route) {
+			this.root=root;
+			this.route=route;
+		}
+
+		@Override public synchronized void close() {
+			if (root==null) return;
+			synchronized (root) {
+				root.observers=WatchTable.update(root.observers,route,null);
+			}
+			root=null;
+			route=null;
+		}
 	}
 
 	private void changed(V before,V after) {
-		var dispatcher=observers;
-		if (dispatcher!=null && before!=after && !dispatcher.isEmpty()) {
-			dispatcher.accept(new Change(before,after));
-		}
+		var table=observers;
+		if (table!=null && before!=after) table.dispatch(before,after);
 	}
 
 	public Root() {
@@ -100,11 +110,11 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 
 	/** A blocked writer must retry against the state after release. */
 	private boolean installClaimed(Claimed current,V next) {
-		if (current.claim.blocks(current.value,next)) {
-			current.claim.awaitRelease();
+		if (!current.isOwnedByCaller() && !Utils.equals(current.value,next)) {
+			current.awaitRelease();
 			return false;
 		}
-		return state.compareAndSet(current,current.value==next?current:new Claimed(next,current.claim));
+		return state.compareAndSet(current,current.value==next?current:current.withValue(next));
 	}
 
 	/**
@@ -183,11 +193,11 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 			Object current=state.get();
 			if (current instanceof Claimed claimed) {
 				// The holder takes it again; closing this one leaves the claim to the one it took first
-				if (claimed.claim.isOwnedByCaller()) return () -> {};
-				claimed.claim.awaitRelease();
+				if (claimed.isOwnedByCaller()) return () -> {};
+				claimed.awaitRelease();
 			} else {
-				ActiveClaim claim=new ActiveClaim(state);
-				if (state.compareAndSet(current,new Claimed(current,claim))) return claim;
+				Claimed claim=new Claimed(current,Thread.currentThread(),state,null);
+				if (state.compareAndSet(current,claim)) return claim;
 			}
 		}
 	}
@@ -197,42 +207,48 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 		return (V)((current instanceof Claimed claimed)?claimed.value:current);
 	}
 
-	/** The state of a root while a claim is active. */
-	private record Claimed(Object value,ActiveClaim claim) {}
-
-	private static final class ActiveClaim implements Claim {
-		private final AtomicReference<Object> state;
-		private final Thread owner=Thread.currentThread();
-		/** Held by the owner until release, purely so that other threads can wait on it. */
-		private final ReentrantLock released=new ReentrantLock();
-
-		ActiveClaim(AtomicReference<Object> state) {
-			this.state=state;
-			released.lock();
-		}
+	/**
+	 * The initial marker doubles as the owner's release handle. Only a contender
+	 * installs a latch, using the same CAS as release so no wakeup can be lost.
+	 */
+	private record Claimed(Object value,Thread owner,AtomicReference<Object> state,CountDownLatch released) implements Claim {
 
 		boolean isOwnedByCaller() {
 			return Thread.currentThread()==owner;
 		}
 
-		// A claim reserves the value. Equal replacements, including persistence,
-		// can proceed even while another thread holds the claim.
-		boolean blocks(Object held,Object next) {
-			return !isOwnedByCaller() && !Utils.equals(held,next);
+		// Owner edits and equal replacements by persistence must carry any waiters forward.
+		Claimed withValue(Object next) {
+			return new Claimed(next,owner,state,released);
 		}
 
 		void awaitRelease() {
-			released.lock();
-			released.unlock();
+			CountDownLatch latch=released;
+			if (latch==null) {
+				latch=new CountDownLatch(1);
+				// Release, a new value or another waiter won. Retry from the current state.
+				if (!state.compareAndSet(this,new Claimed(value,owner,state,latch))) return;
+			}
+			boolean interrupted=false;
+			for (;;) {
+				try {
+					latch.await();
+					break;
+				} catch (InterruptedException e) {
+					interrupted=true;
+				}
+			}
+			if (interrupted) Thread.currentThread().interrupt();
 		}
 
 		@Override
 		public void close() {
 			for (;;) {
 				Claimed current=(Claimed)state.get();
-				if (state.compareAndSet(current,current.value)) break;
+				if (!state.compareAndSet(current,current.value)) continue;
+				if (current.released!=null) current.released.countDown();
+				return;
 			}
-			released.unlock();
 		}
 	}
 }

@@ -6,10 +6,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.calcite.DataContext;
 import org.apache.calcite.schema.Table;
 import org.apache.calcite.schema.impl.AbstractSchema;
 
 import convex.db.calcite.ConvexSchema;
+import convex.db.calcite.ConvexSchemaFactory;
 import convex.db.lattice.TableView;
 
 /**
@@ -41,8 +43,9 @@ public class PgCatalogSchema extends AbstractSchema {
 	}
 
 	/** All virtual catalogues enumerate the same names in the same order, with no shared counters. */
-	static List<Relation> relations(ConvexSchema schema) {
+	static List<Relation> relations(DataContext context, ConvexSchema schema) {
 		if (schema == null) return List.of();
+		if (context != null) schema = ConvexSchemaFactory.getSchema(context, schema.getName());
 		var view = schema.getView();
 		String[] names = view.getTableNames().clone();
 		Arrays.sort(names);

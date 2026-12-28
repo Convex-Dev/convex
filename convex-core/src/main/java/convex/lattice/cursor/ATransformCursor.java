@@ -2,7 +2,6 @@ package convex.lattice.cursor;
 
 import java.io.IOException;
 import java.util.Objects;
-import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
@@ -72,11 +71,21 @@ public abstract class ATransformCursor<V extends ACell,S extends ACell> extends 
 
 	@Override protected Object readValue() { return fromSource(base.readValue()); }
 
-	@Override Watch onChange(BiConsumer<Object,Object> callback) {
-		return base.onChange((before,after) -> {
-			if (before!=after) callback.accept(fromSource(before),fromSource(after));
-		});
+	@Override Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) {
+		return base.onChange(WatchRoute.Step.project(this,route),delivery);
 	}
+
+	/** Views of the same key with the same binding identity must read identically. */
+	protected record WatchKey(ACell key,Object binding) {
+		public WatchKey { Objects.requireNonNull(binding); }
+	}
+
+	/**
+	 * The one map key this view reads, or null for a general projection.
+	 * Use this cursor as the binding unless several views share a read policy.
+	 * A key lets watches skip unrelated edits without bypassing validation.
+	 */
+	protected WatchKey watchKey() { return null; }
 
 	@SuppressWarnings("unchecked")
 	Object fromSource(Object stored) {

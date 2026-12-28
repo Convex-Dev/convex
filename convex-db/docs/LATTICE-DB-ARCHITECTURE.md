@@ -81,8 +81,12 @@ state format, merge policy and transaction scope.
 
 Calcite resolves the table again on execution and checks the binding before
 reading it. Keep caller visibility and transaction state out of the plan.
-Scans, lookups and counts must agree for the same view. An application that
-needs one snapshot across multiple tables supplies views over that snapshot.
+Scans, lookups and counts must agree for the same view. For a standard database
+Calcite uses `SQLDatabase.snapshot()` to capture the mounted database once per
+query execution. This shares the immutable database value without copying rows
+or taking a writer claim. The snapshot is read-only and holds no signing key.
+An application mounting a custom view controls its own read scope and supplies
+views over one snapshot when it needs consistency across multiple tables.
 See [custom JDBC views](JDBC.md#custom-database-views) for mounting examples.
 
 The standard database implements `TransactionalComponent`. Both transaction
@@ -238,6 +242,14 @@ before a `DROP TABLE` therefore never return when the writer supplies strictly
 increasing stamps, even if a copy missed the drop and the table was created again. `DROP TABLE`
 writes only the tombstone: a dropped table holds just the rows written after it was
 dropped, which no reader sees.
+
+When two whole tables merge, `RowLWW` adjusts each stored live count for rows
+that became live or stopped being live relative to that table. If the results
+disagree or either count is missing, it recounts the merged rows, excluding
+tombstones. This repairs a single stale count while skipping shared branches
+when counts agree. Two counts with the same error can still agree. A delivery
+of individual rows adjusts only the held count. Readers count live rows when
+the count is absent, as required by [CAD039](https://docs.convex.world/docs/cad/convex_sql).
 
 A table entry without a `ctime` carries only rows, from a delivery below the entry: its
 rows merge into a table that exists, live or dropped, as those of a whole entry would,

@@ -261,12 +261,22 @@ public abstract class ALatticeComponent<V extends ACell> {
 	}
 
 	/**
-	 * Observe changes to this working view, including edits through other bindings
+	 * Experimental. Observe changes to this working view, including edits through other bindings
 	 * and ancestor replacements. By default delegates to {@link #getWatcher()}.
 	 * See {@link Watcher#watch} for delivery semantics.
 	 */
 	public Watch watch(BiConsumer<? super ALatticeComponent<V>,? super ALatticeComponent<V>> callback) {
 		return getWatcher().watch(callback);
+	}
+
+	/**
+	 * Experimental. Like {@link #watch}, with automatic removal when the returned handle
+	 * becomes unreachable. Keep the handle for as long as the callback is
+	 * needed. Delegates to the weak registration of {@link #getWatcher()}.
+	 * See {@link Watcher#watchWeak} for lifetime and cleanup semantics.
+	 */
+	public Watch watchWeak(BiConsumer<? super ALatticeComponent<V>,? super ALatticeComponent<V>> callback) {
+		return getWatcher().watchWeak(callback);
 	}
 
 	/**

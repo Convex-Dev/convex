@@ -20,13 +20,24 @@ import convex.lattice.Watch;
 public abstract class AForkableCursor<V extends ACell> extends ACursor<V> {
 
 	/**
-	 * Observe committed changes at this location synchronously, without an
+	 * Experimental. Observe committed changes at this location synchronously, without an
 	 * initial read. Both snapshots come from the same successful installation.
 	 * @throws UnsupportedOperationException if this cursor has no observable root
 	 */
 	public final Watch watch(BiConsumer<ImmutableCursor<V>,ImmutableCursor<V>> callback) {
+		var delivery=delivery(callback);
+		return onChange(new WatchRoute.Listener(delivery),delivery);
+	}
+
+	/** Experimental. Observe while the returned handle is reachable. Close for immediate removal. */
+	public final Watch watchWeak(BiConsumer<ImmutableCursor<V>,ImmutableCursor<V>> callback) {
+		var delivery=delivery(callback);
+		return Watch.<Object>weak(listener -> onChange(new WatchRoute.Listener(listener),delivery),delivery);
+	}
+
+	private WatchRoute.Delivery delivery(BiConsumer<ImmutableCursor<V>,ImmutableCursor<V>> callback) {
 		Objects.requireNonNull(callback);
-		return onChange((before,after) -> {
+		return new WatchRoute.Delivery((before,after) -> {
 			if (!Objects.equals(before,after)) callback.accept(new ImmutableCursor<>(before),new ImmutableCursor<>(after));
 		});
 	}

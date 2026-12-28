@@ -232,6 +232,12 @@ public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, AC
 		return new SQLDatabase(cursor, name, null, null, null, policy, clock);
 	}
 
+	/** Capture the current database value in one read, without signing or publication authority. */
+	@Override
+	public SQLDatabase snapshot() {
+		return rebind(storage.snapshot()).readOnly();
+	}
+
 	/**
 	 * Creates a forked copy of this database for transaction isolation.
 	 * The fork reads from a snapshot at fork time; writes accumulate locally.

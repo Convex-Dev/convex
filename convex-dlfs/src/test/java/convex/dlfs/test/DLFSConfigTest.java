@@ -92,6 +92,15 @@ public class DLFSConfigTest {
 	}
 
 	@Test
+	public void testHTTPWatchIsOffUnlessEnabled() {
+		assertFalse(DLFSConfig.create().isHTTPWatchEnabled());
+		assertFalse(DLFSConfig.parse("{http:{port:0}}").isHTTPWatchEnabled());
+		assertFalse(DLFSConfig.parse("{http:{watch:false}}").isHTTPWatchEnabled());
+		assertTrue(DLFSConfig.parse("{http:{watch:true}}").isHTTPWatchEnabled());
+		assertThrows(IllegalArgumentException.class,() -> DLFSConfig.parse("{http:{watch:'true'}}").validate());
+	}
+
+	@Test
 	public void testPublicUnauthenticatedHTTPRequiresAcknowledgement() {
 		DLFSConfig rejected=DLFSConfig.parse("{http:{bind:'0.0.0.0'}}");
 		assertThrows(IllegalArgumentException.class,rejected::validate);

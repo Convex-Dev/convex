@@ -72,10 +72,10 @@ public interface DLFSEntry {
 	static DLFSSnapshot file(ABlob bytes,CVMLong time) {
 		Objects.requireNonNull(bytes);
 		Objects.requireNonNull(time);
-		return new DLFSSnapshot() {
-			@Override public ABlob data() { return bytes; }
-			@Override public CVMLong modified() { return time; }
-		};
+		// Projections may recreate this wrapper on every read. Compare by
+		// value so an unrelated edit does not signal a change to this file.
+		record File(ABlob data,CVMLong modified) implements DLFSSnapshot {}
+		return new File(bytes,time);
 	}
 
 	/**

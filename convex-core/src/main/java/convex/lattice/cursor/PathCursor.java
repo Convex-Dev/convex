@@ -10,6 +10,7 @@ import convex.core.data.SignedData;
 import convex.core.lang.RT;
 import convex.core.util.Utils;
 import convex.lattice.PathWriteException;
+import convex.lattice.Watch;
 
 /**
  * A cursor that navigates to a path within a base cursor's value.
@@ -43,6 +44,15 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 
 	public static <T extends ACell,V extends ACell> PathCursor<T> create(ACursor<V> base,ACell[] path) {
 		return new PathCursor<>(base,path);
+	}
+
+	@Override Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) {
+		// Subclasses can restrict containers or supply their own read semantics.
+		if (getClass()!=PathCursor.class) return super.onChange(route,delivery);
+		for (int i=path.length-1;i>=0;i--) {
+			route=WatchRoute.Step.path(path[i],route);
+		}
+		return base.onChange(route,delivery);
 	}
 
 	@Override protected boolean matches(ACell actual,ACell expected) {

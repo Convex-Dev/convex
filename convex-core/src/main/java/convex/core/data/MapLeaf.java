@@ -586,6 +586,26 @@ public class MapLeaf<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		return Maps.createWithShift(shift, results);
 	}
 	
+	/** Merge the sorted runs. Reject unselected keys before comparing potentially large values. */
+	void visitLeafChanges(MapLeaf<K,V> after,AHashMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		int i=0,j=0;
+		while (i<count || j<after.count) {
+			MapEntry<K,V> a=i<count?entries[i]:null;
+			MapEntry<K,V> b=j<after.count?after.entries[j]:null;
+			if (a==b) {
+				i++;
+				j++;
+				continue;
+			}
+			int cmp=a==null?1:b==null?-1:a.compareTo(b);
+			if (cmp<=0) i++; else a=null;
+			if (cmp>=0) j++; else b=null;
+			if (cmp==0 && a.getValueRef()==b.getValueRef()) continue;
+			if (selection!=null && !selection.containsKeyRef((a==null?b:a).getRef(0))) continue;
+			if (cmp!=0 || !a.equals(b)) visitor.accept(a,b);
+		}
+	}
+
 	/** Merge three sorted runs. Allocate output only at the first deviation from dest. */
 	@SuppressWarnings("unchecked")
 	static <K extends ACell,V extends ACell> AHashMap<K,V> mergeThree(MapLeaf<K,V> base,MapLeaf<K,V> own,

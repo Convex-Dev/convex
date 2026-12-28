@@ -2,6 +2,7 @@ package convex.lattice.cursor;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.Duration;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -133,7 +134,11 @@ class RootClaimTest {
 
 	/** Waits until a thread is parked, as one waiting for a claim is, or has finished. */
 	private static void awaitParked(Thread thread) {
-		while (thread.isAlive() && thread.getState()!=Thread.State.WAITING) Thread.onSpinWait();
+		long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+		while (thread.isAlive() && thread.getState()!=Thread.State.WAITING) {
+			if (System.nanoTime()-deadline>=0) fail("Writer did not park");
+			Thread.onSpinWait();
+		}
 	}
 
 	@SuppressWarnings("unchecked")
@@ -175,6 +180,36 @@ class RootClaimTest {
 			assertFalse(root.compareAndSet(held,null));
 		}
 		assertSame(copy,root.get());
+	}
+
+	@Test void waitersSurviveEqualReplacementAndOwnerEditsUntilRelease() throws Exception {
+		var root=Root.create(CVMLong.ZERO);
+		var interrupted=new AtomicBoolean();
+		Thread writer,claimant;
+		try (var other=Executors.newVirtualThreadPerTaskExecutor(); var claim=root.claim()) {
+			writer=Thread.ofVirtual().start(() -> {
+				Thread.currentThread().interrupt();
+				root.update(v -> CVMLong.create(v.longValue()+1));
+				interrupted.set(Thread.currentThread().isInterrupted());
+			});
+			awaitParked(writer);
+			assertTrue(writer.isAlive());
+			var copy=new CVMLong(0);
+			complete(other.submit(() -> root.set(copy)));
+			assertSame(copy,root.get());
+			claimant=Thread.ofVirtual().start(() -> {
+				try (var inner=root.claim()) {
+					root.update(v -> CVMLong.create(v.longValue()+10));
+				}
+			});
+			awaitParked(claimant);
+			assertTrue(claimant.isAlive());
+			root.set(CVMLong.TWO);
+		}
+		assertTrue(writer.join(Duration.ofSeconds(5)));
+		assertTrue(claimant.join(Duration.ofSeconds(5)));
+		assertTrue(interrupted.get(),"Waiting must preserve interrupt status");
+		assertEquals(CVMLong.create(13),root.get());
 	}
 
 	@Test void anEqualValueDoesNotWaitAndIsTheValueKept() {

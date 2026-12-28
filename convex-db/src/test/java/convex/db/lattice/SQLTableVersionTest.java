@@ -50,6 +50,21 @@ public class SQLTableVersionTest {
 	}
 
 	@Test
+	public void testMissingCountExcludesTombstones() {
+		var tables = schemaWith("t", SQLTable.createState(SCHEMA, CVMLong.ONE));
+		tables.insert("t", 1L, "one");
+		tables.insert("t", 2L, "two");
+		tables.deleteByKey("t", CVMLong.ONE);
+		var legacy = tables.getTable("t").getState().slice(0, SQLTable.POS_LIVE_COUNT);
+		var restored = schemaWith("t", legacy);
+		assertEquals(1, restored.getTable("t").getRowCount());
+		assertEquals(1, restored.getTableView("t").getRowCount());
+		assertEquals(CVMLong.ONE, RowLWW.mergeTable(legacy, legacy).get(SQLTable.POS_LIVE_COUNT));
+		restored.insert("t", 3L, "three");
+		assertEquals(2, restored.getTable("t").getRowCount());
+	}
+
+	@Test
 	public void testMergeTakesSchemaWinnersVersion() {
 		AVector<ACell> earlier0 = SQLTable.createState(SCHEMA, CVMLong.create(1));
 		AVector<ACell> version1 = withVersion(SQLTable.createState(SCHEMA, CVMLong.create(2)), 1);
