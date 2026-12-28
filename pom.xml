@@ -210,6 +210,27 @@
 		
 		<pluginManagement>
 			<plugins>
+				<!-- Modules using ExpectedLogs opt in with the test-logging goals. -->
+				<plugin>
+					<groupId>org.codehaus.mojo</groupId>
+					<artifactId>build-helper-maven-plugin</artifactId>
+					<version>3.8.0</version>
+					<executions>
+						<execution>
+							<id>test-logging</id>
+							<configuration>
+								<sources>
+									<source>${project.basedir}/../test-support/java</source>
+								</sources>
+								<resources>
+									<resource>
+										<directory>${project.basedir}/../test-support/resources</directory>
+									</resource>
+								</resources>
+							</configuration>
+						</execution>
+					</executions>
+				</plugin>
 				<plugin>
 					<groupId>org.apache.maven.plugins</groupId>
 					<artifactId>maven-jar-plugin</artifactId>

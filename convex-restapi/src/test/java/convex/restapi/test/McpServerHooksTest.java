@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.Test;
+import org.slf4j.event.Level;
 
 import convex.core.data.ACell;
 import convex.core.data.AMap;
@@ -23,6 +24,7 @@ import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.lang.RT;
 import convex.core.util.JSON;
+import convex.peer.ExpectedLogs;
 import convex.restapi.mcp.McpProtocol;
 import convex.restapi.mcp.McpServer;
 import io.javalin.Javalin;
@@ -49,12 +51,18 @@ public class McpServerHooksTest {
 	private static class HookedMcp extends McpServer {
 		final List<String> notified=new CopyOnWriteArrayList<>();
 		final Stream stream;
+		final IllegalStateException failure;
 		/** The result Javalin would write after the handler, seen by an after-handler. */
 		volatile String resultAfterHandler;
 
 		HookedMcp(Stream stream) {
 			super(Maps.of("name","hooks","version","1"));
 			this.stream=stream;
+			this.failure=switch (stream) {
+				case FAIL_BEFORE -> new IllegalStateException("failed before answering");
+				case FAIL_AFTER -> new IllegalStateException("failed after streaming");
+				case COMPLETE -> null;
+			};
 		}
 
 		@Override
@@ -63,7 +71,7 @@ public class McpServerHooksTest {
 				super.handleRequest(ctx,request);
 				return;
 			}
-			if (stream==Stream.FAIL_BEFORE) throw new IllegalStateException("failed before answering");
+			if (stream==Stream.FAIL_BEFORE) throw failure;
 			ACell id=request.get(McpProtocol.FIELD_ID);
 			StringBuilder events=new StringBuilder();
 			McpProtocol.appendSseEvent(events,Maps.of("jsonrpc","2.0","method","notifications/progress"));
@@ -73,7 +81,7 @@ public class McpServerHooksTest {
 			} catch (IOException e) {
 				return; // the client has gone
 			}
-			if (stream==Stream.FAIL_AFTER) throw new IllegalStateException("failed after streaming");
+			if (stream==Stream.FAIL_AFTER) throw failure;
 		}
 
 		@Override
@@ -160,8 +168,9 @@ public class McpServerHooksTest {
 	public void testFailureBeforeAnsweringIsAnInternalError() throws Exception {
 		HookedMcp mcp=new HookedMcp(Stream.FAIL_BEFORE);
 		Javalin app=start(mcp);
-		try {
+		try (var logs=ExpectedLogs.carrying(mcp.failure).open()) {
 			HttpResponse<String> response=post(app,CALL,JSON_OR_SSE);
+			logs.assertLogged(Level.WARN,mcp.failure);
 			AMap<ACell,ACell> reply=JSON.parse(response.body());
 			AMap<ACell,ACell> error=RT.ensureMap(reply.get(Strings.create("error")));
 			assertNotNull(error);
@@ -175,8 +184,9 @@ public class McpServerHooksTest {
 	public void testFailureAfterStreamingAddsNothing() throws Exception {
 		HookedMcp mcp=new HookedMcp(Stream.FAIL_AFTER);
 		Javalin app=start(mcp);
-		try {
+		try (var logs=ExpectedLogs.carrying(mcp.failure).open()) {
 			HttpResponse<String> response=post(app,CALL,JSON_OR_SSE);
+			logs.assertLogged(Level.WARN,mcp.failure);
 			assertEquals(200,response.statusCode());
 			assertTrue(contentType(response).startsWith(SSE));
 			assertEquals(2,events(response.body()).size());
