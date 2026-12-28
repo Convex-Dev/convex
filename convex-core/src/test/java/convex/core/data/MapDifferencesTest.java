@@ -245,6 +245,52 @@ class MapDifferencesTest {
 		assertEquals(expected,seen.size());
 	}
 
+	@ParameterizedTest @ValueSource(booleans={false,true})
+	@SuppressWarnings({"rawtypes","unchecked"})
+	void selectedDescentRevealsPrefixEvenOnAMiss(boolean index) {
+		var data=empty(index);
+		for (int i=0;data.count()<1024;i++) {
+			var key=Blob.wrap(index?new byte[]{0x10,(byte)i,(byte)(i>>>8)}
+					:new byte[]{(byte)(i>>>16),(byte)(i>>>8),(byte)i});
+			if (index || key.getHash().getHexDigit(0)==1) data=data.assoc(key,ONE);
+		}
+		var key=data.entryAt(1023).getKey();
+		// The first selected key misses but routes to the edited leaf. The last
+		// selection branch can then be ruled out by the actual data prefix.
+		Blob miss=Blob.fromHex("00ff03"),last=Blob.fromHex("ffff03");
+		if (!index) {
+			for (int i=0;i<65536;i++) {
+				var candidate=Blob.wrap(new byte[]{(byte)(i>>>8),(byte)i});
+				var hash=candidate.getHash();
+				if (hash.getHexDigit(0)==15) last=candidate;
+				if (hash.getHexDigit(0)==0 && hash.getHexDigit(1)==key.getHash().getHexDigit(1)
+						&& hash.getHexDigit(2)==key.getHash().getHexDigit(2)) miss=candidate;
+				if (last.getHash().getHexDigit(0)==15 && miss.count()==2) break;
+			}
+			assertEquals(0,miss.getHash().getHexDigit(0));
+			assertEquals(15,last.getHash().getHexDigit(0));
+		}
+		var reads=new Reads();
+		var selectedReads=new Reads();
+		AMap<ABlobLike<?>,ACell> before=data.updateRefs(reads);
+		AMap<ABlobLike<?>,ACell> after=data.assoc(key,TWO).updateRefs(reads);
+		if (index) {
+			before=Index.unsafeCreate(2,null,(Ref[])before.getChildRefs(),0xffff,data.count());
+			after=Index.unsafeCreate(2,null,(Ref[])after.getChildRefs(),0xffff,data.count());
+		}
+		for (boolean withMiss:new boolean[]{false,true}) {
+			var selection=data.assoc(last,null);
+			if (withMiss) selection=selection.assoc(miss,null);
+			selection=selection.updateRefs(selectedReads);
+			selectedReads.count=reads.count=0;
+			var seen=new ArrayList<ACell>();
+			before.visitDifferences(after,selection,(a,b)->seen.add(b.getKey()));
+			assertEquals(List.of(key),seen);
+			assertEquals(withMiss?2:1,selectedReads.count);
+			assertEquals(withMiss?4:2,reads.count);
+		}
+	}
+
 	@Test void deepCombDoesNotReplayOrSwallowCallbackErrors() {
 		var keys=new ArrayList<Blob>();
 		keys.add(Blob.wrap(new byte[255]));

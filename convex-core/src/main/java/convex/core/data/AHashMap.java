@@ -81,7 +81,7 @@ public abstract class AHashMap<K extends ACell, V extends ACell> extends AMap<K,
 		}
 		Objects.requireNonNull(visitor);
 		if ((selection!=null && selection.isEmpty()) || sameRoot(next)) return;
-		MapTree.visitChanges(this,next,(AHashMap<?,?>)selection,visitor);
+		MapTree.visitChanges(this,next,(AHashMap<?,?>)selection,visitor,null);
 	}
 
 	@Override

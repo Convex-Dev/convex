@@ -1558,7 +1558,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 		}
 		Objects.requireNonNull(visitor);
 		if ((selection!=null && selection.isEmpty()) || sameRoot(next)) return;
-		visitChanges(this,next,(Index<?,?>)selection,visitor,0,0);
+		visitChanges(this,next,(Index<?,?>)selection,visitor,0,0,null);
 	}
 
 	/** Only needed below the recursive depth limit. Keep child refs lazy until their turn. */
@@ -1566,36 +1566,44 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 			Ref<? extends Index<?,?>> selection,long split,Pending<K,V> rest) {}
 
 	private static <K extends ABlobLike<?>,V extends ACell> void visitChanges(Index<K,V> before,Index<K,V> after,
-			Index<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,long prefix,int level) {
+			Index<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,long prefix,int level,Prefixes prefixes) {
 		Pending<K,V> pending=null;
 		for (;;) {
+			if (prefixes!=null) {
+				if (before.entry!=null && before.entry.getKeyRef().isDirect()) prefixes.before=before.entry.getKey();
+				if (after.entry!=null && after.entry.getKeyRef().isDirect()) prefixes.after=after.entry.getKey();
+			}
 			long split=Math.min(before.branchDepth(),after.branchDepth());
 			if (selection!=null) split=Math.min(split,selection.branchDepth());
 			if (split<prefix) throw new IllegalArgumentException("Non-increasing Index depth");
-			// A compressed node need not store its prefix. Don't fetch a potentially
-			// unselected first child just to determine an earlier routing digit.
-			if (selection!=null && (selection.count==1 || before.lazyPrefix(split) || after.lazyPrefix(split))) {
-				for (long i=0;i<selection.count;i++) visitKey(before,after,selection.entryAt(i).getKey(),visitor);
-			} else {
-				MapEntry<K,V> a=before.getDepth()==split?before.entry:null;
-				MapEntry<K,V> b=after.getDepth()==split?after.entry:null;
-				if (selection==null || (selection.getDepth()==split && selection.entry!=null)) {
-					visitSlot(a,b,selection==null?null:selection.entry,visitor);
-				}
-				int am=before.maskAt(split),bm=after.maskAt(split);
-				int sm=selection==null?0xffff:selection.maskAt(split);
-				for (int bits=(am|bm)&sm;bits!=0;bits&=bits-1) {
-					int digit=Integer.numberOfTrailingZeros(bits);
-					var left=before.part(split,am,digit);
-					var right=after.part(split,bm,digit);
-					if (sameBranch(left,right)) continue;
-					var keys=selection==null?null:selection.part(split,sm,digit);
-					if (level<64) {
-						visitChanges(left==null?none():left.getValue(),right==null?none():right.getValue(),
-								keys==null?null:keys.getValue(),visitor,split+1,level+1);
-					} else {
-						pending=new Pending<>(left,right,keys,split,pending);
+			MapEntry<K,V> a=before.getDepth()==split?before.entry:null;
+			MapEntry<K,V> b=after.getDepth()==split?after.entry:null;
+			if (selection==null || (selection.getDepth()==split && selection.entry!=null)) {
+				visitSlot(a,b,selection==null?null:selection.entry,visitor);
+			}
+			int sm=selection==null?0xffff:selection.maskAt(split);
+			int am=sm==0?0:before.visitMask(split,selection),bm=sm==0?0:after.visitMask(split,selection);
+			int bits=sm & (am|bm);
+			boolean learn=(am|bm)<0 && Integer.bitCount(bits)>1 && level<64;
+			if (learn && prefixes==null) prefixes=new Prefixes();
+			while (bits!=0) {
+				int digit=Integer.numberOfTrailingZeros(bits);
+				bits&=bits-1;
+				var left=before.part(split,am,digit);
+				var right=after.part(split,bm,digit);
+				if (sameBranch(left,right)) continue;
+				var keys=selection==null?null:selection.part(split,sm,digit);
+				if (level<64) {
+					if (learn) prefixes.before=prefixes.after=null;
+					visitChanges(left==null?none():left.getValue(),right==null?none():right.getValue(),
+							keys==null?null:keys.getValue(),visitor,split+1,level+1,prefixes);
+					if (learn) {
+						if (am<0 && prefixes.before!=null) am=1<<prefixes.before.getHexDigit(split);
+						if (bm<0 && prefixes.after!=null) bm=1<<prefixes.after.getHexDigit(split);
+						bits&=am|bm;
 					}
+				} else {
+					pending=new Pending<>(left,right,keys,split,pending);
 				}
 			}
 			if (pending==null) return;
@@ -1607,15 +1615,9 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 		}
 	}
 
-	private boolean lazyPrefix(long split) {
-		if (getDepth()<=split) return false;
-		Index<?,?> node=this;
-		while (node.entry==null && node.cachedPrefix==null && node.children.length>0) {
-			var first=node.children[0];
-			if (!first.isDirect()) return true;
-			node=first.getValue();
-		}
-		return false;
+	private int visitMask(long split,Index<?,?> selection) {
+		if (selection!=null && getDepth()>split && entry==null && cachedPrefix==null) return -1;
+		return maskAt(split);
 	}
 
 	/** Equal depths can hide different compressed prefixes. Check complete logical keys here. */
@@ -1631,28 +1633,6 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 			visitor.accept(null,b);
 			return;
 		}
-		if (!Utils.equals(a,b)) visitor.accept(a,b);
-	}
-
-	/** A single selected slot supplies every routing digit, even across a prefix split. */
-	private static <K extends ABlobLike<?>,V extends ACell> void visitKey(Index<K,V> before,Index<K,V> after,
-			ABlobLike<?> key,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
-		long length=effectiveLength(key);
-		long prefix=0;
-		while (!before.isEmpty() && !after.isEmpty()) {
-			long split=Math.min(before.getDepth(),after.getDepth());
-			if (split<prefix) throw new IllegalArgumentException("Non-increasing Index depth");
-			if (split>=length) break;
-			int digit=key.getHexDigit(split);
-			Ref<Index<K,V>> a=before.getDepth()==split?before.getChildRef(digit):before.getRef();
-			Ref<Index<K,V>> b=after.getDepth()==split?after.getChildRef(digit):after.getRef();
-			if (sameBranch(a,b)) return;
-			before=a==null?none():a.getValue();
-			after=b==null?none():b.getValue();
-			prefix=split+1;
-		}
-		var a=before.getEntry(key);
-		var b=after.getEntry(key);
 		if (!Utils.equals(a,b)) visitor.accept(a,b);
 	}
 
