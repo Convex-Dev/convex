@@ -16,7 +16,7 @@ import convex.lattice.cursor.AForkableCursor;
 public interface Watcher<T extends ALatticeComponent<?>> {
 
 	/**
-	 * Calls the observer with read-only snapshots before and after each change,
+	 * Experimental. Calls the observer with read-only snapshots before and after each change,
 	 * including creation and removal. There is no initial call. A stored nil is
 	 * present, and an equal replacement is silent. The default watcher keeps
 	 * the callback registered until close, even if the handle is discarded.

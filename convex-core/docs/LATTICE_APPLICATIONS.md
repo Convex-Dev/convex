@@ -553,6 +553,8 @@ See [fixed snapshots](LATTICE_CURSOR_DESIGN.md#fixed-snapshots).
 
 ### Watching local changes
 
+Watches are experimental, both `watch` and `watchWeak`, on components and cursors.
+
 Use `component.watch(callback)` to follow a working location until you close
 the returned `Watch`. For example, a watch on a fork sees its private edits.
 The destination sees only the result published by `sync()`.
@@ -582,8 +584,8 @@ exception leaves the commit intact and other watches active. Closing a watch
 is idempotent and allows an in-progress dispatch to finish.
 
 An ordinary `watch` keeps the callback active even if you discard its handle.
-For a subscription that should end with its owner, store the result of the
-experimental `watchWeak` on that owner. For example, a view can hold a field like this
+For a subscription that should end with its owner, store the result of
+`watchWeak` on that owner. For example, a view can hold a field like this
 and close it when the view is disposed.
 
 ```java

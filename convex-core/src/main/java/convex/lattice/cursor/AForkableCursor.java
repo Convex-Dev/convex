@@ -20,7 +20,7 @@ import convex.lattice.Watch;
 public abstract class AForkableCursor<V extends ACell> extends ACursor<V> {
 
 	/**
-	 * Observe committed changes at this location synchronously, without an
+	 * Experimental. Observe committed changes at this location synchronously, without an
 	 * initial read. Both snapshots come from the same successful installation.
 	 * @throws UnsupportedOperationException if this cursor has no observable root
 	 */

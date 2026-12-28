@@ -261,7 +261,7 @@ public abstract class ALatticeComponent<V extends ACell> {
 	}
 
 	/**
-	 * Observe changes to this working view, including edits through other bindings
+	 * Experimental. Observe changes to this working view, including edits through other bindings
 	 * and ancestor replacements. By default delegates to {@link #getWatcher()}.
 	 * See {@link Watcher#watch} for delivery semantics.
 	 */

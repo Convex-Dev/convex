@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Give lattice applications snapshots, timestamped publication, lazy cursors, shared regions and reusable component tests. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
 - Edit custom DLFS drives through Java NIO. ([Custom drives](convex-dlfs/docs/DLFS_DESIGN.md#custom-drives-and-java-nio))
 - Experimental: watch DLFS directories from Java, or over HTTP if you enable it. ([Directory watches](convex-dlfs/docs/DLFS_DESIGN.md#directory-watches))
-- Watch a lattice component for local changes, or a host for saved ones. ([Watching changes](convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes))
+- Experimental: watch a lattice component for local changes, or a host for saved ones. ([Watching changes](convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes))
 - Experimental: watch a lattice component until the owner of the watch is discarded. ([Watching changes](convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes))
 - Experimental: keep a history of a lattice component, look up earlier versions by time and branch from them. ([Keeping history](convex-core/docs/LATTICE_APPLICATIONS.md#keeping-history))
 - Experimental: browse trusted local Git repositories and prepare private DLFS working copies with the new convex-git module. ([Convex Git](convex-git/README.md))
@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Keep concurrent lattice edits, deletions and queue entries intact when forks and transactions publish. ([Publication](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
 - Keep SQL updates and JDBC transactions consistent across duplicate keys, key moves and schema changes. ([Transactions](convex-db/docs/JDBC.md#transaction-support))
+- Read each SQL query from one snapshot of the database, even while other connections write. ([Transactions](convex-db/docs/JDBC.md#transaction-support))
 - Report JDBC transaction support and PostgreSQL catalogue details accurately.
 - Check SQL values against their column types when rows are written and read. ([SQL types](convex-db/docs/SQL-TYPES.md))
 - Improve DLFS path matching, and moves and copies from read-only drives. ([Path lookup](convex-dlfs/docs/DLFS_DESIGN.md#path-lookup))
