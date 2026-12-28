@@ -145,18 +145,21 @@ public class RowLWW {
 			mergedRows = null; // a tombstone holding no rows keeps its form
 		}
 
-		// Compute live count for merged result
+		// RowLWW retains deletion tombstones, so the index size includes dead rows.
+		// A single writer that removes deleted keys can use the index size directly.
+		// Adjusting a stored count assumes it was accurate. Only a recount can repair a stale count.
 		long liveCount;
-		if (mergedRows == rowsA) {
+		if (mergedRows == null || mergedRows.isEmpty()) {
+			liveCount = 0;
+		} else if (mergedRows == rowsA) {
 			liveCount = SQLTable.getLiveCount(own);
 		} else if (mergedRows == rowsB) {
 			liveCount = SQLTable.getLiveCount(other);
-		} else if (timeB == null && hasLiveCount(own)) {
-			// Delivered rows only: adjust the count held without reading the rest of the table
-			liveCount = SQLTable.getLiveCount(own) + liveChange(rowsA, mergedRows, rowsB);
 		} else {
-			// Rows actually merged — recompute
-			liveCount = SQLTable.computeLiveCount(mergedRows);
+			// Only a whole entry can remove held rows outside the delivery via its ctime.
+			CVMLong held = SQLTable.storedLiveCount(own);
+			liveCount = held == null ? SQLTable.computeLiveCount(mergedRows)
+				: held.longValue() + liveChange(rowsA, mergedRows, timeB == null ? rowsB : null);
 		}
 
 		// The schema winner's version. On a tie of timestamp and schema the higher version
@@ -209,20 +212,14 @@ public class RowLWW {
 		return (otherTime == null) ? base.merge(incoming, rule) : base.mergeDifferences(incoming, rule);
 	}
 
-	/** Whether an entry holds a live row count, which entries written before the field existed lack. */
-	private static boolean hasLiveCount(AVector<ACell> entry) {
-		return entry.count() > SQLTable.POS_LIVE_COUNT && entry.get(SQLTable.POS_LIVE_COUNT) instanceof CVMLong;
-	}
-
-	/** The change in live rows from merging {@code delivered} into {@code before}, giving {@code after}. */
+	/** Count only transitions into or out of a live row, optionally restricted to delivered keys. */
 	private static long liveChange(Index<ABlob, AVector<ACell>> before, Index<ABlob, AVector<ACell>> after,
 			Index<ABlob, AVector<ACell>> delivered) {
-		if (delivered == null) return 0;
+		if (before == null) before = Index.none();
 		long[] change = {0};
-		delivered.forEach((key, row) -> {
-			boolean was = (before != null) && SQLRow.isLive(before.get(key));
-			boolean is = (after != null) && SQLRow.isLive(after.get(key));
-			change[0] += (is ? 1 : 0) - (was ? 1 : 0);
+		before.visitDifferences(after, delivered, (oldRow, newRow) -> {
+			if (oldRow != null && SQLRow.isLive(oldRow.getValue())) change[0]--;
+			if (newRow != null && SQLRow.isLive(newRow.getValue())) change[0]++;
 		});
 		return change[0];
 	}

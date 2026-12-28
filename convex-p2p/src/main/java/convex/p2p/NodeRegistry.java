@@ -21,7 +21,6 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.lang.RT;
-import convex.core.util.MergeFunction;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -233,20 +232,14 @@ final class NodeRegistry extends P2PRegion {
 	 * Incoming records that differ from those held, keyed by node. The map comparison
 	 * skips branches the two registries share.
 	 */
-	@SuppressWarnings({"unchecked","rawtypes"})
 	private static List<Offer> differences(AHashMap<ACell,SignedData<ACell>> own,AHashMap<ACell,SignedData<ACell>> other) {
 		List<Offer> offers=new ArrayList<>();
-		((AHashMap)own).mergeDifferences(other,new MergeFunction<ACell>() {
-			@Override public ACell merge(ACell a,ACell b) {
-				throw new IllegalStateException("Registry merge requires the entry key");
-			}
-			@Override public ACell merge(Object key,ACell a,ACell b) {
-				if (b instanceof SignedData<?> incoming && !Cells.equals(a,b)) {
-					AccountKey node=(key instanceof ACell cell)?RT.ensureAccountKey(cell):null;
-					if (node!=null) offers.add(new Offer(node,(SignedData<ACell>)a,(SignedData<ACell>)incoming));
-				}
-				return a;
-			}
+		// Selecting incoming keys excludes records held only here.
+		own.visitDifferences(other,other,(held,incoming) -> {
+			ACell value=incoming.getValue();
+			if (!(value instanceof SignedData<?>)) return;
+			AccountKey node=RT.ensureAccountKey(incoming.getKey());
+			if (node!=null) offers.add(new Offer(node,held==null?null:held.getValue(),incoming.getValue()));
 		});
 		return offers;
 	}

@@ -746,24 +746,17 @@ public class VerifyNetworkUpgrade {
 		if (a == null) return "added";
 		if (b == null) return "removed";
 		StringBuilder sb = new StringBuilder();
-		int shown = 0;
-		long n = a.count();
-		for (long i = 0; i < n; i++) {
-			convex.core.data.MapEntry<Symbol, ACell> e = a.entryAt(i);
-			ACell other = b.get(e.getKey());
-			if (java.util.Objects.equals(e.getValue(), other)) continue;
-			if (shown++ >= 5) { sb.append(",..."); break; }
-			if (shown > 1) sb.append(",");
-			sb.append(e.getKey());
-		}
-		long nb = b.count();
-		for (long i = 0; (i < nb) && (shown < 5); i++) {
-			convex.core.data.MapEntry<Symbol, ACell> e = b.entryAt(i);
-			if (!a.containsKey(e.getKey())) {
-				if (shown++ > 0) sb.append(",");
-				sb.append("+").append(e.getKey());
+		int[] shown = {0};
+		a.visitDifferences(b, (before, after) -> {
+			if (shown[0] > 5) return;
+			if (shown[0]++ == 5) {
+				sb.append(",...");
+				return;
 			}
-		}
+			if (shown[0] > 1) sb.append(",");
+			if (before == null) sb.append("+").append(after.getKey());
+			else sb.append(before.getKey());
+		});
 		return sb.toString();
 	}
 

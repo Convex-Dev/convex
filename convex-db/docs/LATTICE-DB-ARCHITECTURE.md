@@ -239,6 +239,11 @@ increasing stamps, even if a copy missed the drop and the table was created agai
 writes only the tombstone: a dropped table holds just the rows written after it was
 dropped, which no reader sees.
 
+When rows merge, `RowLWW` adjusts the stored live count for rows that became live
+or stopped being live. Unchanged branches need no recount. For older entries
+without a count, readers count the live rows, excluding tombstones, as required by
+[CAD039](https://docs.convex.world/docs/cad/convex_sql).
+
 A table entry without a `ctime` carries only rows, from a delivery below the entry: its
 rows merge into a table that exists, live or dropped, as those of a whole entry would,
 and an absent table takes nothing. Merges that accept nothing create nothing: a

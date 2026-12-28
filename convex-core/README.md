@@ -49,6 +49,29 @@ ctx = ctx.eval(Reader.read("(+ 1 2 3)"));
 ACell result = ctx.getResult();  // Returns 6
 ```
 
+### Visiting map differences
+
+`AMap.visitDifferences` compares two hash maps or two indexes. Supply a third
+map of the same kind to restrict the visit to its keys. The selection's values
+are ignored, so the same selection can be reused across many snapshots.
+
+```java
+var before = Maps.of("a", 1L, "b", 2L);
+var after = Maps.of("a", 3L, "c", 4L);
+var selected = Maps.of("a", true, "b", true);
+
+before.visitDifferences(after, selected, (oldEntry, newEntry) -> {
+    // Reports the update to "a" and removal of "b" in unspecified order.
+    System.out.println(oldEntry + " -> " + newEntry);
+});
+```
+
+Omit `selected` to include the addition of `"c"`. A null entry means the key
+is absent. An entry holding nil is present. Each changed slot is reported once,
+including a change of stored Index key to an [alias](https://docs.convex.world/docs/cad/encoding)
+with the same value. Nested values are compared as a whole. The visitor runs
+synchronously and exceptions propagate without retry.
+
 ## Documentation
 
 - [Javadoc API Reference](https://javadoc.io/doc/world.convex/convex-core)
