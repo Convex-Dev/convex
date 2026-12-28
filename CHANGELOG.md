@@ -26,8 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Edit custom DLFS drives through Java NIO. ([Custom drives](convex-dlfs/docs/DLFS_DESIGN.md#custom-drives-and-java-nio))
 - Experimental: watch DLFS directories from Java, or over HTTP if you enable it. ([Directory watches](convex-dlfs/docs/DLFS_DESIGN.md#directory-watches))
 - Watch a lattice component for local changes, or a host for saved ones. ([Watching changes](convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes))
+- Experimental: watch a lattice component until the owner of the watch is discarded. ([Watching changes](convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes))
 - Experimental: keep a history of a lattice component, look up earlier versions by time and branch from them. ([Keeping history](convex-core/docs/LATTICE_APPLICATIONS.md#keeping-history))
 - Experimental: browse trusted local Git repositories and prepare private DLFS working copies with the new convex-git module. ([Convex Git](convex-git/README.md))
+- Compare two maps or indexes and visit only their differences, for every key or chosen ones. ([Map differences](convex-core/README.md#visiting-map-differences))
 - Read Convex Lisp from a stream one form at a time. ([#438](https://github.com/Convex-Dev/convex/issues/438))
 
 ### Changed
