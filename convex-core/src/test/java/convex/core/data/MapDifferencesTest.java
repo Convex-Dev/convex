@@ -235,7 +235,35 @@ class MapDifferencesTest {
 		var last=data.getRef(15);
 		AMap<ABlobLike<?>,ACell> cold=data.updateRefs(r->r==last?Ref.forHash(r.getHash(),NullStore.INSTANCE).markEmbedded(false):r);
 		if (index) cold=Index.unsafeCreate(1,null,(Ref[])cold.getChildRefs(),0xffff,cold.count());
-		empty(index).visitDifferences(cold,selection,(a,b)->fail());
+		// Exercise both sides of the hash-map leaf boundary, including a partial delivery.
+		for (int n:new int[]{1,15,16,32}) {
+			var pick=selection.slice(0,n);
+			empty(index).visitDifferences(cold,pick,(a,b)->fail());
+			var added=new HashSet<ACell>();
+			cold.visitDifferences(pick,pick,(a,b)->{
+				assertNull(a);
+				assertTrue(added.add(b.getKey()));
+			});
+			assertEquals(n,added.size());
+		}
+	}
+
+	@Test void sparseProbeSkipsAbsentAndSharedDigitsBeforeReadingThePrefix() {
+		AHashMap<Blob,ACell> data=Maps.empty();
+		Blob absent=null;
+		for (int i=0;data.count()<64 || absent==null;i++) {
+			var key=Blob.wrap(new byte[]{(byte)i,(byte)(i>>>8)});
+			var hash=key.getHash();
+			if (hash.getHexDigit(0)!=1) continue;
+			if (hash.getHexDigit(1)<2) data=data.assoc(key,ONE);
+			else absent=key;
+		}
+		assertEquals(2,data.getRefCount());
+		var first=data.getRef(0);
+		AHashMap<Blob,ACell> cold=data.updateRefs(r->r==first?Ref.forHash(r.getHash(),NullStore.INSTANCE).markEmbedded(false):r);
+		cold.visitDifferences(Maps.empty(),Maps.of(absent,null),(a,b)->fail());
+		var changed=data.assoc(data.entryAt(0).getKey(),TWO);
+		cold.visitDifferences(changed,Maps.of(data.entryAt(data.count()-1).getKey(),null),(a,b)->fail());
 	}
 
 	@ParameterizedTest @ValueSource(booleans={false,true})

@@ -816,7 +816,7 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 			return;
 		}
 		if (selection instanceof MapLeaf<?,?> keys) {
-			for (int i=0;i<keys.count;i++) visitKey(before,after,keys.entryAt(i).getKeyHash(),visitor);
+			for (int i=0;i<keys.count;i++) visitKey(before,after,keys.entryAt(i).getKeyHash(),prefix,visitor);
 			return;
 		}
 		int split=Math.min(branchAt(before),branchAt(after));
@@ -855,19 +855,30 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 
 	/** Probe a sparse key on both sides, holding back a promoted subtree until its split. */
 	private static <K extends ACell,V extends ACell> void visitKey(AHashMap<K,V> before,AHashMap<K,V> after,
-			Hash key,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
-		while (before instanceof MapTree<K,V> a && after instanceof MapTree<K,V> b) {
-			int split=Math.min(a.shift,b.shift);
+			Hash key,int prefix,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		while (before instanceof MapTree || after instanceof MapTree) {
+			int split=Math.min(branchAt(before),branchAt(after));
 			int digit=key.getHexDigit(split);
-			Ref<AHashMap<K,V>> left=a.shift==split?a.childForDigit(digit):a.getRef();
-			Ref<AHashMap<K,V>> right=b.shift==split?b.childForDigit(digit):b.getRef();
+			Ref<AHashMap<K,V>> left=before instanceof MapTree<K,V> a && a.shift==split?a.childForDigit(digit):before.getRef();
+			Ref<AHashMap<K,V>> right=after instanceof MapTree<K,V> b && b.shift==split?b.childForDigit(digit):after.getRef();
 			if (sameBranch(left,right)) return;
-			before=left.getValue();
-			after=right.getValue();
+			before=followKey(before,left,key,prefix);
+			after=followKey(after,right,key,prefix);
+			prefix=split+1;
 		}
 		var old=before.getEntryByHash(key);
 		var next=after.getEntryByHash(key);
 		if (!Utils.equals(old,next)) visitor.accept(old,next);
+	}
+
+	/** Check compressed digits only after ruling out shared and absent branches. */
+	private static <K extends ACell,V extends ACell> AHashMap<K,V> followKey(AHashMap<K,V> map,
+			Ref<AHashMap<K,V>> branch,Hash key,int prefix) {
+		Ref<AHashMap<K,V>> empty=Maps.emptyRef();
+		if (branch==empty) return Maps.empty();
+		if (map instanceof MapTree<K,V> tree && tree.shift>prefix
+				&& tree.getFirstHash().commonHexPrefixLength(key,tree.shift)<tree.shift) return Maps.empty();
+		return branch.getValue();
 	}
 
 	/**
