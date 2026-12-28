@@ -3,14 +3,11 @@ package convex.lattice.cursor;
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
-import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.store.Persister;
-import convex.core.util.ConsumerDispatcher;
 import convex.core.util.Utils;
 import convex.lattice.Watch;
 
@@ -34,24 +31,37 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 	/** The current value, or a {@link Claimed} pairing it with the root's one claim. */
 	private final AtomicReference<Object> state;
 
-	private record Change(ACell before,ACell after) {}
-	// A flat list for now. Each watch projects both sides of an installation
-	// through its own cursor chain, without reading the live root again.
-	private volatile ConsumerDispatcher<Change> observers;
+	// Publish a complete registration snapshot. Commits neither lock nor read live
+	// storage during delivery, even if a callback changes the registrations.
+	private volatile WatchTable observers;
 
-	@Override synchronized Watch onChange(BiConsumer<Object,Object> callback) {
-		if (observers==null) observers=new ConsumerDispatcher<>(System.Logger.Level.WARNING);
-		ConsumerDispatcher<Change> dispatcher=observers;
-		Consumer<Change> listener=change -> callback.accept(change.before,change.after);
-		dispatcher.add(listener);
-		return () -> dispatcher.remove(listener);
+	@Override synchronized Watch onChange(WatchRoute route) {
+		observers=WatchTable.update(observers,route,true);
+		return new Registration(this,route);
+	}
+
+	private static final class Registration implements Watch {
+		private Root<?> root;
+		private WatchRoute route;
+
+		Registration(Root<?> root,WatchRoute route) {
+			this.root=root;
+			this.route=route;
+		}
+
+		@Override public synchronized void close() {
+			if (root==null) return;
+			synchronized (root) {
+				root.observers=WatchTable.update(root.observers,route,false);
+			}
+			root=null;
+			route=null;
+		}
 	}
 
 	private void changed(V before,V after) {
-		var dispatcher=observers;
-		if (dispatcher!=null && before!=after && !dispatcher.isEmpty()) {
-			dispatcher.accept(new Change(before,after));
-		}
+		var table=observers;
+		if (table!=null && before!=after) table.dispatch(before,after);
 	}
 
 	public Root() {

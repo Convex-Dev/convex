@@ -1,7 +1,6 @@
 package convex.lattice.cursor;
 
 import java.util.Objects;
-import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -52,7 +51,7 @@ public abstract sealed class ReadOnlyCursor<V extends ACell> extends AForkableCu
 
 		@Override public V get() { return source.get(); }
 		@Override protected Object readValue() { return source.readValue(); }
-		@Override Watch onChange(BiConsumer<Object,Object> callback) { return source.onChange(callback); }
+		@Override Watch onChange(WatchRoute route) { return source.onChange(route); }
 		@Override protected Claim claim() { return source.claim(); }
 	}
 

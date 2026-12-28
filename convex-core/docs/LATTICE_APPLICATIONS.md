@@ -594,7 +594,11 @@ type. For example, if `Counter.rebind` supports fixed snapshots, callers of
 }
 ```
 
-The basic implementation checks every watch on the changed working root.
+Watches on ordinary paths and map entries share common prefixes. At a
+branch in a hash map or Index, only changed watched keys need their views
+evaluated. Other containers and general projections use their ordinary
+reads. Delivery order across locations is unspecified.
+
 Fixed snapshots and computed cursors without a working root reject registration.
 See [ComponentWatchTest](../src/test/java/convex/lattice/ComponentWatchTest.java).
 

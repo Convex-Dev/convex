@@ -3,7 +3,6 @@ package convex.lattice.cursor;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
-import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -94,7 +93,7 @@ public final class BoundaryCursor<V extends ACell> extends AForkableCursor<V> {
 	@Override protected boolean matches(ACell actual,ACell expected) { return source.matches(actual,expected); }
 	@Override public V get() { return source.get(); }
 	@Override protected Object readValue() { return source.readValue(); }
-	@Override Watch onChange(BiConsumer<Object,Object> callback) { return source.onChange(callback); }
+	@Override Watch onChange(WatchRoute route) { return source.onChange(route); }
 	@Override Object updateLocation(LocationUpdate<V> edit,boolean readBack) {
 		return write(() -> source.updateLocation(edit,readBack));
 	}

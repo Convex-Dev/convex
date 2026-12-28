@@ -1,7 +1,6 @@
 package convex.lattice.cursor;
 
 import java.io.IOException;
-import java.util.function.BiConsumer;
 import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
@@ -38,8 +37,8 @@ public abstract class ACursor<V extends ACell> {
 	 */
 	protected Object readValue() { return get(); }
 
-	/** Both arguments use readValue's representation, including MISSING. */
-	Watch onChange(BiConsumer<Object,Object> callback) {
+	/** Register through this binding. Listener arguments preserve readValue's absence marker. */
+	Watch onChange(WatchRoute route) {
 		throw new UnsupportedOperationException("No observable working root for "+getClass().getSimpleName());
 	}
 

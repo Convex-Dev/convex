@@ -56,6 +56,8 @@ public final class LazyCursor<V extends ACell> extends ALazyCursor<V> {
 		return new LazyCursor<>(container,key,defaultValue);
 	}
 
+	@Override protected WatchKey watchKey() { return new WatchKey(key,this); }
+
 	@Override protected Object locate(ACell stored) {
 		if (stored==null) return MISSING;
 		ADataStructure<?> structure=structure(stored);
