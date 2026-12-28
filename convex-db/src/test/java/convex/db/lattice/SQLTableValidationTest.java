@@ -8,6 +8,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import convex.core.data.ACell;
+import convex.core.data.Blob;
 import convex.core.data.Keyword;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
@@ -19,6 +20,31 @@ import convex.db.calcite.ConvexType;
 class SQLTableValidationTest {
 	private final SQLDatabase db = ConvexDB.create(RowLWW::merge).database("test");
 	private final SQLSchema tables = db.tables();
+
+	@Test
+	void differentLogicalKeysCannotReadDeleteOrReplaceTheSameIndexEntry() {
+		tables.createTable("items", new String[] {"id", "v"});
+		var text = Strings.create("12345678");
+		var number = CVMLong.create(0x3132333435363738L);
+		var bytes = Blob.fromHex("3132333435363738");
+		assertTrue(tables.insert("items", text, 1));
+		var original = db.value();
+		var view = (TableView.Keyed) tables.getTableView("items");
+		for (ACell key : List.<ACell>of(number, bytes)) {
+			assertNull(tables.selectByKey("items", key));
+			assertNull(view.selectByKey(key));
+			assertFalse(tables.deleteByKey("items", key));
+			assertThrows(DuplicateKeyException.class, () -> tables.insert("items", key, 2));
+			assertThrows(DuplicateKeyException.class, () -> tables.insertAll("items",
+					List.of(Vectors.of("other", 3), Vectors.of(key, 4))));
+			assertSame(original, db.value());
+		}
+		assertTrue(tables.deleteByKey("items", text));
+		assertTrue(tables.insert("items", number, 5));
+		var wide = CVMBigInteger.wrap(number.big());
+		assertEquals(Vectors.of(number, 5), tables.selectByKey("items", wide));
+		assertTrue(tables.deleteByKey("items", wide));
+	}
 
 	@Test
 	void directWritesCheckTheWholeRowAgainstTheCurrentSchema() {

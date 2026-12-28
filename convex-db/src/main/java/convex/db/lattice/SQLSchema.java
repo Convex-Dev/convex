@@ -435,10 +435,18 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 		SQLTable table = getLiveTable(tableName);
 		if (table == null) return null;
 
-		return selectByKey(table.getRows(), primaryKey);
+		var values = lookup(table.getRows(), primaryKey);
+		return values != null && primaryKey.equals(values.get(0)) ? values : null;
 	}
 
-	static AVector<ACell> selectByKey(Index<ABlob, AVector<ACell>> rows, ACell primaryKey) {
+	/** Whether the encoded slot is occupied, including by a different logical key. */
+	public boolean isKeyOccupied(AString tableName, ACell primaryKey) {
+		SQLTable table = getLiveTable(tableName);
+		return table != null && lookup(table.getRows(), primaryKey) != null;
+	}
+
+	/** A candidate only. Different logical keys can have the same CAD039 byte encoding. */
+	static AVector<ACell> lookup(Index<ABlob, AVector<ACell>> rows, ACell primaryKey) {
 		if (rows == null) return null;
 		ABlob key = toKey(primaryKey);
 		if (key == null) return null;
@@ -457,7 +465,7 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 		if (table == null) return false;
 		ABlob key = toKey(primaryKey);
 		if (key == null) return false;
-		return table.deleteRow(key);
+		return table.deleteByKey(key, primaryKey);
 	}
 
 	/** Returns all live rows in a table. */

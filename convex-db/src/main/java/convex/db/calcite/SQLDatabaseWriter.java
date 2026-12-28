@@ -65,7 +65,7 @@ final class SQLDatabaseWriter {
 		// insertNew also catches two moves to the same previously unused key.
 		if (changes.targetColumns().contains(0)) {
 			for (var change : changes.rows()) {
-				if (needsKey(change) && tables.selectByKey(name, change.after().get(0)) != null) {
+				if (needsKey(change) && tables.isKeyOccupied(name, change.after().get(0))) {
 					throw new DuplicateKeyException(change.after());
 				}
 			}

@@ -35,6 +35,13 @@ bytes `CA FE`), or JDBC `PreparedStatement.setBytes` parameters. Both are stored
 as blobs, including in `ANY` columns. `X''` is an empty blob, distinct from SQL
 `NULL`. Binary literals can also be used in filters and updates.
 
+For a standard table, use one primary key type consistently. Strings, blobs
+and integers can encode to the same index bytes. The Java `SQLSchema` methods
+`selectByKey` and `deleteByKey` require the actual logical key. An upsert
+with a different key that encodes to an occupied slot throws `DuplicateKeyException`
+and leaves the entire batch unchanged. The low-level `SQLTable.deleteRow`
+method addresses an encoded slot directly.
+
 The table entry format, its version, the type identifiers, the stored CVM value of each type
 and the primary key encoding are specified in
 [CAD039](https://docs.convex.world/docs/cad/convex_sql). This document covers the
