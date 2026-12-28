@@ -406,6 +406,21 @@ public class RESTServer implements Closeable {
 				|| path.endsWith(".svg") || path.endsWith(".ico");
 	}
 	
+	/**
+	 * Describes an Error on one line: its class, its message and where it was thrown.
+	 * @param error Error thrown while handling a request
+	 * @return Description without line breaks, at most 300 characters
+	 */
+	static String describeError(Error error) {
+		StringBuilder sb=new StringBuilder(error.getClass().getName());
+		String message=error.getMessage();
+		if (message!=null) sb.append(": ").append(message);
+		StackTraceElement[] trace=error.getStackTrace();
+		if (trace.length>0) sb.append(" at ").append(trace[0]);
+		String description=sb.toString().replace('\n',' ').replace('\r',' ');
+		return (description.length()>300)?description.substring(0,300):description;
+	}
+
 	private Javalin buildApp(Integer port) {
 		int bindPort = (port == null) ? DEFAULT_PORT : port;
 		Javalin app = Javalin.create(config -> {
@@ -430,6 +445,15 @@ public class RESTServer implements Closeable {
 
 
 			addOpenApiPlugins(config);
+
+			// An Error thrown while handling a request, such as a StackOverflowError
+			// from reading very deeply nested text, fails that request only. Log it
+			// on one line: a stack trace for each such request would let a client
+			// fill the log.
+			config.router.javaLangErrorHandler((response, error) -> {
+				response.setStatus(500);
+				log.error("Error while handling HTTP request: {}", describeError(error));
+			});
 
 			config.staticFiles.add(staticFiles -> {
 				staticFiles.hostedPath = "/";
