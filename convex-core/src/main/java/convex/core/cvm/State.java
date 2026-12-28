@@ -455,7 +455,8 @@ public class State extends ARecordGeneric {
 		Result[] results = new Result[blockLength];
 		long fees=0L;
 
-		AVector<SignedData<ATransaction>> transactions = block.getTransactions();
+		// Untyped until checked: some compilers cast a typed element before instanceof tests it
+		AVector<?> transactions = block.getTransactions();
 		for (int i = 0; i < blockLength; i++) {
 			// No catch here: an unexpected exception makes the whole Block invalid (applyBlock)
 			// extract the signed transaction from the block
