@@ -428,8 +428,6 @@ public class LatticeCursorTest {
 		CVMLong concurrentValue = CVMLong.create(2);
 		CountDownLatch firstEntered = new CountDownLatch(1);
 		CountDownLatch releaseFirst = new CountDownLatch(1);
-		CountDownLatch secondStarted = new CountDownLatch(1);
-		CountDownLatch secondEntered = new CountDownLatch(1);
 		AtomicInteger callCount = new AtomicInteger();
 		AtomicInteger activeCallbacks = new AtomicInteger();
 		AtomicInteger maxActiveCallbacks = new AtomicInteger();
@@ -450,7 +448,6 @@ public class LatticeCursorTest {
 					}
 				} else if (call == 2) {
 					secondSnapshot.set(snapshot);
-					secondEntered.countDown();
 				} else {
 					throw new AssertionError("Unexpected sync callback " + call);
 				}
@@ -481,7 +478,6 @@ public class LatticeCursorTest {
 		root.cursor().updateAndGet(values -> values.include(concurrentValue));
 
 		Thread second = new Thread(() -> {
-			secondStarted.countDown();
 			if (perCallPublication) {
 				try {
 					root.sync(callback);
@@ -493,12 +489,15 @@ public class LatticeCursorTest {
 			}
 		}, "root-sync-second");
 		second.start();
-		assertTrue(secondStarted.await(5, TimeUnit.SECONDS), "Second sync caller did not start");
-
-		boolean overlapped;
 		try {
-			// The first callback remains deliberately blocked throughout this window.
-			overlapped = secondEntered.await(250, TimeUnit.MILLISECONDS);
+			// The second caller parks on the host's sync lock. If it gets through
+			// instead, the first callback is still active and the counts expose it.
+			long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+			while (second.isAlive() && second.getState()!=Thread.State.WAITING) {
+				if (System.nanoTime()-deadline>=0) fail("Second sync caller did not park");
+				Thread.onSpinWait();
+			}
+			assertEquals(1,callCount.get(),"Second callback entered before the first returned");
 		} finally {
 			releaseFirst.countDown();
 			first.join(5_000);
@@ -508,7 +507,6 @@ public class LatticeCursorTest {
 		assertFalse(first.isAlive(), "First sync caller did not finish");
 		assertFalse(second.isAlive(), "Second sync caller did not finish");
 		assertNull(failure.get(), () -> "Sync caller failed: " + failure.get());
-		assertFalse(overlapped, "Second sync callback entered while the first callback was active");
 		assertEquals(1, maxActiveCallbacks.get(), "Root sync callbacks must not overlap");
 		assertEquals(2, callCount.get());
 

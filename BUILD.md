@@ -39,6 +39,12 @@ resources, or `SAME_THREAD` within a class only when its lifecycle requires it.
 Vintage runs the existing JUnit 4/quickcheck classes concurrently.
 Canonical decoding header mutations run once per seed as parameterised tests,
 sharing the snapshot fixtures and retaining every decoder, byte and position.
+The Etch durability matrix injects every crash point and checks the live state
+each time. It reopens and repairs each byte-distinct crash image once per
+configuration, including images common to flush and close.
+Watch lifetime tests prepare all live and abandoned handles before requesting a
+single collection. They check that the cleaner unregisters abandoned paths on
+idle roots before closing the surviving siblings.
 Ordinary persistence tests reuse `Samples.TEST_STORE` and `TEST_STORE2`; private
 stores are reserved for lifecycle, GC, configuration and exact-content tests.
 Ordinary filesystem fixtures can use a static `@TempDir` for one directory per
@@ -46,6 +52,10 @@ class with automatic cleanup; parallel tests must use distinct child paths.
 Maven test JVMs use the module's `target/` as `java.io.tmpdir`, so Etch files
 Windows cannot delete while still mapped go with `clean`, not into the system
 temp directory.
+
+On JDK 22+, `test-compile` compiles the FFM backend alongside its tests.
+`prepare-package` builds the versioned copy for the multi-release jar. This
+keeps the versioned output from invalidating an unchanged `mvnw test` run.
 
 The everyday run covers representative Etch lifecycle configurations and a
 complete rebuild. Exhaustive lifecycle and physical-rebuild format matrices, and
@@ -136,7 +146,9 @@ one on purpose captures it, so it is asserted and not written:
 
 - Core tests use `convex.test.LogCapture`, which takes what a `System.Logger` logs
   on the test's own thread.
-- Peer tests use `convex.peer.ExpectedLogs`. A scope takes the records carrying an
+- Peer, REST and database tests share `convex.peer.ExpectedLogs` and the
+  warning-level logback configuration in [test-support](test-support). Maven
+  includes them only in those modules' test builds. A scope takes the records carrying an
   object the test created, such as the exception it injects or the component it
   isolates, or the records of one logger on threads the test owns: its own, or
   the threads of a component it created. Code a test injects into a component

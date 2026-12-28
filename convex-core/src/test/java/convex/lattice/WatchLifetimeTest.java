@@ -4,13 +4,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiConsumer;
 
+import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.api.TestFactory;
 
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
@@ -24,16 +26,50 @@ import convex.lattice.cursor.ProjectionCursor;
 import convex.lattice.cursor.Root;
 
 class WatchLifetimeTest {
-	private static void awaitCollection(WeakReference<?>... references) throws InterruptedException {
-		long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
-		do {
-			System.gc();
-			boolean cleared=true;
-			for (var reference:references) cleared &= reference.refersTo(null);
-			if (cleared) return;
-			Thread.sleep(50);
-		} while (System.nanoTime()<deadline);
-		for (var reference:references) assertTrue(reference.refersTo(null),"Still reachable: "+reference.get());
+	// Each factory returns before collection, leaving only the live side of
+	// its fixture in the assertion closure. All twelve cases share one GC.
+	@TestFactory List<DynamicTest> lifetimes() {
+		var checks=List.of(
+			closedPath(),abandonedChild(),inlineCallback(),ordinaryWatch(),sharedCallback(),
+			abandonedViews(),projectedPath(),mixedWatches(false),mixedWatches(true),
+			sharedEntry(),temporaryProjection(),abandonedSource());
+		System.gc();
+		return checks;
+	}
+
+	private static void assertCollected(WeakReference<?>... references) {
+		for (var reference:references) {
+			assertTrue(reference.refersTo(null),() -> "Still reachable: "+reference.get());
+		}
+	}
+
+	// A path key is strongly reachable until the Cleaner unregisters the
+	// collected watch. Observe removal itself instead of requesting another
+	// collection for the key. Nothing else writes to this idle root.
+	private record IdleRoot(Root<?> root,Object before) {
+		private static Object observers(Root<?> root) {
+			try {
+				var field=Root.class.getDeclaredField("observers");
+				field.setAccessible(true);
+				return field.get(root);
+			} catch (ReflectiveOperationException e) {
+				throw new AssertionError(e);
+			}
+		}
+
+		IdleRoot(Root<?> root) { this(root,observers(root)); }
+
+		void awaitRemoval() {
+			long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+			while (observers(root)==before) {
+				if (System.nanoTime()-deadline>=0) fail("Cleaner did not unregister the abandoned path");
+				LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+			}
+		}
+
+		void assertEmpty() {
+			assertNull(observers(root),"Path still registered after the last sibling closed");
+		}
 	}
 
 	private record Closed(Watch handle,WeakReference<?> key,WeakReference<?> target) {}
@@ -47,14 +83,17 @@ class WatchLifetimeTest {
 		return new Closed(handle,new WeakReference<>(key),new WeakReference<>(target));
 	}
 
-	@Test void closedHandleAndLiveSiblingsReleaseTheRemovedPath() throws InterruptedException {
+	private static DynamicTest closedPath() {
 		var root=new Root<ACell>(Maps.empty());
-		try (var a=root.path(Strings.create("a")).watch((x,y) -> {});
-				var b=root.path(Strings.create("b")).watch((x,y) -> {})) {
-			var closed=closeOne(root);
-			awaitCollection(closed.key,closed.target);
-			Reference.reachabilityFence(closed);
-		}
+		var a=root.path(Strings.create("a")).watch((x,y) -> {});
+		var b=root.path(Strings.create("b")).watch((x,y) -> {});
+		var closed=closeOne(root);
+		return DynamicTest.dynamicTest("closed handle and live siblings release the removed path",() -> {
+			try (a;b) {
+				assertCollected(closed.key,closed.target);
+				Reference.reachabilityFence(closed);
+			}
+		});
 	}
 
 	private static final class Owner {
@@ -66,67 +105,81 @@ class WatchLifetimeTest {
 		}
 	}
 
-	private static WeakReference<?>[] abandonChild(Root<ACell> root) {
+	private static DynamicTest abandonedChild() {
+		var root=new Root<ACell>(Maps.empty());
+		var sibling=root.path(Strings.create("other")).watch((x,y) -> {});
 		var key=Strings.create("abandoned child");
 		var owner=new Owner(new ValueComponent<>(root.path(key)));
 		root.set(Maps.of(key,1L));
 		assertEquals(1,owner.calls);
 		root.set(Maps.empty());
-		return new WeakReference<?>[] {
-			new WeakReference<>(owner),new WeakReference<>(owner.watch),new WeakReference<>(key)
-		};
+		var check=idlePath("abandoned owner releases handle and path on idle root",root,sibling,
+			new WeakReference<>(owner),new WeakReference<>(owner.watch));
+		Reference.reachabilityFence(owner);
+		return check;
 	}
 
-	@Test void abandonedOwnerReleasesHandleAndPathOnIdleRoot() throws InterruptedException {
-		var root=new Root<ACell>(Maps.empty());
-		try (var sibling=root.path(Strings.create("other")).watch((x,y) -> {})) {
-			awaitCollection(abandonChild(root));
-			Reference.reachabilityFence(root);
-		}
+	private static DynamicTest idlePath(String name,Root<?> root,Watch sibling,WeakReference<?>... refs) {
+		var idle=new IdleRoot(root);
+		return DynamicTest.dynamicTest(name,() -> {
+			try (sibling) {
+				assertCollected(refs);
+				idle.awaitRemoval();
+			}
+			idle.assertEmpty();
+		});
 	}
 
-	@Test void keepingTheHandleKeepsAnInlineCallbackAlive() {
+	private static DynamicTest inlineCallback() {
 		var root=Root.create(CVMLong.ZERO);
 		var calls=new AtomicInteger();
 		Watcher<ValueComponent<CVMLong>> typed=Watcher.create(root,ValueComponent::new);
-		try (var handle=typed.watchWeak((a,b) -> calls.incrementAndGet())) {
-			System.gc();
-			root.set(CVMLong.ONE);
-			assertEquals(1,calls.get());
-			handle.close();
-			handle.close();
-			root.set(CVMLong.TWO);
-			assertEquals(1,calls.get());
-		}
+		var handle=typed.watchWeak((a,b) -> calls.incrementAndGet());
+		return DynamicTest.dynamicTest("keeping the handle keeps an inline callback alive",() -> {
+			try (handle) {
+				root.set(CVMLong.ONE);
+				assertEquals(1,calls.get());
+				handle.close();
+				handle.close();
+				root.set(CVMLong.TWO);
+				assertEquals(1,calls.get());
+			}
+		});
 	}
 
 	private static WeakReference<?> discardHandle(ValueComponent<CVMLong> component,AtomicInteger calls) {
 		return new WeakReference<>(component.watch((a,b) -> calls.incrementAndGet()));
 	}
 
-	@Test void ordinaryWatchSurvivesCollectionOfItsHandle() throws InterruptedException {
+	private static DynamicTest ordinaryWatch() {
 		var root=Root.create(CVMLong.ZERO);
 		var calls=new AtomicInteger();
-		awaitCollection(discardHandle(new ValueComponent<>(root),calls));
-		root.set(CVMLong.ONE);
-		assertEquals(1,calls.get());
+		var discarded=discardHandle(new ValueComponent<>(root),calls);
+		return DynamicTest.dynamicTest("ordinary watch survives collection of its handle",() -> {
+			assertCollected(discarded);
+			root.set(CVMLong.ONE);
+			assertEquals(1,calls.get());
+		});
 	}
 
-	@Test void collectingOneHandleLeavesAnotherWatchOfTheSameCallbackActive() throws InterruptedException {
+	private static DynamicTest sharedCallback() {
 		var root=Root.create(CVMLong.ZERO);
 		var source=new ValueComponent<>(root);
 		var calls=new AtomicInteger();
 		BiConsumer<ALatticeComponent<CVMLong>,ALatticeComponent<CVMLong>> callback=(a,b) -> calls.incrementAndGet();
-		try (var live=source.watchWeak(callback)) {
-			var other=source.watchWeak(callback);
-			root.set(CVMLong.ONE);
-			assertEquals(2,calls.get());
-			var dropped=new WeakReference<>(other);
-			other=null;
-			awaitCollection(dropped);
-			root.set(CVMLong.TWO);
-			assertEquals(3,calls.get());
-		}
+		var live=source.watchWeak(callback);
+		var other=source.watchWeak(callback);
+		root.set(CVMLong.ONE);
+		assertEquals(2,calls.get());
+		var dropped=new WeakReference<>(other);
+		Reference.reachabilityFence(other);
+		return DynamicTest.dynamicTest("a second watch of the same callback stays active",() -> {
+			try (live) {
+				assertCollected(dropped);
+				root.set(CVMLong.TWO);
+				assertEquals(3,calls.get());
+			}
+		});
 	}
 
 	private static final Keyword KEY=Keyword.intern("child");
@@ -172,33 +225,30 @@ class WatchLifetimeTest {
 		return refs;
 	}
 
-	@Test void liveRootReleasesTypedBindingsEntriesAndProjections() throws InterruptedException {
+	private static DynamicTest abandonedViews() {
 		var root=new Root<AHashMap<Keyword,CVMLong>>(Maps.empty());
 		var calls=new AtomicInteger();
-		awaitCollection(abandonViews(root,calls));
-		root.set(Maps.of(KEY,2L));
-		assertEquals(4,calls.get());
+		var refs=abandonViews(root,calls);
+		return DynamicTest.dynamicTest("live root releases typed bindings, entries and projections",() -> {
+			assertCollected(refs);
+			root.set(Maps.of(KEY,2L));
+			assertEquals(4,calls.get());
+		});
 	}
 
-	private static WeakReference<?>[] abandonProjectedPath(Root<ACell> root) {
+	private static DynamicTest projectedPath() {
+		var root=new Root<ACell>(Maps.empty());
+		var sibling=root.watch((x,y) -> {});
 		var key=Strings.create("only held by the projected path");
 		var projected=ProjectionCursor.create(root,n -> n,(a,b) -> b);
 		var handle=projected.path(key).watchWeak((x,y) -> {});
-		return new WeakReference<?>[] {
-			new WeakReference<>(projected),new WeakReference<>(key),new WeakReference<>(handle)
-		};
+		var check=idlePath("collected projection removes its path from an idle root",root,sibling,
+			new WeakReference<>(projected),new WeakReference<>(handle));
+		Reference.reachabilityFence(handle);
+		return check;
 	}
 
-	@Test void collectedProjectionStillRemovesItsPathFromAnIdleRoot() throws InterruptedException {
-		var root=new Root<ACell>(Maps.empty());
-		try (var sibling=root.watch((x,y) -> {})) {
-			awaitCollection(abandonProjectedPath(root));
-			Reference.reachabilityFence(root);
-		}
-	}
-
-	@ParameterizedTest @ValueSource(booleans={false,true})
-	void mixedWatchesShareAReaderUntilTheLastClose(boolean weakFirst) {
+	private static DynamicTest mixedWatches(boolean weakFirst) {
 		var root=Root.create(CVMLong.ZERO);
 		var reads=new AtomicInteger();
 		var calls=new AtomicInteger();
@@ -207,36 +257,42 @@ class WatchLifetimeTest {
 			return n;
 		},(a,b) -> b);
 		BiConsumer<ImmutableCursor<CVMLong>,ImmutableCursor<CVMLong>> callback=(x,y) -> calls.incrementAndGet();
-		try (var first=weakFirst?projected.watchWeak(callback):projected.watch(callback);
-				var second=weakFirst?projected.watch(callback):projected.watchWeak(callback)) {
-			root.set(CVMLong.ONE);
-			assertEquals(2,reads.get());
-			assertEquals(2,calls.get());
-			first.close();
-			System.gc();
-			root.set(CVMLong.TWO);
+		var first=weakFirst?projected.watchWeak(callback):projected.watch(callback);
+		var second=weakFirst?projected.watch(callback):projected.watchWeak(callback);
+		root.set(CVMLong.ONE);
+		assertEquals(2,reads.get());
+		assertEquals(2,calls.get());
+		first.close();
+		return DynamicTest.dynamicTest("mixed watches share a reader, weak first = "+weakFirst,() -> {
+			try (second) {
+				root.set(CVMLong.TWO);
+				assertEquals(4,reads.get());
+				assertEquals(3,calls.get());
+			}
+			root.set(CVMLong.ZERO);
 			assertEquals(4,reads.get());
-			assertEquals(3,calls.get());
-		}
-		root.set(CVMLong.ZERO);
-		assertEquals(4,reads.get());
+		});
 	}
 
-	@Test void collectingFirstWeakWatchLeavesSharedEntryLive() throws InterruptedException {
+	private static DynamicTest sharedEntry() {
 		var root=new Root<AHashMap<Keyword,AHashMap<ACell,ACell>>>(Maps.empty());
 		var tables=new MapComponent<>(root);
 		var calls=new AtomicInteger();
 		var key=Strings.create("discarded sibling");
 		var first=tables.entry(KEY).path(key).watchWeak((a,b) -> calls.incrementAndGet());
-		try (var second=tables.entry(KEY).path(KEY).watchWeak((a,b) -> calls.incrementAndGet())) {
-			var dropped=new WeakReference<>(first);
-			var removedKey=new WeakReference<>(key);
-			first=null;
-			key=null;
-			awaitCollection(dropped,removedKey);
-			root.set(Maps.of(KEY,Maps.of(KEY,1L)));
-			assertEquals(1,calls.get());
-		}
+		var second=tables.entry(KEY).path(KEY).watchWeak((a,b) -> calls.incrementAndGet());
+		var idle=new IdleRoot(root);
+		var dropped=new WeakReference<>(first);
+		Reference.reachabilityFence(first);
+		return DynamicTest.dynamicTest("collecting first weak watch leaves shared entry live",() -> {
+			try (second) {
+				assertCollected(dropped);
+				idle.awaitRemoval();
+				root.set(Maps.of(KEY,Maps.of(KEY,1L)));
+				assertEquals(1,calls.get());
+			}
+			idle.assertEmpty();
+		});
 	}
 
 	@Test void weakSiblingsShareAProjectionAndCloseIndependently() {
@@ -266,18 +322,20 @@ class WatchLifetimeTest {
 		return ProjectionCursor.create(root,n -> n,(a,b) -> b).watchWeak((x,y) -> calls.incrementAndGet());
 	}
 
-	@Test void weakHandleKeepsTemporaryProjectionAliveAlongsideStrongWatch() {
+	private static DynamicTest temporaryProjection() {
 		var root=Root.create(CVMLong.ZERO);
 		var calls=new AtomicInteger();
-		try (var strong=root.watch((a,b) -> calls.incrementAndGet());
-				var weak=watchTemporaryProjection(root,calls)) {
-			System.gc();
-			root.set(CVMLong.ONE);
-			assertEquals(2,calls.get());
-			weak.close();
-			root.set(CVMLong.TWO);
-			assertEquals(3,calls.get());
-		}
+		var strong=root.watch((a,b) -> calls.incrementAndGet());
+		var weak=watchTemporaryProjection(root,calls);
+		return DynamicTest.dynamicTest("weak handle keeps temporary projection alive alongside strong watch",() -> {
+			try (strong;weak) {
+				root.set(CVMLong.ONE);
+				assertEquals(2,calls.get());
+				weak.close();
+				root.set(CVMLong.TWO);
+				assertEquals(3,calls.get());
+			}
+		});
 	}
 
 	@Test void weakWatchStaysOnItsWorkingRoot() {
@@ -305,7 +363,8 @@ class WatchLifetimeTest {
 		return new WeakReference<>(new Source());
 	}
 
-	@Test void cleanupMustNotKeepAnAbandonedSourceAlive() throws InterruptedException {
-		awaitCollection(abandonSource());
+	private static DynamicTest abandonedSource() {
+		var source=abandonSource();
+		return DynamicTest.dynamicTest("cleanup must not keep an abandoned source alive",() -> assertCollected(source));
 	}
 }

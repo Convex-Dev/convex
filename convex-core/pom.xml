@@ -51,7 +51,11 @@
 						<executions>
 							<execution>
 								<id>compile-java22</id>
-								<phase>compile</phase>
+								<!-- Only the jar needs the versioned output. Writing it into
+								     target/classes during compile changes this execution's own
+								     classpath and invalidates every subsequent test compile.
+								     Tests compile the backend directly below. -->
+								<phase>prepare-package</phase>
 								<goals>
 									<goal>compile</goal>
 								</goals>
@@ -128,7 +132,6 @@
 			<plugin>
 				<groupId>org.codehaus.mojo</groupId>
 				<artifactId>build-helper-maven-plugin</artifactId>
-				<version>3.8.0</version>
 				<executions>
 					<execution>
 						<id>add-source</id>

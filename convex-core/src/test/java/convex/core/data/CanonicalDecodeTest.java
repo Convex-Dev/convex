@@ -77,6 +77,10 @@ public class CanonicalDecodeTest {
 	@Test
 	public void testSeedsRoundTrip() throws BadFormatException {
 		assertFalse(ALL_SEEDS.isEmpty());
+		// These samples enter the corpus only as children of a vector.
+		for (ACell ch : new ACell[] { Samples.CHAR_UTF_1, Samples.CHAR_UTF_2, Samples.CHAR_UTF_3, Samples.CHAR_UTF_4 }) {
+			assertTrue(ALL_SEEDS.contains(Cells.encode(ch)), "Missing embedded character seed");
+		}
 		for (CAD3Encoder enc : ENCODERS) {
 			for (Blob seed : ALL_SEEDS) {
 				// A valid encoding must decode, as well as re-encode identically
@@ -204,7 +208,7 @@ public class CanonicalDecodeTest {
 		Result[] results = { Result.create(CVMLong.ONE, Samples.INT_VECTOR_10), Result.error(ErrorCodes.FUNDS, Samples.RUSSIAN_STRING) };
 		roots.add(BlockResult.create((State) roots.get(0), results));
 
-		// Every cell reachable through direct refs, once per encoding
+		// Every cell reachable through direct or embedded refs, once per encoding
 		Map<Blob, ACell> cells = new LinkedHashMap<>();
 		Set<ACell> seen = Collections.newSetFromMap(new IdentityHashMap<>());
 		for (ACell root : roots) collect(root, cells, seen);
@@ -234,7 +238,9 @@ public class CanonicalDecodeTest {
 		int n = c.getRefCount();
 		for (int i = 0; i < n; i++) {
 			Ref<ACell> ref = c.getRef(i);
-			if (ref.isDirect()) collect(ref.getValue(), out, seen);
+			// Another test may have persisted a shared sample, giving even an
+			// inline child a soft ref. Its bytes are still part of the parent.
+			if (ref.isDirect() || ref.isEmbedded()) collect(ref.getValue(), out, seen);
 		}
 	}
 
