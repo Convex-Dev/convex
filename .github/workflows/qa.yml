@@ -1,0 +1,103 @@
+# .github/workflows/qa.yml
+# Release candidate checks, run on pushes to the qa branch. They add to build.yml,
+# which runs the extended test suite on this branch, on JDK 21 and 25, and checks
+# the release profile. Nothing here publishes, needs a secret or contacts a public peer.
+name: QA
+
+on:
+  push:
+    branches: [qa]
+
+permissions:
+  contents: read
+
+# A newer candidate replaces the one being tested
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Repetition and size, using the switches the tests already have
+  endurance:
+    name: Peer soak and large files
+    timeout-minutes: 40
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: 25
+          cache: maven
+          cache-read-only: true
+      - name: Build without tests
+        run: ./mvnw -B -DskipTests install -pl convex-peer,convex-dlfs -am
+      # One busy process per core: scheduling faults seldom show on an idle machine
+      - name: Join a network 3000 times under CPU load
+        run: |
+          for i in $(seq "$(nproc)"); do
+            (while :; do :; done) &
+          done
+          trap 'kill $(jobs -p)' EXIT
+          ./mvnw -B -Dsurefire.timeout=1200 test -pl convex-peer -Dtest=JoinNetworkSoakTest -Dconvex.soak=true
+      # 3 GiB passes the 2 GiB limit of a Java int
+      - name: Copy a 3 GiB file into DLFS
+        run: ./mvnw -B -Dsurefire.timeout=900 test -pl convex-dlfs -Dtest=DLFSComponentTest -Dconvex.dlfs.copyTestBytes=3221225472
+
+  # The jar users download, and the release.yml steps that otherwise first run on master
+  package:
+    name: Packaged jar and local network
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: 25
+          cache: maven
+          cache-read-only: true
+      - name: Build without tests
+        run: ./mvnw -B -DskipTests clean install
+      - name: Check the version convex.jar reports
+        run: |
+          EXPECTED=$(./mvnw -B -q -DforceStdout help:evaluate -Dexpression=project.version)
+          ACTUAL=$(java -jar convex-integration/target/convex.jar --version)
+          echo "convex.jar reports $ACTUAL, the poms say $EXPECTED"
+          test "$ACTUAL" = "$EXPECTED"
+      - name: Generate the SBOM
+        run: |
+          ./mvnw -B -Dcyclonedx.skipNotDeployed=false org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom
+          test -s target/CycloneDX-Sbom.json
+      - name: Run a four-peer network from convex.jar and query it
+        run: |
+          cp convex-integration/target/convex.jar "$RUNNER_TEMP/convex.jar"
+          java -jar "$RUNNER_TEMP/convex.jar" local start --count 4 --api-port 8080 --no-tray > "$RUNNER_TEMP/network.log" 2>&1 &
+          NETWORK=$!
+          trap 'kill $NETWORK; cat "$RUNNER_TEMP/network.log"' EXIT
+          curl --silent --show-error --fail --retry 60 --retry-delay 1 --retry-all-errors http://localhost:8080/api/v1/status
+          ./mvnw -B verify -pl convex-integration -Pdeployment-smoke -Dconvex.smoke.url=http://localhost:8080
+
+  # The image users pull: built and tested on its own JDK, started, never pushed
+  docker:
+    name: Docker image
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image, running the tests on its JDK
+        run: docker build -t convex:qa .
+      - name: Start a network in the image and query it
+        run: |
+          docker run -d --name qa -p 8080:8080 --entrypoint java convex:qa -jar convex.jar local start --api-port 8080 --no-tray
+          trap 'docker logs qa; docker rm -f qa' EXIT
+          curl --silent --show-error --fail --retry 60 --retry-delay 1 --retry-all-errors http://localhost:8080/api/v1/status
