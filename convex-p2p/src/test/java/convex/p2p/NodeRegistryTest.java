@@ -176,6 +176,7 @@ public class NodeRegistryTest {
 
 		alice.registry().setPinned(() -> Set.of());
 		alice.merge(registry(record(key(101),1)));
+		assertFalse(alice.directory().records().containsKey(routed.getAccountKey()),"routing sees eviction before refresh");
 		alice.directory().refresh();
 		assertEquals(0,held().count());
 		assertFalse(alice.directory().records().containsKey(routed.getAccountKey()));

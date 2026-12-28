@@ -5,7 +5,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,8 +47,8 @@ final class NodeDirectory {
 	static final AVector<ACell> REGISTRY_PATH=Vectors.of(P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
 
 	private final P2PApplication application;
-	private final ConcurrentHashMap<AccountKey,NodeInfo> records=
-		new ConcurrentHashMap<>();
+	/** Guarded with indexed by this directory's monitor. */
+	private final Map<AccountKey,NodeInfo> records=new HashMap<>();
 	/** The registry the index was last brought up to. */
 	private AHashMap<ACell,SignedData<ACell>> indexed=Maps.empty();
 
@@ -159,26 +158,38 @@ final class NodeDirectory {
 		AHashMap<ACell,SignedData<ACell>> nodes=application.registry().records();
 		if (nodes==indexed) return List.of();
 		List<NodeInfo> changed=new ArrayList<>();
+		applyChanges(nodes,records,changed);
+		indexed=nodes;
+		return changed;
+	}
+
+	/**
+	 * A pull or local host merge can change the registry between discovery refreshes.
+	 * Apply outstanding changes to the routing copy only. Advancing indexed here
+	 * would consume the candidates owed to the next refresh.
+	 */
+	synchronized Map<AccountKey,NodeInfo> records() {
+		var nodes=application.registry().records();
+		var snapshot=new HashMap<>(records);
+		if (nodes!=indexed) applyChanges(nodes,snapshot,null);
+		return snapshot;
+	}
+
+	private void applyChanges(AHashMap<ACell,SignedData<ACell>> nodes,
+			Map<AccountKey,NodeInfo> target,List<NodeInfo> candidates) {
 		AccountKey ownKey=ownKey();
 		indexed.visitDifferences(nodes,(before,after) -> {
 			AccountKey peerKey=RT.ensureAccountKey((after==null?before:after).getKey());
 			if (peerKey==null) return;
 			NodeInfo updated=after==null?null:NodeInfo.parse(peerKey,after.getValue());
 			if (updated==null) {
-				records.remove(peerKey);
+				target.remove(peerKey);
 				return;
 			}
-			NodeInfo existing=records.put(peerKey,updated);
+			NodeInfo existing=target.put(peerKey,updated);
 			boolean newer=(existing==null || updated.timestamp()>existing.timestamp());
-			if (newer && !peerKey.equals(ownKey)) changed.add(updated);
+			if (candidates!=null && newer && !peerKey.equals(ownKey)) candidates.add(updated);
 		});
-		indexed=nodes;
-		return changed;
-	}
-
-	/** Returns a defensive snapshot used by the transient PoP route planner. */
-	Map<AccountKey,NodeInfo> records() {
-		return new HashMap<>(records);
 	}
 
 	/** Whether a signed record is a valid NodeInfo for its owner. */

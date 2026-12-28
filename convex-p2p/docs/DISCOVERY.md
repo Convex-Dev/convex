@@ -411,6 +411,12 @@ Keep references out of `[:p2p :nodes]` to avoid feeding automatic discovery.
 
 ## Sending a message
 
+Relay selection uses the validated node records currently held by the
+application, including changes from an explicit `NodeServer.pullPath` or
+`mergeAt`. A caller can use updated routing hints without waiting for
+another gossip exchange. Forwarding still requires an authenticated route
+to the next hop.
+
 The hub can enable `relayMessages()` before launch. Each leaf can optionally
 advertise the hub with `pointsOfPresence(hubKey)`. In
 [`discoverOffersAndExchangePrivateReplies`](../src/test/java/convex/p2p/PointOfPresenceTest.java)
