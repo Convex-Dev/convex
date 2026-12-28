@@ -4,10 +4,10 @@ import java.nio.file.NotDirectoryException;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
@@ -611,13 +611,71 @@ public class DLFSNode {
 	}
 
 	/** Only an absent entry may lack a timestamp. Check both cells before using their types. */
-	private static AInteger deletionTime(MapEntry<?,?> entry) {
-		if (entry==null) return null;
+	private static void checkDeletion(MapEntry<?,?> entry, long maximumTimestamp) {
+		if (entry==null) return;
 		AInteger time=RT.ensureInteger(entry.getValue());
 		if (!(entry.getKey() instanceof AString) || time==null || !time.isLong()) {
 			throw new IllegalArgumentException("Invalid DLFS tombstone");
 		}
-		return time;
+		if (time.longValue()>maximumTimestamp) {
+			throw new IllegalArgumentException("Future-dated foreign DLFS tombstone");
+		}
+	}
+
+	/** Only a changed tombstone can conflict with a live name. Track which input, if either,
+	 * already has all the right tombstones while resolving those conflicts. */
+	private static final class TombstoneMerge implements BiConsumer<MapEntry<AString,AInteger>,MapEntry<AString,AInteger>> {
+		private Index<AString,AVector<ACell>> live;
+		private boolean matchesLocal=true;
+		private boolean matchesIncoming=true;
+		private final long maximumTimestamp;
+
+		TombstoneMerge(Index<AString,AVector<ACell>> live, long maximumTimestamp) {
+			this.live=live;
+			this.maximumTimestamp=maximumTimestamp;
+		}
+
+		@Override
+		public void accept(MapEntry<AString,AInteger> local, MapEntry<AString,AInteger> incoming) {
+			checkDeletion(local,Long.MAX_VALUE);
+			checkDeletion(incoming,maximumTimestamp);
+			var winner=laterDeletion(local,incoming);
+			AString name=winner.getKey();
+			var child=live.get(name);
+			if (child!=null) {
+				long written=getUTime(child).longValue();
+				long deleted=winner.getValue().longValue();
+				// On a tie keep the local operation.
+				if (written>deleted || (written==deleted && local==null)) {
+					winner=null;
+				} else {
+					live=live.dissoc(name);
+				}
+			}
+			matchesLocal&=winner==local;
+			matchesIncoming&=winner==incoming;
+		}
+
+		private static MapEntry<AString,AInteger> laterDeletion(MapEntry<AString,AInteger> local,
+				MapEntry<AString,AInteger> incoming) {
+			if (local==null) return incoming;
+			if (incoming==null) return local;
+			return local.getValue().longValue()>=incoming.getValue().longValue()?local:incoming;
+		}
+
+		Index<AString,AInteger> reconcile(Index<AString,AInteger> local, Index<AString,AInteger> incoming) {
+			local.visitDifferences(incoming,this);
+			if (matchesLocal) return local;
+			if (matchesIncoming) return incoming;
+
+			// Only mixed results need rebuilding. Using local as both edits resolves
+			// every differing slot, preserving whole entries and skipping shared branches.
+			// The live index is now final, so a surviving child rules out a tombstone.
+			return local.mergeThreeWay(incoming,local,(b,a,ignored)->{
+				var winner=laterDeletion(a,b);
+				return live.get(winner.getKey())==null?winner:null;
+			});
+		}
 	}
 
 	private static AVector<ACell> merge(AVector<ACell> a, AVector<ACell> b, ChildMerge childMerge) {
@@ -648,45 +706,11 @@ public class DLFSNode {
 			// Live-entry merge needs no instrumentation: a purely-live change is never a conflict.
 			Index<AString, AVector<ACell>> mergedDir = contA.mergeDifferences(contB, childMerge);
 
-			// A shared tombstone index (including the empty index) has no changes to reconcile.
-			if (tombA==tombB) {
-				if ((mergedDir==contA)&&(timeA.longValue()>=timeB.longValue())) return a;
-				AVector<ACell> metadataSource=timeA.longValue()>=timeB.longValue()?a:b;
-				return buildDirectory(metadataSource, mergeTime, mergedDir, tombA);
-			}
-
-			// Merge tombstones, collecting only the names whose tombstone changed. Every live-vs-dead
-			// conflict is necessarily among these (a name dead on both sides is not live in mergedDir),
-			// so reconciliation is proportional to tombstone churn, not to live-entry churn.
-			final HashSet<AString> tombTouched = new HashSet<>();
-			// With tombB as base and tombA as both edits, every differing entry reaches
-			// the callback. We need both stored keys and must distinguish nil from absence.
-			var mergedTomb = tombA.mergeThreeWay(tombB,tombA,(incoming,local,ignored) -> {
-				AInteger ta=deletionTime(local);
-				AInteger tb=deletionTime(incoming);
-				if (tb!=null && tb.longValue()>maximumTimestamp) {
-					throw new IllegalArgumentException("Future-dated foreign DLFS tombstone");
-				}
-				var winner=ta==null || (tb!=null && tb.longValue()>ta.longValue())?incoming:local;
-				tombTouched.add(winner.getKey());
-				return winner;
-			});
-
-			// Reconcile: a name both live and tombstoned resolves by timestamp. On a
-			// tie, preserve the first (own/current) operand, consistently with other
-			// DLFS node conflicts. This is load-bearing for a local update merged with
-			// an equal-timestamp stale snapshot.
-			for (AString name : tombTouched) {
-				AVector<ACell> live = mergedDir.get(name);
-				if (live==null) continue;
-				long deathTime=mergedTomb.get(name).longValue();
-				long liveTime=getUTime(live).longValue();
-				boolean ownDeleted=tombA.containsKey(name);
-				if ((deathTime>liveTime)||((deathTime==liveTime)&&ownDeleted)) {
-					mergedDir = mergedDir.dissoc(name);   // newer deletion, or own deletion on tie
-				} else {
-					mergedTomb = mergedTomb.dissoc(name);  // newer live value, or own live value on tie
-				}
+			var mergedTomb=tombA;
+			if (tombA!=tombB) {
+				var changes=new TombstoneMerge(mergedDir,maximumTimestamp);
+				mergedTomb=changes.reconcile(tombA,tombB);
+				mergedDir=changes.live;
 			}
 
 			// Return a unchanged if it already subsumes b (no allocation)
