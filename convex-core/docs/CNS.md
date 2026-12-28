@@ -162,7 +162,10 @@ can each grant authentication. To revoke a key, withdraw every grant.
 Stored methods need an explicit `authentication` relationship and a controller
 matching the subject DID. Using another name for the record does not rewrite
 the stored method's controller to that name. A peer's `did:web` presentation
-adapts local method references for the same subject.
+adapts local method references for the same subject. If an account's Multikey
+already appears under its standard fragment for another purpose, resolution
+reuses that method while the account grant lasts. Conflicting method IDs and
+duplicate service IDs invalidate the document in both presentations.
 
 See [connecting P2P nodes](../../convex-p2p/README.md#convex-did-peers) for
 transport authentication and application ownership.

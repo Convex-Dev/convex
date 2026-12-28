@@ -98,6 +98,50 @@ class DIDConvexTest {
 	}
 
 	@Test
+	void accountGrantReusesAnExistingMultikeyWithoutExtendingItsLifetime() {
+		String encoded = Multikey.encodePublicKey(OWNER.getAccountKey()).toString();
+		String template = """
+				{"verificationMethod":[{"id":"#%1$s","controller":"did:convex:id.1",
+				  "type":"Multikey","publicKeyMultibase":"%2$s"}],"assertionMethod":["#%1$s"]}
+				""";
+		Context c = eval(context(), "(*registry*/create 'id nil *address* nil [@convex.did :ids])");
+		c = createRegistryRecord(c, template.formatted(encoded, encoded)).context();
+		assertSigns(c.getState(), OWNER, false);
+		c = eval(c, "(call @id.1 (authorise #{#11}))");
+		State state = c.getState();
+		for (var result : List.of(DIDConvex.resolve(state, NAME), resolveWeb(state, "id.1", "did:web:example.com:id.1"))) {
+			assertNull(result.getErrorType(), result::getErrorDetail);
+			var doc = result.getDocument();
+			assertEquals(1, RT.ensureVector(doc.get(DIDDocuments.VERIFICATION_METHOD)).count());
+			assertEquals(List.of(OWNER.getAccountKey()), DIDDocuments.authenticationKeys(doc));
+			assertEquals(List.of("#" + encoded), JSON.jsonMap(doc).get("assertionMethod"));
+		}
+		assertSigns(state, OWNER, true);
+		c = eval(c, "(call @id.1 (authorise #{}))");
+		assertSigns(c.getState(), OWNER, false);
+
+		// A stored method with a different key must never receive the account's grant.
+		var other = AKeyPair.createSeeded(619);
+		String conflict = template.formatted(encoded, Multikey.encodePublicKey(other.getAccountKey()));
+		c = eval(c, "(call @id.1 (update " + RT.print(Strings.create(conflict)) + "))");
+		c = eval(c, "(call @id.1 (authorise #{#11}))");
+		assertEquals(DIDResolution.INVALID_DID_DOCUMENT, DIDConvex.resolve(c.getState(), NAME).getErrorType());
+		assertSigns(c.getState(), other, false);
+	}
+
+	@Test
+	void webPresentationCannotHideDuplicateNativeServiceIds() {
+		String stored = """
+				{"service":[{"id":"#hub","type":"ConvexLatticeNode","serviceEndpoint":"tcp://localhost:19888"},
+				            {"id":"did:convex:id.1#hub","type":"ConvexLatticeNode","serviceEndpoint":"tcp://localhost:19889"}]}
+				""";
+		Context c = eval(context(), "(*registry*/create 'id nil *address* nil [@convex.did :ids])");
+		State state = createRegistryRecord(c, stored).context().getState();
+		assertEquals(DIDResolution.INVALID_DID_DOCUMENT, DIDConvex.resolve(state, NAME).getErrorType());
+		assertEquals(DIDResolution.INVALID_DID_DOCUMENT, resolveWeb(state, "id.1", "did:web:example.com:id.1").getErrorType());
+	}
+
+	@Test
 	void duplicateMethodsAndUnrelatedControllersCannotAuthorise() {
 		String method = """
 				{"id":"#key","type":"Multikey","controller":"did:convex:other","publicKeyMultibase":"%s"}
