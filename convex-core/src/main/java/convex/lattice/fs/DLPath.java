@@ -347,7 +347,9 @@ public final class DLPath implements Path {
 
 	@Override
 	public WatchKey register(WatchService watcher, Kind<?>[] events, Modifier... modifiers) throws IOException {
-		throw new UnsupportedOperationException();
+		Objects.requireNonNull(watcher);
+		if (!(watcher instanceof DLWatchService service)) throw new java.nio.file.ProviderMismatchException();
+		return service.register(this,events,modifiers);
 	}
 
 	@Override

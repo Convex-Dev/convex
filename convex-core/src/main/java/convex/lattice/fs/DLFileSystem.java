@@ -22,6 +22,7 @@ import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.UserPrincipalLookupService;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
 
 import convex.core.data.ABlob;
@@ -55,6 +56,7 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	protected final DLFSProvider provider;
 	protected final ADLFSDrive<?> drive;
 	private volatile boolean open = true;
+	private Set<DLWatchService> watchers;
 	
 	// Singleton root / empty paths
 	protected final DLPath root=new DLPath(this,DLPath.EMPTY_STRINGS,true);
@@ -117,7 +119,13 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	/** Closes this view and its I/O handles without publishing or closing the store. */
 	@Override
 	public void close() throws IOException {
-		open = false;
+		Set<DLWatchService> active;
+		synchronized (this) {
+			open=false;
+			active=watchers;
+			watchers=null;
+		}
+		if (active!=null) active.forEach(DLWatchService::close);
 	}
 
 	/** Rejects I/O through this view after close, including through existing paths. */
@@ -184,8 +192,17 @@ public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPa
 	}
 
 	@Override
-	public WatchService newWatchService() throws IOException {
-		throw new UnsupportedOperationException();
+	public synchronized WatchService newWatchService() throws IOException {
+		checkOpen();
+		if (drive==null) throw new UnsupportedOperationException("A supplier has no stable watch location");
+		if (watchers==null) watchers=new HashSet<>();
+		var watcher=new DLWatchService(this);
+		watchers.add(watcher);
+		return watcher;
+	}
+
+	synchronized void removeWatcher(DLWatchService watcher) {
+		if (watchers!=null) watchers.remove(watcher);
 	}
 
 	/**

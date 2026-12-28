@@ -10,6 +10,7 @@ import java.nio.file.NotDirectoryException;
 import java.nio.file.ReadOnlyFileSystemException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import convex.core.data.ABlob;
@@ -19,10 +20,12 @@ import convex.core.data.Index;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
+import convex.lattice.Watch;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.fs.ADLFSDrive;
 import convex.lattice.fs.ConditionFailedException;
 import convex.lattice.fs.DLFS;
+import convex.lattice.fs.DLFSChange;
 import convex.lattice.fs.DLFSCondition;
 import convex.lattice.fs.DLFSEntry;
 import convex.lattice.fs.DLFSLattice;
@@ -58,6 +61,9 @@ public final class DLFSDirectory extends ADLFSDrive<AVector<ACell>> {
 	}
 
 	@Override protected AForkableCursor<AVector<ACell>> entryCursor(DLPath path) { return nodeCursor(cursor(),path); }
+	@Override protected Watch watchDirectory(DLPath path,Consumer<DLFSChange> listener) {
+		return entryCursor(path).watch((a,b)->DLFSChange.visitNodes(a.getOrDefault(null),b.getOrDefault(null),listener));
+	}
 	@Override protected DLFSSnapshot lookup(DLPath path) throws IOException {
 		return DLFSEntry.of(DLFSNode.resolveNode(cursor().get(),path));
 	}

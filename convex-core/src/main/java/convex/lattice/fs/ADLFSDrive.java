@@ -6,6 +6,7 @@ import java.nio.file.ClosedFileSystemException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.ReadOnlyFileSystemException;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import convex.core.data.ABlob;
@@ -14,6 +15,7 @@ import convex.core.data.AVector;
 import convex.core.data.Blob;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.Persister;
+import convex.lattice.Watch;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.ATransformCursor;
 import convex.lattice.cursor.ReadOnlyCursorException;
@@ -59,6 +61,25 @@ public abstract class ADLFSDrive<V extends ACell> extends ADLFSMountedEntry<V> i
 
 	/** A drive record can delegate all path operations to its directory component. */
 	protected ADLFSDrive<?> directory() { return this; }
+
+	/** Override for a structural difference walk over a drive's native storage. */
+	protected Watch watchDirectory(DLPath path,Consumer<DLFSChange> listener) {
+		return watch((before,after)->{
+			try {
+				var a=projectDirectory(before.exists()?before.value():null,path);
+				var b=projectDirectory(after.exists()?after.value():null,path);
+				DLFSChange.visit(a,b,listener);
+			} catch (IOException e) {
+				listener.accept(DLFSChange.OVERFLOW);
+			}
+		});
+	}
+
+	private DLFSSnapshot projectDirectory(V state,DLPath path) throws IOException {
+		var root=projection.apply(state);
+		try { return root==null?null:root.resolve(path,0); }
+		catch (NotDirectoryException e) { return null; }
+	}
 
 	// Entry handles call these with absolute, normalised logical names. A projection
 	// can implement edits against its own storage without exporting a native tree.

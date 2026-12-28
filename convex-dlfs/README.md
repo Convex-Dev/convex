@@ -230,6 +230,19 @@ publish: serving drives to chosen nodes only is not supported
 ([#823](https://github.com/Convex-Dev/convex/issues/823)), and the option is
 provisional until it is.
 
+### Watch a directory
+
+With the server running and a `home` drive mounted for anonymous reads, try
+
+```sh
+curl -N -H 'Accept: text/event-stream' http://127.0.0.1:8080/api/v1/dlfs/watch/home
+```
+
+After `: ready`, create a file on the drive. Each event names an immediate
+child. A change inside a subdirectory reports a modification of that directory.
+List again after overflow or a reconnect. See [directory watches](docs/DLFS_DESIGN.md#directory-watches)
+for Java examples, identity routing and delivery guarantees.
+
 ### Host DLFS in a lattice application
 
 `DLFSApplication` is a `Regions` component over the complete hosted lattice root,

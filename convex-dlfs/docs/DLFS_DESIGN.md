@@ -676,6 +676,102 @@ supports directory creation. Recursive directory copies and `COPY_ATTRIBUTES`
 need a native destination. Cross-drive moves require two native drives so
 the source can be deleted conditionally.
 
+### Directory watches
+
+A watch observes commits at one working location. This includes component
+edits, NIO and WebDAV writes, and incoming merges that change the local view.
+A private draft stays private. Its parent sees the published result on sync.
+Registration has no initial listing and starts no replication.
+
+```java
+var drive = DLFSDrive.create();
+var docs = drive.createDirectory("docs");
+var changes = new java.util.concurrent.ConcurrentLinkedQueue<DLFSChange>();
+try (var watch = docs.watchChanges(changes::add)) {
+    docs.createFile("notes");
+    System.out.println(changes.remove()); // CREATE, notes
+}
+```
+
+The callback receives one immediate child name per visible change. A nested
+edit modifies the containing child directory. A rename gives a deletion and
+a creation. Changes to the watched directory's own metadata or deletion
+history alone are silent. The native watch follows the path, sending
+`INVALIDATED` when the directory disappears and `OVERFLOW` on recreation.
+Keep callbacks short and close the watch explicitly. The usual
+[component watch rules](../../convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes)
+apply, including synchronous callbacks and possible out-of-order concurrent delivery.
+
+NIO clients can register an existing directory on its own filesystem.
+
+```java
+var fs = drive.fileSystem();
+try (var service = fs.newWatchService()) {
+    var key = fs.getPath("/docs").register(service,
+        java.nio.file.StandardWatchEventKinds.ENTRY_CREATE);
+    docs.createFile("another");
+    var ready = service.take();
+    for (var event : ready.pollEvents()) System.out.println(event.context());
+    if (!ready.reset()) System.out.println("Directory no longer watched");
+}
+```
+
+Create, modify and delete events carry relative paths. Each key buffers up
+to 512 events. On `OVERFLOW`, refresh the listing. Removing the directory
+invalidates the key. Register again if it returns. Closing the filesystem
+closes its watch services. Live read-only components can be observed. Fixed
+snapshots and supplier-only mounts have no working location to watch.
+
+Native directories compare the changed entries of their live indexes.
+Virtual drives compare the immediate children of two projections without
+exporting their subtrees. Return equal snapshots for unchanged children to
+avoid conservative modification notices. A custom drive can override
+`watchDirectory` for a cheaper comparison.
+
+#### HTTP event stream
+
+`GET /api/v1/dlfs/watch/{drive}/{path}` with `Accept: text/event-stream`
+watches an existing directory. Omit the path for the drive root. The server
+uses WebDAV's identity routing. Omit credentials for anonymous mounts or send
+the same bearer token as for WebDAV. Invalid credentials are rejected.
+The endpoint accepts DLFS filesystems only and limits each server to 128
+simultaneous streams.
+
+```text
+: ready
+
+data: {"kind":"create","name":"notes"}
+
+data: {"kind":"modify","name":"notes"}
+
+data: {"kind":"delete","name":"notes"}
+
+data: {"kind":"overflow"}
+
+```
+
+Start a fresh listing after the ready comment and after any overflow.
+Treat events as hints to recheck names. There is no replay or global ordering.
+The server sends idle comments every 15 seconds. A removed directory, expired
+credential or server shutdown ends the stream. On reconnect, establish a
+new baseline. For retained versions use [component history](../../convex-core/docs/LATTICE_APPLICATIONS.md#keeping-history).
+
+To embed the feed on a separate Javalin server, share one `DLFSWatchAPI`
+and supply a directory and an access check for each request. For example,
+an application with a request-specific `mayRead` policy can register
+
+```java
+var streams = new DLFSWatchAPI();
+var directory = drive.fileSystem().getPath("/docs");
+routes.get("/updates", ctx ->
+    streams.watch(ctx, directory, () -> mayRead(ctx, directory)));
+```
+
+The check runs before registration and before each batch or idle comment.
+It should cover both the current credentials and the binding of the directory.
+The handler waits on the request thread, so use virtual threads. Call
+`streams.close()` before stopping the server to wake idle subscribers.
+
 ### Read-only filesystem views
 
 A `DLFSView<V>` renders a cursor over any
