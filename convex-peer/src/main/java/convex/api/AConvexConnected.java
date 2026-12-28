@@ -141,9 +141,13 @@ public abstract class AConvexConnected extends Convex {
 				m.getPayload(null);
 			} catch (Exception e) {
 				Function<Message, Predicate<Message>> delivery = unsolicitedMessageDelivery;
+				// Close can clear the handler while a partial delta is decoding.
+				// Never give that delta to a replacement connection's handler.
+				if (source!=connection) return null;
 				if (delivery != null) return delivery.apply(m);
 				throw e;
 			}
+			if (source!=connection) return null;
 			MessageType type = m.getType();
 			observeReceive();
 			if (type == MessageType.CHALLENGE) {
@@ -163,7 +167,7 @@ public abstract class AConvexConnected extends Convex {
 			}
 			Function<Message, Predicate<Message>> delivery =
 				(type == MessageType.DATA_REQUEST) ? dataRequestDelivery : unsolicitedMessageDelivery;
-			return (delivery != null) ? delivery.apply(m) : null;
+			return (delivery != null && source==connection) ? delivery.apply(m) : null;
 		} catch (Exception e) {
 			log.warn("Error in return message handler: {}",e.getMessage());
 			return null;

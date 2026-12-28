@@ -13,12 +13,15 @@ import org.junit.jupiter.api.Test;
 import convex.core.ErrorCodes;
 import convex.core.Result;
 import convex.core.SourceCodes;
+import convex.core.data.ACell;
 import convex.core.data.Blobs;
 import convex.core.data.prim.CVMLong;
+import convex.core.exceptions.PartialMessageException;
 import convex.core.message.AConnection;
 import convex.core.message.LocalConnection;
 import convex.core.message.Message;
 import convex.core.message.MessageType;
+import convex.core.store.AStore;
 
 public class RequestCorrelationTest {
 	@Test public void testConfiguredTimeoutStillReturnsResult() throws Exception {
@@ -117,6 +120,28 @@ public class RequestCorrelationTest {
 			client.returnMessageHandler.accept(Message.createResult(Result.create(CVMLong.ZERO,CVMLong.create(2)))
 					.withConnection(newConnection));
 			assertEquals(CVMLong.create(2),newRequest.get(1,TimeUnit.SECONDS).getValue());
+		}
+	}
+
+	@Test public void testReconnectDuringDecodeKeepsOldMessagesOffNewRoute() {
+		for (boolean partial:new boolean[] {false,true}) {
+			try (ConvexRemote client=new ConvexRemote(null,null)) {
+				var old=LocalConnection.createReturnable(m -> true,m -> true);
+				client.setConnection(old);
+				var received=new ArrayList<Message>();
+				// Change routes precisely between the initial source check and dispatch.
+				Message frame=new Message(MessageType.LATTICE_VALUE,null,null,old) {
+					@Override public <T extends ACell> T getPayload(AStore store) {
+						client.setConnection(LocalConnection.createReturnable(m -> true,m -> true));
+						client.setUnsolicitedMessageHandler(received::add);
+						if (partial) throw new PartialMessageException(CVMLong.ONE.getHash());
+						return null;
+					}
+				};
+				client.returnMessageHandler.accept(frame);
+				assertFalse(client.usesConnection(old));
+				assertTrue(received.isEmpty());
+			}
 		}
 	}
 
