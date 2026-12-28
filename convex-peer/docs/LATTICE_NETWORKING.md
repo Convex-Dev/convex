@@ -702,6 +702,43 @@ operations do not introduce runtime group creation or subscription negotiation.
 - **owner-authorised**: signed application data passed lattice validation; this
   is independent of every transport term above.
 
+## Watching authenticated routes
+
+Each propagation group can expose its authenticated routes as an experimental
+read-only lattice component. It lives in memory for the connection manager's
+lifetime, outside the application root. Nothing in the view is persisted,
+replicated or used to decide which peers to dial.
+
+```java
+var manager = group.getConnectionManager();
+var routes = manager.routes();
+var dirty = new AtomicBoolean(true);
+var watch = routes.watch((before, after) -> dirty.set(true));
+```
+
+Register before the first read. On the consumer thread, clear the flag with
+`dirty.getAndSet(false)` before reading `routes.value()`. Use `routes.snapshot()`
+to keep a fixed view. Close the watch when the consumer stops. Callbacks run
+on the updating thread, so keep them short.
+
+Each key is a node public key. Both flags describe who opened the connection.
+
+```clojure
+{<node-key> {:inbound true :outbound false}}
+```
+
+Here the remote node opened a connection that the group authenticated and
+upgraded. The local node can send over it. Both flags can be true. Keys with
+no authenticated route are absent, even if configured, pending verification
+or listed in discovery.
+
+The first binding samples current routes. While running, the manager updates
+the view on maintenance passes and clears it on shutdown. Changes between
+passes can coalesce. Replacing a socket with the same direction and key
+leaves the view unchanged. Use `getAuthenticatedRouteKeys()` for a fresh
+check and `trySendAuthenticated` for an actual send. A route can disappear
+after any read. Its presence grants no application permissions.
+
 ## Live peer selection
 
 A discovered node is a candidate only while it advertises a supported transport

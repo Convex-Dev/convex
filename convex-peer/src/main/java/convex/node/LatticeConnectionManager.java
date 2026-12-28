@@ -38,10 +38,14 @@ import convex.api.Convex;
 import convex.api.ConvexRemote;
 import convex.core.Result;
 import convex.core.crypto.AKeyPair;
+import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
+import convex.core.data.Keyword;
+import convex.core.data.Maps;
 import convex.core.data.Vectors;
+import convex.core.data.prim.CVMBool;
 import convex.core.store.AStore;
 import convex.core.data.Strings;
 import convex.core.exceptions.BadFormatException;
@@ -52,6 +56,9 @@ import convex.core.message.ChallengeSigner;
 import convex.core.util.Cleanup;
 import convex.core.util.ThreadUtils;
 import convex.core.util.Utils;
+import convex.lattice.ValueComponent;
+import convex.lattice.cursor.Root;
+import convex.lattice.cursor.Transactions;
 import convex.net.PeerConnectionException;
 import convex.net.PeerRefusedException;
 import convex.net.PeerTarget;
@@ -63,7 +70,7 @@ import convex.peer.Config;
  * Maintains connection intent and outbound routes for one
  * {@link LatticePropagator}.
  *
- * <p>This is a transport component. It does not read a lattice cursor or know
+ * <p>This is a transport component. It does not read an application cursor or know
  * the schema of any discovery application. A higher layer may translate its
  * own validated discovery records into {@link #updateDiscoveredPeer} calls.</p>
  *
@@ -195,6 +202,9 @@ public class LatticeConnectionManager extends AConnectionManager {
 	 */
 	private final ConcurrentHashMap<AccountKey, AConnection> upgradedInboundRoutes =
 		new ConcurrentHashMap<>();
+
+	/** Only allocated when an embedding asks to observe this manager. */
+	private volatile Root<AHashMap<AccountKey,AHashMap<Keyword,CVMBool>>> routeState;
 
 	/** Futures awaiting the next authenticated inbound-to-outbound route upgrade. */
 	private final ConcurrentHashMap<AccountKey, CompletableFuture<AConnection>> upgradedRouteWaiters =
@@ -827,6 +837,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		}
 		// An Error closing one connection leaves the rest to close and every waiter to complete
 		Cleanup cleanup=new Cleanup();
+		cleanup.run(this::refreshRoutes);
 		for (Convex connection : active) cleanup.run(() -> closeSilently(connection));
 		for (Convex connection : challenged) cleanup.run(() -> closeSilently(connection));
 		for (PendingConnection pc : pending) {
@@ -1248,7 +1259,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		if (peerKey == null) return null;
 		AConnection connection = upgradedInboundRoutes.get(peerKey);
 		if (connection == null) return null;
-		if (connection.isClosed() || !peerKey.equals(connection.getTrustedKey())) {
+		if (!authenticatedInbound(peerKey,connection)) {
 			upgradedInboundRoutes.remove(peerKey, connection);
 			return null;
 		}
@@ -1946,6 +1957,66 @@ public class LatticeConnectionManager extends AConnectionManager {
 		return keys.size();
 	}
 
+	/** A route on a connection opened by the remote node. */
+	public static final Keyword INBOUND=Keyword.intern("inbound");
+	/** A route on a connection opened by this node. */
+	public static final Keyword OUTBOUND=Keyword.intern("outbound");
+
+	private static final AHashMap<Keyword,CVMBool> IN_ONLY=Maps.of(INBOUND,true,OUTBOUND,false);
+	private static final AHashMap<Keyword,CVMBool> OUT_ONLY=Maps.of(INBOUND,false,OUTBOUND,true);
+	private static final AHashMap<Keyword,CVMBool> BOTH=Maps.of(INBOUND,true,OUTBOUND,true);
+
+	/**
+	 * Experimental. A read-only, in-memory view of authenticated routes by peer key.
+	 * Each entry has both {@link #INBOUND} and {@link #OUTBOUND} flags. Directions
+	 * describe who opened the connections. Either can carry outbound messages.
+	 *
+	 * <p>The first binding samples current routes. Maintenance refreshes the view
+	 * while running and shutdown clears it. Changes between passes can coalesce.
+	 * Keep watch callbacks short. Use {@link #trySendAuthenticated} to check a
+	 * route at send time.</p>
+	 *
+	 * @return Live component independent of the application root and store
+	 */
+	public ValueComponent<AHashMap<AccountKey,AHashMap<Keyword,CVMBool>>> routes() {
+		synchronized (connectionLock) {
+			if (routeState==null) routeState=Root.create(sampleRoutes(Maps.empty()));
+			return new ValueComponent<>(routeState.readOnly());
+		}
+	}
+
+	private static boolean authenticatedOutbound(AccountKey key,Convex peer) {
+		return peer!=null && peer.isConnected() && key.equals(peer.getVerifiedPeer());
+	}
+
+	private static boolean authenticatedInbound(AccountKey key,AConnection route) {
+		return route!=null && !route.isClosed() && key.equals(route.getTrustedKey());
+	}
+
+	// Keep unchanged branches. A peer can have both routes, or an unverified
+	// outbound connection alongside a usable inbound route.
+	private AHashMap<AccountKey,AHashMap<Keyword,CVMBool>> sampleRoutes(
+			AHashMap<AccountKey,AHashMap<Keyword,CVMBool>> previous) {
+		var keys=new HashSet<>(connections.keySet());
+		keys.addAll(upgradedInboundRoutes.keySet());
+		previous.forEach((key,flags) -> keys.add(key)); // include removals
+		var next=previous;
+		for (AccountKey key:keys) {
+			boolean out=authenticatedOutbound(key,connections.get(key));
+			boolean in=authenticatedInbound(key,upgradedInboundRoutes.get(key));
+			if (!out && !in) next=next.dissoc(key);
+			else next=next.assoc(key,in?(out?BOTH:IN_ONLY):OUT_ONLY);
+		}
+		return next;
+	}
+
+	// Serialise a maintenance sample with closeAllConnections on the private
+	// root. No connection lock is held while delivering watch callbacks.
+	private void refreshRoutes() {
+		var state=routeState;
+		if (state!=null) Transactions.executeExclusively(state,draft -> draft.update(this::sampleRoutes));
+	}
+
 	/**
 	 * Returns the node keys currently reachable over routes that have proved the
 	 * remote key by challenge/response. This excludes configured, pending and
@@ -1960,7 +2031,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		for (Map.Entry<AccountKey,Convex> entry:connections.entrySet()) {
 			AccountKey key=entry.getKey();
 			Convex peer=entry.getValue();
-			if (peer!=null && peer.isConnected() && key.equals(peer.getVerifiedPeer())) {
+			if (authenticatedOutbound(key,peer)) {
 				keys.add(key);
 			}
 		}
@@ -2145,6 +2216,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		}
 		for (CompletableFuture<Void> waiter:isolated) waiter.complete(null);
 		for (CompletableFuture<Void> waiter:starved) waiter.complete(null);
+		refreshRoutes();
 	}
 
 	/**
@@ -2672,6 +2744,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		notifyContact(peerKey);
 		completePeerWaiter(peerKey,pending.connection);
 		notifyPeerAdmitted(peerKey,pending.connection);
+		if (routeState!=null) maintenanceSignal.release();
 		pending.admission.complete(pending.connection);
 		log.debug("Verified and admitted peer {} at {}", peerKey, pending.connection.getHostAddress());
 	}
