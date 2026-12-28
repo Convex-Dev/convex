@@ -32,8 +32,12 @@ jobs:
           # Only the JDK 25 job also downloads the release plugins, so only it saves the shared cache
           cache-read-only: ${{ matrix.java != '25' }}
 
+      # Pull requests use the target branch. Pushes use the full ref so
+      # a tag named qa or master cannot select a branch's test settings.
       - name: Build and test
-        run: ./mvnw -B -Dconvex.test.extended=true clean install
+        env:
+          EXTENDED: ${{ github.ref == 'refs/heads/qa' || github.ref == 'refs/heads/master' || github.base_ref == 'qa' || github.base_ref == 'master' }}
+        run: ./mvnw -B "-Dconvex.test.extended=$EXTENDED" clean install
 
       # Sources and Javadocs are attached only under the release profile. Verify
       # them on the release JDK so ordinary green builds cannot hide publishing

@@ -19,6 +19,7 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -47,16 +48,17 @@ import convex.test.Samples;
  * as its encoding, and an inline cell's encoding length is the bytes it consumed.
  *
  * Seeds are every cell of the committed genesis, Belief and DLFS snapshots plus fixed
- * sample values. Each seed, its mutations and every short byte string are checked with
- * the CVM and the plain CAD3 decoder.
+ * sample values. Both decoders check all seeds. Everyday runs mutate the shortest and
+ * longest samples per class. Extended runs cover the full mutation corpus.
  */
 public class CanonicalDecodeTest {
 
 	private static final AStore STORE = new MemoryStore();
 	private static final CAD3Encoder[] ENCODERS = { new CVMEncoder(STORE), new CAD3Encoder(STORE) };
 
+	private static final boolean EXTENDED = Boolean.getBoolean("convex.test.extended");
 	/** Seeds per decoded class taken for mutation, spread over that class's encoding lengths */
-	private static final int SEEDS_PER_CLASS = 16;
+	private static final int SEEDS_PER_CLASS = EXTENDED ? 16 : 2;
 	/** Leading bytes mutated exhaustively: tags, counts and the first fields */
 	private static final int HEADER_POSITIONS = 8;
 	private static final int RANDOM_MUTANTS_PER_SEED = 200;
@@ -119,6 +121,7 @@ public class CanonicalDecodeTest {
 	}
 
 	@Test
+	@EnabledIfSystemProperty(named="convex.test.extended", matches="true")
 	public void testRandomMutations() {
 		for (CAD3Encoder enc : ENCODERS) {
 			Random r = new Random(99);
@@ -146,6 +149,7 @@ public class CanonicalDecodeTest {
 			for (int v = 0; v < 256; v++) {
 				checkCanonical(enc, new byte[] { (byte) v });
 			}
+			if (!EXTENDED) continue;
 			for (int v = 0; v < 65536; v++) {
 				checkCanonical(enc, new byte[] { (byte) (v >>> 8), (byte) v });
 			}

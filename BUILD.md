@@ -21,11 +21,41 @@ replace `./mvnw` with `.\mvnw.cmd` and keep the remaining arguments unchanged.
 ./mvnw -B -T1C test
 ```
 
-Use `./mvnw -B clean verify` for final verification. `install` also copies the
+Use `./mvnw -B clean verify` for a clean everyday build. `install` also copies the
 artifacts into `~/.m2`, where other local projects resolve them, so keep it for
 releases and for a sibling project that needs the fresh snapshot. Ordinary
 builds do not generate source/Javadoc jars or load Maven Central publishing;
 `-Prelease` enables those release-only artifacts and services.
+
+### Everyday and extended tests
+
+Local builds use the everyday suite on every branch. Select the extended suite
+explicitly to reproduce QA or release testing. Neither `clean`, `verify`,
+`install` nor `-Prelease` selects it.
+
+```bash
+# Everyday core tests
+./mvnw -B -T1C test -pl convex-core -am
+
+# Extended core tests
+./mvnw -B -T1C test -pl convex-core -am '-Dconvex.test.extended=true'
+
+# Clean extended build of all modules, including convex.jar
+./mvnw -B '-Dconvex.test.extended=true' clean install
+```
+
+In Eclipse, add `-Dconvex.test.extended=true` to the JUnit launch's VM arguments
+for the extended run. Omit it for everyday testing.
+
+| Coverage | Everyday | Extended adds |
+|---|---|---|
+| Canonical decoding | Both decoders round-trip all seeds, check every single byte and mutate the shortest and longest seed per decoded class | Up to 16 seeds per class for header mutations, fixed-seed random mutations and all two-byte inputs |
+| Etch durability | Cut every operation halfway through flush and close traces for plain v3. Check header prefixes, tail repair and cleanup for all configurations | Cut each operation before, halfway through and after writing its range across all five configurations |
+| Etch lifecycle and rebuild | Representative lifecycle cases, one complete rebuild, damaged files and tails | Full lifecycle and rebuild format matrices |
+| Hash map and set merges | Tree shape and regression tests | Randomised `HashMergeFuzzTest` |
+
+Both suites run the ordinary property tests and local client/server tests.
+Peer soak tests and deployment smoke checks have separate switches.
 
 ### Core test execution
 
@@ -37,9 +67,9 @@ share setup use both `@TestInstance(PER_CLASS)` and `@Execution(CONCURRENT)`;
 scratch data local to a test. Use a narrow `@ResourceLock` for shared mutable
 resources, or `SAME_THREAD` within a class only when its lifecycle requires it.
 Vintage runs the existing JUnit 4/quickcheck classes concurrently.
-Canonical decoding header mutations run once per seed as parameterised tests,
+Canonical decoding header mutations run once per selected seed as parameterised tests,
 sharing the snapshot fixtures and retaining every decoder, byte and position.
-The Etch durability matrix injects every crash point and checks the live state
+The Etch durability matrix injects each selected failure and checks the live state
 each time. It reopens and repairs each byte-distinct crash image once per
 configuration, including images common to flush and close.
 Watch lifetime tests prepare all live and abandoned handles before requesting a
@@ -56,19 +86,6 @@ temp directory.
 On JDK 22+, `test-compile` compiles the FFM backend alongside its tests.
 `prepare-package` builds the versioned copy for the multi-release jar. This
 keeps the versioned output from invalidating an unchanged `mvnw test` run.
-
-The everyday run covers representative Etch lifecycle configurations and a
-complete rebuild. Exhaustive lifecycle and physical-rebuild format matrices, and
-the randomised hash map and set merge checks (`HashMergeFuzzTest`), run in CI
-and release builds. To include them locally:
-
-```bash
-./mvnw -B test -pl convex-core -am -Dconvex.test.extended=true
-```
-
-In Eclipse, add `-Dconvex.test.extended=true` to the JUnit launch's VM arguments
-for the exhaustive run; omit it for everyday testing. No tests are forked into
-separate processes to obtain concurrency.
 
 ### CLI, database and local integration tests
 
@@ -160,11 +177,26 @@ one on purpose captures it, so it is asserted and not written:
 
 ## CI Workflows
 
-Four GitHub Actions workflows handle continuous integration:
-
 ### Build (`build.yml`)
 
-Runs on every push to any branch, and on pull requests (including from forks). Builds the project and runs all tests. Superseded runs on the same branch/PR are cancelled automatically.
+Build runs on pushes and pull requests on Linux with JDK 21 and 25. JDK 25
+also checks release packaging. Superseded runs on the same branch or PR are
+cancelled automatically.
+
+| Push branch or pull request target | Build tests |
+|---|---|
+| `develop` and other development branches | Everyday |
+| `qa` and `master` | Extended |
+
+### QA (`qa.yml` on the `qa` branch)
+
+Pushing a candidate to `qa` also runs the separate QA workflow on Linux.
+It exercises 3,000 network joins under CPU load and a 3 GiB DLFS copy,
+checks the packaged jar's version and SBOM generation, starts a four-peer
+network from the jar and runs deployment smoke checks against it. It also
+builds and starts the Docker image and queries the local network. A pull
+request targeting `qa` gets the extended Build checks. The additional QA
+jobs run only after a push to `qa` and publish nothing.
 
 ### CodeQL (`codeql.yml`)
 
@@ -172,7 +204,10 @@ Static security analysis for the Java codebase (tests run separately in `build.y
 
 ### Release (`release.yml`)
 
-Run by hand on `master` with the version to release (step 6). Builds and tests that commit, then creates the version tag and a GitHub Release with `convex.jar` attached, together with its SHA-256 checksum, an SBOM and a signed build-provenance attestation (verifiable with `gh attestation verify convex.jar -R Convex-Dev/convex`). It does not publish Docker images; step 10 does that by hand.
+Run by hand on `master` with the version to release (step 6). Runs the extended
+suite on JDK 25, then creates the version tag and a GitHub Release with
+`convex.jar`, its SHA-256 checksum, an SBOM and a signed build-provenance
+attestation. Step 10 publishes the Docker image separately.
 
 ### Docker (`docker.yml`)
 
@@ -191,17 +226,12 @@ Requires two secrets configured in the GitHub repository:
 ### 1. Ensure clean build
 
 ```bash
-./mvnw -B clean install
+./mvnw -B '-Dconvex.test.extended=true' clean install
 ```
 
-All tests must pass, including headless (no GUI) — the CI server runs on headless Linux.
-
-Also confirm the latest CI run on `develop` is green before proceeding (a local build
-does not exercise the headless-Linux environment the release workflow uses):
-
-```bash
-gh run list --branch develop --limit 1
-```
+All tests must pass headless. The following Git commands use Bash and keep the
+candidate commit in a shell variable through step 3. Pushes, QA promotion and
+release each need authorisation.
 
 ### 2. Update CHANGELOG
 
@@ -223,9 +253,41 @@ release:
 Then:
 
 - Rename the `## [X.Y.Z-SNAPSHOT] - Unreleased` heading to `## [X.Y.Z] - YYYY-MM-DD` (exact format — the release workflow parses the section header by `## [<version>]`, so the version and heading must match).
-- Commit to `develop` and push it. The release is made from `origin/develop`.
+- Commit to `develop` and push it. Include the changelog in the candidate sent to QA.
 
-### 3. Merge to master in a release worktree
+### 3. Promote to QA and merge the tested candidate to master
+
+Fetch the pushed candidate and record its commit. Confirm the Build run for
+that commit on `develop` succeeded on both JDKs.
+
+```bash
+git fetch origin
+candidate=$(git rev-parse origin/develop)
+gh run list --workflow build.yml --branch develop --event push --commit "$candidate"
+```
+
+The `qa` branch carries its own `.github/workflows/qa.yml`. Merge the candidate
+into it in a temporary worktree. Stop if the merge conflicts or the diff shows
+any other difference from the candidate.
+
+```bash
+git worktree add --detach ../convex-qa origin/qa
+git -C ../convex-qa merge --no-ff "$candidate" -m "Merge develop into qa for the release candidate"
+qa_commit=$(git -C ../convex-qa rev-parse HEAD)
+git diff --exit-code "$candidate" "$qa_commit" -- . ':(exclude).github/workflows/qa.yml'
+```
+
+After the diff check, push the QA merge and wait for **both Build and QA** to
+succeed on that exact commit. A missing, failed or cancelled run does not qualify.
+
+```bash
+git -C ../convex-qa push origin HEAD:refs/heads/qa
+gh run list --branch qa --event push --commit "$qa_commit"
+```
+
+Keep the candidate SHA even if `develop` advances. Fix failures on `develop`
+and repeat promotion with the corrected candidate. Remove the temporary
+worktree with `git worktree remove ../convex-qa` once its merge is pushed.
 
 The release runs in its own worktree on `master`. The main checkout stays on
 `develop` for everyone else working in it, and nothing there can move the release
@@ -236,11 +298,10 @@ git fetch origin
 git worktree add ../convex-release master
 cd ../convex-release
 git merge --ff-only origin/master
-git merge --no-ff origin/develop
+git merge --no-ff "$candidate"
 ```
 
-Merging `origin/develop` releases what was pushed and built by CI, and nothing
-committed locally since.
+This keeps the QA workflow on `qa` and excludes later development commits.
 
 ### 4. Set version
 
@@ -280,7 +341,7 @@ As part of the same version-bump commit, also update:
 carries the snapshot version. Smoke-testing it would validate the wrong artifact:
 
 ```bash
-./mvnw -B clean install
+./mvnw -B '-Dconvex.test.extended=true' clean install
 java -jar convex-integration/target/convex.jar --version
 ```
 
@@ -318,9 +379,10 @@ Do **not** proceed to Maven Central until the GitHub Release is confirmed live.
 
 #### If the release workflow fails
 
-A failed run creates no tag and no release. Find the cause, fix it on `develop`,
-merge it into the release worktree's `master` as in step 3, push `master` and run
-the workflow again. A failure outside the commit, such as a runner fault, needs only
+A failed run creates no tag and no release. Fix code failures on `develop`,
+repeat the QA checks in step 3, merge the tested candidate into the existing
+release worktree, rebuild as in step 5 and repeat step 6.
+A failure outside the commit, such as a runner fault, needs only
 `gh run rerun <run-id>`.
 
 ### 8. Deploy to Maven Central

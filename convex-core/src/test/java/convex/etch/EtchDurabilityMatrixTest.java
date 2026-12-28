@@ -31,8 +31,8 @@ import convex.core.data.Vectors;
  * <p>The real mutation, index, sync, close and repair code runs over
  * {@link DurableEtchFileMapper}, which keeps separate live and durable images: writes
  * change only live bytes, and only a force copies its range into the durable image.
- * Each storage operation of an uninterrupted trace is then cut in turn, persisting
- * none, half or all of its range, and the durable image is checked: a clean image
+ * Extended runs cut each storage operation of an uninterrupted trace in turn, persisting
+ * none, half or all of its range. Each distinct durable image is checked: a clean image
  * opens with its root complete, a dirty one is refused by normal open, and repair
  * leaves the source unchanged and never publishes a newer or incomplete root.
  *
@@ -42,6 +42,7 @@ import convex.core.data.Vectors;
  * algorithm, not whether a disk honours force on power loss.
  */
 public class EtchDurabilityMatrixTest {
+	private static final boolean EXTENDED=Boolean.getBoolean("convex.test.extended");
 	private static final byte[] KEY=new byte[32];
 	private static final byte[] SALT=new byte[32];
 	static { Arrays.fill(KEY,(byte)37); Arrays.fill(SALT,(byte)19); }
@@ -105,7 +106,12 @@ public class EtchDurabilityMatrixTest {
 		else f.store.flush();
 	}
 
-	@ParameterizedTest @MethodSource("configs")
+	// Keep the other repair, cleanup and header checks on every configuration.
+	static Stream<EtchConfig> crashConfigs() {
+		return configs().filter(c->EXTENDED || c.getCipherMode()==EtchConfig.CipherMode.NONE);
+	}
+
+	@ParameterizedTest @MethodSource("crashConfigs")
 	public void cutsAcrossMutationSyncAndClose(EtchConfig config) throws Exception {
 		AString[] values=collision();
 		byte[] seed;
@@ -132,7 +138,11 @@ public class EtchDurabilityMatrixTest {
 			trace.store.close();
 			for (int cut=0;cut<events.size();cut++) {
 				var event=events.get(cut);
-				for (int prefix:new int[] {0,event.length()/2,event.length()}) {
+				// Exercise every cut on both flush and close, with one torn write
+				// per operation in everyday runs.
+				int half=event.length()/2;
+				int[] prefixes=EXTENDED?new int[] {0,half,event.length()}:new int[] {half};
+				for (int prefix:prefixes) {
 					Fixture f=fixture(config,seed);
 					f.mapper.arm(cut,prefix);
 					try {

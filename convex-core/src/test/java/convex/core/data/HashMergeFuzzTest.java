@@ -44,7 +44,7 @@ import convex.test.Samples;
  * or conj, pass validation, and be the receiver itself when it equals it. A merge function is
  * called once for each key the merge passes to it, with that key's values in argument order.
  *
- * Runs with {@code -Dconvex.test.extended=true}, as CI and release builds do. The tree shape
+ * Runs with {@code -Dconvex.test.extended=true}, as QA and release builds do. The tree shape
  * tests in {@link MapsTest} and {@link SetsTest} cover the same cases in everyday runs.
  */
 @EnabledIfSystemProperty(named="convex.test.extended", matches="true")
