@@ -55,7 +55,21 @@ for the extended run. Omit it for everyday testing.
 | Hash map and set merges | Tree shape and regression tests | Randomised `HashMergeFuzzTest` |
 
 Both suites run the ordinary property tests and local client/server tests.
-Peer soak tests and deployment smoke checks have separate switches.
+Soak tests and deployment smoke checks have separate switches.
+
+### Soak tests
+
+Soak tests need `-Dconvex.soak=true`, so neither suite runs them.
+`JoinNetworkSoakTest` runs in the QA workflow. The lattice soak tests make long
+random runs of transactions and forks, DLFS edits and three-node replication, and
+compare the results with exact models. Run them when changing lattice code:
+
+```bash
+./mvnw -B test -pl convex-core,convex-dlfs,convex-integration -am '-Dtest=ShopSoakTest,DLFSSoakTest,ReplicationSoakTest' '-Dsurefire.failIfNoSpecifiedTests=false' '-Dsurefire.timeout=600' '-Dconvex.soak=true'
+```
+
+A failure prints its seed; add `-Dconvex.soak.seed=<seed>` to make the same choices
+again. The [Soak workflow](#soak-soakyml) runs several seeds on GitHub.
 
 ### Core test execution
 
@@ -188,7 +202,7 @@ cancelled automatically.
 | `develop` and other development branches | Everyday |
 | `qa` and `master` | Extended |
 
-### QA (`qa.yml` on the `qa` branch)
+### QA (`qa.yml`)
 
 Pushing a candidate to `qa` also runs the separate QA workflow on Linux.
 It exercises 3,000 network joins under CPU load and a 3 GiB DLFS copy,
@@ -197,6 +211,17 @@ network from the jar and runs deployment smoke checks against it. It also
 builds and starts the Docker image and queries the local network. A pull
 request targeting `qa` gets the extended Build checks. The additional QA
 jobs run only after a push to `qa` and publish nothing.
+
+### Soak (`soak.yml`)
+
+Manual-dispatch only: runs the lattice [soak tests](#soak-tests) on a branch, once
+for each seed. Run it on each release candidate (step 3), or on demand from
+Actions > Soak > Run workflow or the CLI:
+
+```bash
+gh workflow run soak.yml --ref <branch>
+gh workflow run soak.yml --ref <branch> -f seeds="7 101"
+```
 
 ### CodeQL (`codeql.yml`)
 
@@ -266,28 +291,24 @@ candidate=$(git rev-parse origin/develop)
 gh run list --workflow build.yml --branch develop --event push --commit "$candidate"
 ```
 
-The `qa` branch carries its own `.github/workflows/qa.yml`. Merge the candidate
-into it in a temporary worktree. Stop if the merge conflicts or the diff shows
-any other difference from the candidate.
+Move `qa` to exactly that commit. `qa` only ever holds commits from `develop`, so
+this is a fast-forward; if Git refuses it, find out what else was pushed to `qa`
+rather than forcing it.
 
 ```bash
-git worktree add --detach ../convex-qa origin/qa
-git -C ../convex-qa merge --no-ff "$candidate" -m "Merge develop into qa for the release candidate"
-qa_commit=$(git -C ../convex-qa rev-parse HEAD)
-git diff --exit-code "$candidate" "$qa_commit" -- . ':(exclude).github/workflows/qa.yml'
+git push origin "$candidate":refs/heads/qa
 ```
 
-After the diff check, push the QA merge and wait for **both Build and QA** to
-succeed on that exact commit. A missing, failed or cancelled run does not qualify.
+Then run the lattice soak tests once on the same commit, and wait for **Build, QA
+and Soak** to succeed on it. A missing, failed or cancelled run does not qualify.
 
 ```bash
-git -C ../convex-qa push origin HEAD:refs/heads/qa
-gh run list --branch qa --event push --commit "$qa_commit"
+gh workflow run soak.yml --ref qa
+gh run list --branch qa --commit "$candidate"
 ```
 
 Keep the candidate SHA even if `develop` advances. Fix failures on `develop`
-and repeat promotion with the corrected candidate. Remove the temporary
-worktree with `git worktree remove ../convex-qa` once its merge is pushed.
+and repeat promotion with the corrected candidate.
 
 The release runs in its own worktree on `master`. The main checkout stays on
 `develop` for everyone else working in it, and nothing there can move the release
@@ -301,7 +322,7 @@ git merge --ff-only origin/master
 git merge --no-ff "$candidate"
 ```
 
-This keeps the QA workflow on `qa` and excludes later development commits.
+This excludes later development commits.
 
 ### 4. Set version
 

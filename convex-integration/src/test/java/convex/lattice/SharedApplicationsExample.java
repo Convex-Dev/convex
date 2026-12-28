@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import convex.api.Convex;
 import convex.api.ConvexRemote;
@@ -63,13 +64,13 @@ public final class SharedApplicationsExample {
 		/** A relay of the region as the host holds it */
 		private final Social published;
 
-		SocialApp(LatticeHost<Index<Keyword,ACell>> host,AKeyPair user,long time) {
+		SocialApp(LatticeHost<Index<Keyword,ACell>> host,AKeyPair user,Supplier<CVMLong> clock) {
 			super(host.cursor());
 			published=Social.connect(LazyCursor.create(host.cursor(),Social.KEY_SOCIAL));
 			// The region is the host index's entry, created by its first publication. This
 			// application makes it over a fork, so its sync publishes it.
 			createRegion(Social.KEY_SOCIAL,(AForkableCursor<AHashMap<ACell,SignedData<Index<Keyword,ACell>>>> region) ->
-				Social.connect(region,DIDKeyAuthorizer.CONVEX,(owner,value) -> user.signData(value),() -> CVMLong.create(time)).fork());
+				Social.connect(region,DIDKeyAuthorizer.CONVEX,(owner,value) -> user.signData(value),clock).fork());
 		}
 
 		/** A user's feed in the staged region; edits stay private until {@link #sync()}. */
@@ -103,17 +104,22 @@ public final class SharedApplicationsExample {
 		 * deterministic; a real deployment uses the clock.
 		 */
 		public static Node open(EtchStore store,AKeyPair nodeKey,long time) throws Exception {
-			return new Node(store,nodeKey,time);
+			return open(store,nodeKey,() -> CVMLong.create(time));
 		}
 
-		private Node(EtchStore store,AKeyPair nodeKey,long time) throws Exception {
+		/** Opens a node whose writes take their timestamps from a clock. */
+		public static Node open(EtchStore store,AKeyPair nodeKey,Supplier<CVMLong> clock) throws Exception {
+			return new Node(store,nodeKey,clock);
+		}
+
+		private Node(EtchStore store,AKeyPair nodeKey,Supplier<CVMLong> clock) throws Exception {
 			host=LatticeHost.open(store);
 			// Infrastructure is registered once; both domain applications use its live state.
 			infrastructure=host.addApplication(P2PApplication.connect(P2PLattice.ROOT,host));
-			social=host.addApplication(new SocialApp(host,ALICE,time));
+			social=host.addApplication(new SocialApp(host,ALICE,clock));
 			// A fork of the files application is its own publication boundary: incoming files
 			// reach its working copy, and only its sync publishes Bob's edits.
-			files=host.addApplication(new DLFSApplication(host,BOB::signData,() -> CVMLong.create(time),
+			files=host.addApplication(new DLFSApplication(host,BOB::signData,clock,
 				DLFSLattice.DEFAULT_MAX_FUTURE_TIMESTAMP_SKEW).fork());
 
 			var config=NodeConfig.localNetwork();

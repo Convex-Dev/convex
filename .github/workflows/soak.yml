@@ -1,0 +1,51 @@
+# .github/workflows/soak.yml
+# Long random tests of lattice transactions, DLFS and replication, run by hand:
+#   gh workflow run soak.yml --ref <branch>
+# Run them once on each release candidate (BUILD.md step 3), and whenever a change
+# to lattice code calls for it.
+name: Soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: 'Seeds to run, separated by spaces; a failure prints the seed to repeat'
+        required: true
+        default: '20261227 7 101 202 303 404'
+
+permissions:
+  contents: read
+
+jobs:
+  lattice:
+    name: Lattice transactions, DLFS and replication
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # Inputs reach the shell as variables, never interpolated into the script
+    env:
+      SEEDS: ${{ inputs.seeds }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: 25
+          cache: maven
+          cache-read-only: true
+      - name: Build without tests
+        run: ./mvnw -B -DskipTests install -pl convex-integration,convex-dlfs,convex-core -am
+      # Every seed runs even when an earlier one fails
+      - name: Run each seed
+        run: |
+          FAILED=
+          for SEED in $SEEDS; do
+            echo "::group::Seed $SEED"
+            ./mvnw -B --fail-at-end -Dsurefire.timeout=600 test -pl convex-core,convex-dlfs,convex-integration '-Dtest=ShopSoakTest,DLFSSoakTest,ReplicationSoakTest' -Dsurefire.failIfNoSpecifiedTests=false -Dconvex.soak=true "-Dconvex.soak.seed=$SEED" || FAILED="$FAILED $SEED"
+            echo "::endgroup::"
+          done
+          if [ -n "$FAILED" ]; then
+            echo "::error::Failed with seeds:$FAILED"
+            exit 1
+          fi

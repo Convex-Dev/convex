@@ -248,9 +248,7 @@ public final class ShopExample {
 		static AHashMap<CVMLong,Keyword> merge(AHashMap<CVMLong,Keyword> own,AHashMap<CVMLong,Keyword> other) {
 			if (own==null) return other;
 			if (other==null) return own;
-			AHashMap<CVMLong,Keyword> merged=other;
-			for (var order:own.entrySet()) merged=merged.assoc(order.getKey(),order.getValue());
-			return merged;
+			return own.mergeDifferences(other,(o,t) -> (o!=null)?o:t);
 		}
 	}
 }
