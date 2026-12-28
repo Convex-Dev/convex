@@ -14,9 +14,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.event.Level;
 
 import convex.db.ConvexDB;
 import convex.db.lattice.RowLWW;
+import convex.peer.ExpectedLogs;
 
 /**
  * Tests for PgServer bind-address defaults, authentication enforcement, and
@@ -92,6 +94,16 @@ public class PgServerSecurityTest {
 			.build());
 	}
 
+	private void startExpectingPlaintextWarning() throws Exception {
+		try (var logs=ExpectedLogs.onThreads(PgServer.class.getName(),Thread.currentThread()).open()) {
+			server.start();
+			assertEquals(1,logs.records().size());
+			var warning=logs.records().getFirst();
+			assertEquals(Level.WARN,warning.level());
+			assertTrue(warning.format().contains("require TLS"),warning::format);
+		}
+	}
+
 	@Test
 	public void testNonLoopbackAllowedWithPassword() throws Exception {
 		server = PgServer.builder()
@@ -100,7 +112,7 @@ public class PgServerSecurityTest {
 			.database(dbName)
 			.password("s3cret")
 			.build();
-		server.start();
+		startExpectingPlaintextWarning();
 
 		try (Connection conn = connect(dbName, "alice", "s3cret")) {
 			assertEquals("1", queryString(conn, "SELECT 1"));
@@ -140,7 +152,7 @@ public class PgServerSecurityTest {
 			.username("alice")
 			.password("secret")
 			.build();
-		server.start();
+		startExpectingPlaintextWarning();
 
 		try (Connection conn = connect(dbName, "alice", "secret")) {
 			assertEquals("1", queryString(conn, "SELECT 1"));

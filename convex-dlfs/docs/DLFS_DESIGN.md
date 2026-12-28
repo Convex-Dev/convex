@@ -1086,9 +1086,9 @@ to choose publication after successful mutations, for example
 The callback belongs to service wiring; domain components know only their cursors.
 The component hierarchy passes its `Persister`, normally the host's store, to each
 drive's `DLFSLocal` adapter, while `sync()` remains the explicit publication and replication
-boundary. NIO channel writes install store-backed references every 16 MiB, and file
-writers save content every 1 MiB before their single install, without selecting
-retained GC roots. A region, drive collection or
+boundary. NIO channels install store-backed references every 1 MiB written,
+including overwrites. File writers save content at the same interval before
+their single install. Neither operation selects retained GC roots. A region, drive collection or
 drive `fork()` is a temporary working component and only merges logical changes when
 explicitly synced.
 

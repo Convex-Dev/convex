@@ -130,16 +130,14 @@ public final class DIDDocuments {
 	 * @return keys in document order, without repeats; empty if none count
 	 */
 	public static AVector<AccountKey> authenticationKeys(AMap<AString,ACell> document) {
-		AVector<AccountKey> keys=Vectors.empty();
 		AString did=RT.ensureString(document.get(ID));
-		if (did==null) return keys;
-		Map<String,AMap<AString,ACell>> methods=new HashMap<>();
-		AVector<ACell> declared=items(document.get(VERIFICATION_METHOD));
-		for (long i=0; i<declared.count(); i++) {
-			AMap<AString,ACell> method=RT.ensureMap(declared.get(i));
-			String id=(method==null)?null:absolute(RT.ensureString(method.get(ID)),did);
-			if (id!=null) methods.put(id,method);
-		}
+		if (did==null) return Vectors.empty();
+		return authenticationKeys(document,did,declaredMethods(document,did));
+	}
+
+	static AVector<AccountKey> authenticationKeys(AMap<AString,ACell> document,AString did,
+			Map<String,AMap<AString,ACell>> methods) {
+		AVector<AccountKey> keys=Vectors.empty();
 		AVector<ACell> entries=items(document.get(AUTHENTICATION));
 		for (long i=0; i<entries.count(); i++) {
 			ACell entry=entries.get(i);
@@ -154,6 +152,17 @@ public final class DIDDocuments {
 			if (key!=null && !keys.contains(key)) keys=keys.conj(key);
 		}
 		return keys;
+	}
+
+	/** Index top-level methods by the same absolute id used for relationship references. */
+	static Map<String,AMap<AString,ACell>> declaredMethods(AMap<AString,ACell> document,AString did) {
+		Map<String,AMap<AString,ACell>> methods=new HashMap<>();
+		for (ACell entry:items(document.get(VERIFICATION_METHOD))) {
+			AMap<AString,ACell> method=RT.ensureMap(entry);
+			String id=(method==null)?null:absolute(RT.ensureString(method.get(ID)),did);
+			if (id!=null) methods.put(id,method);
+		}
+		return methods;
 	}
 
 	/**

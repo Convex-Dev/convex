@@ -45,11 +45,15 @@ Avoid `clean` while iterating; use it for the final verification below.
 
 ## Running Tests
 
-Run the whole test suite:
+Run the everyday suite across all modules:
 
 ```bash
 ./mvnw -B test
 ```
+
+Use `./mvnw -B '-Dconvex.test.extended=true' clean verify` for the extended
+suite used on `qa`, `master` and releases. See
+[everyday and extended tests](BUILD.md#everyday-and-extended-tests) for coverage.
 
 Run the tests for a single module (much faster while iterating):
 
@@ -71,6 +75,7 @@ external services.
 ## Branch Strategy
 
 - **`develop`** — active development; the default branch and the target for pull requests.
+- **`qa`** — release candidates promoted from `develop` for extended tests and [QA checks](BUILD.md#ci-workflows).
 - **`master`** — release branch; updated as part of the release process only.
 - **Feature branches** — branch from `develop` and open your PR back against `develop`.
 

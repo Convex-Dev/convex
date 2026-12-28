@@ -316,8 +316,8 @@ public class DLFSApplicationTest {
 	@SuppressWarnings("unchecked")
 	@Test void aStagedDrivePersistsItsOwnFilesAndTheApplicationPersistsThemAll() throws Exception {
 		// Below the interval at which content is saved as it is written
-		byte[] megabyte=new byte[1024*1024];
-		for (int i=0;i<megabyte.length;i++) megabyte[i]=(byte)(i*31);
+		byte[] payload=new byte[DLFileSystem.BLOB_PERSIST_INTERVAL-1];
+		for (int i=0;i<payload.length;i++) payload[i]=(byte)(i*31);
 		try (EtchStore store=EtchStore.createTemp("dlfs-staged-persist");
 				LatticeHost<Index<Keyword,ACell>> host=LatticeHost.create(store)) {
 			host.sync();
@@ -326,8 +326,8 @@ public class DLFSApplicationTest {
 			var drives=staged.drives(OWNER.getAccountKey());
 			DLFSDrive first=drives.createDrive("first");
 			DLFSDrive second=drives.createDrive("second");
-			Files.write(first.fileSystem().getPath("/a.bin"),megabyte);
-			Files.write(second.fileSystem().getPath("/b.bin"),megabyte);
+			Files.write(first.fileSystem().getPath("/a.bin"),payload);
+			Files.write(second.fileSystem().getPath("/b.bin"),payload);
 			assertInstanceOf(RefDirect.class,content(first,"/a.bin").getRef(0));
 
 			first.persist(host::persist);
@@ -336,7 +336,7 @@ public class DLFSApplicationTest {
 
 			staged.persist(host::persist);
 			assertInstanceOf(RefSoft.class,content(second,"/b.bin").getRef(0));
-			assertArrayEquals(megabyte,Files.readAllBytes(second.fileSystem().getPath("/b.bin")));
+			assertArrayEquals(payload,Files.readAllBytes(second.fileSystem().getPath("/b.bin")));
 			var owners=(AHashMap<ACell,SignedData<ACell>>)staged.value().get(Keywords.FS);
 			assertTrue(owners.get(OWNER.getAccountKey()).checkSignature());
 			assertNull(host.cursor().get().get(Keywords.FS),"Persisting publishes nothing");

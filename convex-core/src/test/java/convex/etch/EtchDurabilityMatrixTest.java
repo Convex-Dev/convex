@@ -8,6 +8,8 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.io.TempDir;
@@ -29,8 +31,8 @@ import convex.core.data.Vectors;
  * <p>The real mutation, index, sync, close and repair code runs over
  * {@link DurableEtchFileMapper}, which keeps separate live and durable images: writes
  * change only live bytes, and only a force copies its range into the durable image.
- * Each storage operation of an uninterrupted trace is then cut in turn, persisting
- * none, half or all of its range, and the durable image is checked: a clean image
+ * Extended runs cut each storage operation of an uninterrupted trace in turn, persisting
+ * none, half or all of its range. Each distinct durable image is checked: a clean image
  * opens with its root complete, a dirty one is refused by normal open, and repair
  * leaves the source unchanged and never publishes a newer or incomplete root.
  *
@@ -40,6 +42,7 @@ import convex.core.data.Vectors;
  * algorithm, not whether a disk honours force on power loss.
  */
 public class EtchDurabilityMatrixTest {
+	private static final boolean EXTENDED=Boolean.getBoolean("convex.test.extended");
 	private static final byte[] KEY=new byte[32];
 	private static final byte[] SALT=new byte[32];
 	static { Arrays.fill(KEY,(byte)37); Arrays.fill(SALT,(byte)19); }
@@ -103,7 +106,12 @@ public class EtchDurabilityMatrixTest {
 		else f.store.flush();
 	}
 
-	@ParameterizedTest @MethodSource("configs")
+	// Keep the other repair, cleanup and header checks on every configuration.
+	static Stream<EtchConfig> crashConfigs() {
+		return configs().filter(c->EXTENDED || c.getCipherMode()==EtchConfig.CipherMode.NONE);
+	}
+
+	@ParameterizedTest @MethodSource("crashConfigs")
 	public void cutsAcrossMutationSyncAndClose(EtchConfig config) throws Exception {
 		AString[] values=collision();
 		byte[] seed;
@@ -113,6 +121,10 @@ public class EtchDurabilityMatrixTest {
 			initial.store.flush();
 			seed=initial.mapper.image();
 		} finally { initial.store.close(); }
+		// A cut before a force often leaves exactly the same durable bytes as an earlier
+		// cut, including across flush and close. Exercise every failure and its live
+		// assertions, but reopen and repair each distinct file just once per config.
+		Set<byte[]> checked=new TreeSet<>(Arrays::compare);
 		for (boolean close:new boolean[] {false,true}) {
 			Fixture trace=fixture(config,seed);
 			trace.mapper.arm(-1,0);
@@ -120,12 +132,17 @@ public class EtchDurabilityMatrixTest {
 			var events=java.util.List.copyOf(trace.mapper.events);
 			assertTrue(events.stream().anyMatch(e->e.kind()==DurableEtchFileMapper.Kind.SLOT_WRITE));
 			assertTrue(events.stream().anyMatch(e->e.kind()==DurableEtchFileMapper.Kind.BODY_FORCE));
-			assertEquals(Vectors.of(values[0],values[1]).getHash(),select(trace.mapper.image(),key(config)).getRootHash());
-			checkImage(config,trace.mapper.image());
+			byte[] completed=trace.mapper.image();
+			assertEquals(Vectors.of(values[0],values[1]).getHash(),select(completed,key(config)).getRootHash());
+			if (checked.add(completed)) checkImage(config,completed);
 			trace.store.close();
 			for (int cut=0;cut<events.size();cut++) {
 				var event=events.get(cut);
-				for (int prefix:new int[] {0,event.length()/2,event.length()}) {
+				// Exercise every cut on both flush and close, with one torn write
+				// per operation in everyday runs.
+				int half=event.length()/2;
+				int[] prefixes=EXTENDED?new int[] {0,half,event.length()}:new int[] {half};
+				for (int prefix:prefixes) {
 					Fixture f=fixture(config,seed);
 					f.mapper.arm(cut,prefix);
 					try {
@@ -136,7 +153,7 @@ public class EtchDurabilityMatrixTest {
 								||event.kind()==DurableEtchFileMapper.Kind.HEADER_FORCE && cut==1?2:3;
 						assertEquals(expected,f.header.generation(),event.toString());
 						if (cut<2) assertEquals(seed.length,f.store.getEtch().getDataLength(),"No mutation before OPEN force");
-						checkImage(config,image);
+						if (checked.add(image)) checkImage(config,image);
 					} finally {
 						try { f.store.getEtch().closeChecked(); } catch (IOException expected) { /* crashed storage */ }
 						assertTrue(f.mapper.closed,"Close failure must still release mapping");

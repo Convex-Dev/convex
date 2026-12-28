@@ -3,6 +3,7 @@ package convex.p2p;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -48,6 +49,37 @@ class P2PBookmarksTest {
 		assertEquals(listed,snapshot.list());
 		assertTrue(peers.forget(A));
 		assertEquals(Maps.empty(),slot.get());
+	}
+
+	@Test
+	void watchOnlyCommittedPrivateEdits() {
+		var slot=LazyCursor.<ACell>create(Cursors.root(Maps.empty()),Strings.create("private"));
+		var peers=P2PBookmarks.bind(slot);
+		var snapshots=new ArrayList<P2PBookmarks>();
+		try (var watch=peers.getWatcher().watch((old,next) -> snapshots.add(next))) {
+			assertFalse(slot.exists());
+			peers.save(A,null);
+			assertThrows(IllegalArgumentException.class,() -> Transactions.execute(slot,draft -> {
+				P2PBookmarks.bind(draft).save(B,LABEL);
+				throw new IllegalArgumentException("abort");
+			}));
+			Transactions.execute(slot,draft -> {
+				var edits=P2PBookmarks.bind(draft);
+				edits.save(A,Strings.create("draft"));
+				edits.save(A,LABEL);
+				assertEquals(1,snapshots.size());
+			});
+			peers.save(A,LABEL);
+			peers.save(A,null);
+			peers.forget(A);
+		}
+		peers.save(B,null);
+		assertEquals(4,snapshots.size());
+		assertEquals(Map.of(A,Strings.EMPTY),snapshots.get(0).list());
+		assertEquals(Map.of(A,LABEL),snapshots.get(1).list());
+		assertEquals(Map.of(A,Strings.EMPTY),snapshots.get(2).list());
+		assertTrue(snapshots.get(3).list().isEmpty());
+		assertThrows(ReadOnlyCursorException.class,() -> snapshots.get(0).forget(A));
 	}
 
 	@Test

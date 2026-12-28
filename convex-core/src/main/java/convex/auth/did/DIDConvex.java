@@ -42,6 +42,7 @@ public final class DIDConvex {
 	private static final Symbol READ_RECORD=Symbol.intern("read-record");
 	private static final AString DID_CONTEXT=Strings.intern("https://www.w3.org/ns/did/v1");
 	private static final AString MULTIKEY_CONTEXT=Strings.intern("https://w3id.org/security/multikey/v1");
+	private static final AString MULTIKEY=Strings.intern("Multikey");
 	private static final AString ALSO_KNOWN_AS=Strings.intern("alsoKnownAs");
 
 	private DIDConvex() {}
@@ -140,12 +141,12 @@ public final class DIDConvex {
 		AMap<AString,ACell> doc=Maps.of(CONTEXT,DID_CONTEXT,ID,did,CONTROLLER,controller,
 			ALSO_KNOWN_AS,Vectors.of(accountDID(address)));
 		AccountKey key=account.getAccountKey();
-		return DIDResolution.of(key==null?doc:withKey(doc,did,key),null);
+		return DIDResolution.of(key==null?doc:withKey(doc,did,key,Map.of()),null);
 	}
 
 	/** A peer's own document has no account alias. */
 	public static AMap<AString,ACell> peerDocument(AString did,AccountKey key) {
-		return withKey(Maps.of(CONTEXT,DID_CONTEXT,ID,did,CONTROLLER,did),did,key);
+		return withKey(Maps.of(CONTEXT,DID_CONTEXT,ID,did,CONTROLLER,did),did,key,Map.of());
 	}
 
 	private static DIDResolution registry(State state,AVector<?> target,AString nativeID,AString did,AString controller) {
@@ -171,7 +172,12 @@ public final class DIDConvex {
 			return invalid("Invalid JSON");
 		}
 		if (doc==null) return invalid("Expected a JSON object");
-		if (!nativeID.equals(did)) doc=presentMethods(doc,nativeID,did);
+		if (!nativeID.equals(did)) {
+			// Relative ids can collide with native absolute ids before the base changes.
+			String nativeError=problem(doc.assoc(ID,nativeID));
+			if (nativeError!=null) return invalid(nativeError);
+			doc=presentMethods(doc,nativeID,did);
+		}
 		doc=doc.assoc(ID,did).assoc(CONTROLLER,controller);
 		AVector<ACell> contexts=items(doc.get(CONTEXT));
 		if (contexts.isEmpty()) doc=doc.assoc(CONTEXT,DID_CONTEXT);
@@ -181,27 +187,35 @@ public final class DIDConvex {
 		// and a stored declaration can independently authorise the same key.
 		if (record.get(4)!=null) {
 			if (!(record.get(4) instanceof ASet<?> accounts)) return invalid("Malformed authorised accounts");
-			Set<AccountKey> keys=new HashSet<>(authenticationKeys(doc));
+			var declared=declaredMethods(doc,did);
+			Set<AccountKey> keys=new HashSet<>(authenticationKeys(doc,did,declared));
 			for (ACell member:accounts) {
 				if (!(member instanceof Address address)) return invalid("Invalid authorised account");
 				AccountStatus account=state.getAccount(address);
 				if (account==null) return invalid("Missing authorised account");
 				AccountKey key=account.getAccountKey();
-				if (key!=null && keys.add(key)) doc=withKey(doc,did,key);
+				if (key!=null && keys.add(key)) doc=withKey(doc,did,key,declared);
 			}
 		}
 		String error=problem(doc);
 		return error==null?DIDResolution.of(doc,metadata):invalid(error);
 	}
 
-	private static AMap<AString,ACell> withKey(AMap<AString,ACell> doc,AString did,AccountKey key) {
+	private static AMap<AString,ACell> withKey(AMap<AString,ACell> doc,AString did,AccountKey key,
+			Map<String,AMap<AString,ACell>> declared) {
 		AString encoded=Multikey.encodePublicKey(key);
 		AString ref=did.append("#").append(encoded);
-		AMap<AString,ACell> method=Maps.of(ID,ref,TYPE,"Multikey",CONTROLLER,did,PUBLIC_KEY_MULTIBASE,encoded);
+		// A stored key may already serve another purpose. Only reuse the exact
+		// self-controlled Multikey. A conflicting id fails the final duplicate check.
+		var existing=declared.get(ref.toString());
+		if (existing==null || !did.equals(existing.get(CONTROLLER)) || !MULTIKEY.equals(existing.get(TYPE))
+				|| !encoded.equals(existing.get(PUBLIC_KEY_MULTIBASE))) {
+			AMap<AString,ACell> method=Maps.of(ID,ref,TYPE,MULTIKEY,CONTROLLER,did,PUBLIC_KEY_MULTIBASE,encoded);
+			doc=doc.assoc(VERIFICATION_METHOD,items(doc.get(VERIFICATION_METHOD)).conj(method));
+		}
 		AVector<ACell> contexts=items(doc.get(CONTEXT));
 		if (!contexts.contains(MULTIKEY_CONTEXT)) doc=doc.assoc(CONTEXT,contexts.conj(MULTIKEY_CONTEXT));
-		return doc.assoc(VERIFICATION_METHOD,items(doc.get(VERIFICATION_METHOD)).conj(method))
-			.assoc(AUTHENTICATION,items(doc.get(AUTHENTICATION)).conj(ref));
+		return doc.assoc(AUTHENTICATION,items(doc.get(AUTHENTICATION)).conj(ref));
 	}
 
 	private static String timestamp(CVMLong millis) {

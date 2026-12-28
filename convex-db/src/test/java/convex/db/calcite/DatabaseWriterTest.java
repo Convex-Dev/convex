@@ -12,6 +12,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.apache.calcite.jdbc.CalciteConnection;
+import org.apache.calcite.plan.RelOptTable;
+import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.schema.ColumnStrategy;
+import org.apache.calcite.sql2rel.InitializerContext;
+import org.apache.calcite.sql2rel.InitializerExpressionFactory;
+import org.apache.calcite.sql2rel.NullInitializerExpressionFactory;
 import org.junit.jupiter.api.Test;
 
 import convex.core.data.ACell;
@@ -44,7 +50,7 @@ class DatabaseWriterTest {
 
 	/** A vector-backed component with a composite key and an immutable owner column. */
 	private static class Items extends ALatticeComponent<AVector<AVector<ACell>>> implements DatabaseView, DatabaseWriter {
-		Definition definition = new Definition(1);
+		TableView.Binding definition = new Definition(1);
 		StatementChanges last;
 
 		Items() { this(Cursors.root(Vectors.empty())); }
@@ -81,6 +87,82 @@ class DatabaseWriterTest {
 			}
 			cursor().set(Vectors.create(next));
 			return changes.rows().size();
+		}
+	}
+
+	@Test void customDateColumnsUseCalciteEpochDays() throws Exception {
+		var items = new Items();
+		items.definition = new TableView.Binding() {
+			@Override public String[] columnNames() { return new String[] {"ID", "D"}; }
+			@Override public TableView.ColumnType[] columnTypes() {
+				return new TableView.ColumnType[] {() -> "INTEGER", () -> "DATE"};
+			}
+		};
+		var leapDay = java.sql.Date.valueOf("2024-02-29");
+		try (var c = ConvexDriver.connectView("APP", items, items); var s = c.createStatement()) {
+			assertEquals(3, s.executeUpdate("INSERT INTO items VALUES (1, DATE '1969-12-31'), (2, DATE '1970-01-01'), (3, NULL)"));
+			assertEquals(Vectors.of(1, -1), items.value().get(0));
+			assertEquals(Vectors.of(2, 0), items.value().get(1));
+			try (var insert = c.prepareStatement("INSERT INTO items VALUES (4, ?)")) {
+				insert.setDate(1, leapDay);
+				assertEquals(1, insert.executeUpdate());
+			}
+			assertEquals(Vectors.of(4, leapDay.toLocalDate().toEpochDay()), items.value().get(3));
+			try (var r = s.executeQuery("SELECT d FROM items ORDER BY id")) {
+				assertEquals(java.sql.Types.DATE, r.getMetaData().getColumnType(1));
+				assertTrue(r.next()); assertEquals(java.sql.Date.valueOf("1969-12-31"), r.getDate(1));
+				assertTrue(r.next()); assertEquals("1970-01-01", r.getString(1));
+				assertTrue(r.next()); assertNull(r.getDate(1)); assertTrue(r.wasNull());
+				assertTrue(r.next()); assertEquals(leapDay, r.getObject(1));
+			}
+			try (var query = c.prepareStatement("SELECT id FROM items WHERE d = ?")) {
+				query.setDate(1, leapDay);
+				try (var r = query.executeQuery()) {
+					assertTrue(r.next()); assertEquals(4, r.getLong(1)); assertFalse(r.next());
+				}
+			}
+			assertEquals(1, s.executeUpdate("UPDATE items SET d = DATE '1970-01-02' WHERE d < DATE '1970-01-01'"));
+			assertEquals(Vectors.of(1, -1), items.last.rows().get(0).before());
+			assertEquals(Vectors.of(1, 1), items.last.rows().get(0).after());
+			try (var r = s.executeQuery("""
+					SELECT CAST(d AS VARCHAR), EXTRACT(YEAR FROM d) FROM items
+					WHERE d + INTERVAL '1' DAY = DATE '2024-03-01' AND EXTRACT(MONTH FROM d) = 2
+					""")) {
+				assertTrue(r.next()); assertEquals("2024-02-29", r.getString(1)); assertEquals(2024, r.getInt(2));
+				assertFalse(r.next());
+			}
+			assertEquals(1, s.executeUpdate("UPDATE items SET d = d + INTERVAL '1' DAY WHERE id = 4"));
+			assertEquals(Vectors.of(4, leapDay.toLocalDate().toEpochDay() + 1), items.last.rows().get(0).after());
+		}
+	}
+
+	@Test void customTableSuppliesStoredColumnDuringPlanning() throws Exception {
+		var items = new Items();
+		var initializer = new NullInitializerExpressionFactory() {
+			@Override public ColumnStrategy generationStrategy(RelOptTable table, int column) {
+				return column == 2 ? ColumnStrategy.STORED : super.generationStrategy(table, column);
+			}
+
+			@Override public RexNode newColumnDefaultValue(RelOptTable table, int column, InitializerContext context) {
+				return column == 2 ? context.getRexBuilder().makeLiteral("generated")
+						: super.newColumnDefaultValue(table, column, context);
+			}
+		};
+		var mount = new ConvexSchema(items, items, "APP") {
+			@Override public ConvexTable getConvexTable(String name) {
+				return new ConvexTable(this, name) {
+					@Override public <T> T unwrap(Class<T> type) {
+						return type == InitializerExpressionFactory.class ? type.cast(initializer) : super.unwrap(type);
+					}
+				};
+			}
+		};
+		try (var c = ConvexDriver.connectView("APP", items, items); var s = c.createStatement()) {
+			c.unwrap(CalciteConnection.class).getRootSchema().add("APP", mount);
+			assertEquals(1, s.executeUpdate("INSERT INTO items VALUES (1, 2)"));
+			assertEquals(Vectors.of(1, 2, "generated"), items.last.rows().get(0).after());
+			assertThrows(SQLException.class, () -> s.executeUpdate("INSERT INTO items (owner,item,label) VALUES (1,3,NULL)"));
+			assertEquals(1, items.value().count());
 		}
 	}
 

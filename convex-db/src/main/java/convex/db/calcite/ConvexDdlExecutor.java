@@ -102,7 +102,7 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 					columnNames.toArray(new String[0]),
 					columnTypes.toArray(new ConvexColumnType[0]));
 			// Add to Calcite's schema so it's immediately visible
-			schema.plus().add(tableName, new ConvexTable(convexSchema, tableName));
+			schema.plus().add(tableName, convexSchema.getConvexTable(tableName));
 		} else {
 			throw new IllegalStateException(
 					"CREATE TABLE requires a ConvexSchema, got: " + schema.plus().getClass());

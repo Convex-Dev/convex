@@ -1075,8 +1075,21 @@ public class InvalidPeerDataTest {
 	 */
 	@Test
 	public void aFinalisedBlockMissingFromTheStoreClosesThePeer() throws Exception {
-		Server peer=launchPeer(LOCAL);
-		try (MemoryStore hollowStore=new MemoryStore()) {
+		// The final checkpoint also encounters the missing block. Expect that
+		// error only on the shutdown thread that tried to write this store.
+		ExpectedLogs checkpoint=ExpectedLogs.onThreads(Server.class.getName());
+		MemoryStore store=new MemoryStore() {
+			@Override public <T extends ACell> Ref<T> setRootData(T data) {
+				try {
+					return super.setRootData(data);
+				} catch (MissingDataException e) {
+					checkpoint.expectOnThisThread();
+					throw e;
+				}
+			}
+		};
+		try (store; MemoryStore hollowStore=new MemoryStore(); var logs=checkpoint.open();
+				Server peer=launchPeer(store,LOCAL)) {
 			SignedData<ATransaction> tx=LOCAL.signData(Invoke.create(Init.GENESIS_ADDRESS,1,"*address*"));
 			SignedData<Block> signed=LOCAL.signData(Block.of(blockTime(peer),tx));
 			assertFalse(signed.isEmbedded());
@@ -1084,9 +1097,11 @@ public class InvalidPeerDataTest {
 			// Decoded alone, the Order holds its Block by hash only
 			Order hollow=hollowStore.decode(order.getEncoding());
 			assertClosedByBelief(peer,Belief.create(LOCAL.signData(hollow)));
-		} finally {
-			peer.close();
 		}
+		assertEquals(1,checkpoint.records().size());
+		var record=checkpoint.records().getFirst();
+		assertEquals(Level.ERROR,record.level());
+		assertEquals(store,assertInstanceOf(MissingDataException.class,record.thrown()).getStore());
 	}
 
 	/** A peer that cannot compute its State from the Belief it holds cannot proceed, so it closes. */

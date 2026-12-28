@@ -122,6 +122,30 @@ public class P2PNodeTest {
 	}
 
 	@Test
+	public void routingSeesExplicitServerMergesBeforeDiscoveryRefresh() throws Exception {
+		node=observe(track(P2PNode.create(store,NodeConfig.port(-1),AKeyPair.generate())));
+		node.launch();
+		var server=node.getNodeServer();
+		var directory=node.getApplication().directory();
+		var relay=AKeyPair.generate();
+		var key=relay.getAccountKey();
+		var info=P2PLattice.createNodeInfo(Vectors.empty(),Strings.create("test"),Strings.create("0"),
+			Vectors.empty(),true,1);
+		server.mergeAt(P2PLattice.createSignedEntry(relay,info),P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
+		server.getHost().sync();
+		var first=directory.records();
+		assertTrue(first.get(key).relay());
+		assertEquals(List.of(first.get(key)),directory.refresh(),"a routing read leaves the candidate pending");
+		assertTrue(directory.refresh().isEmpty());
+
+		var updated=info.assoc(Keywords.RELAY,CVMBool.FALSE).assoc(Keywords.TIMESTAMP,CVMLong.create(2));
+		server.mergeAt(P2PLattice.createSignedEntry(relay,updated),P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
+		assertFalse(directory.records().get(key).relay());
+		assertTrue(first.get(key).relay(),"earlier snapshots stay fixed");
+		assertEquals(2,directory.refresh().getFirst().timestamp());
+	}
+
+	@Test
 	public void testCreateRequiresStore() {
 		assertThrows(IllegalArgumentException.class,
 			() -> P2PNode.create(null, NodeConfig.create(), null));

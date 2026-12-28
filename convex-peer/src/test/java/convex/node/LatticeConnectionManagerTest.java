@@ -34,6 +34,7 @@ import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Blob;
 import convex.core.data.Hash;
+import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
@@ -42,6 +43,7 @@ import convex.core.message.AConnection;
 import convex.core.message.Message;
 import convex.core.store.AStore;
 import convex.core.store.MemoryStore;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.net.PeerConnectionException;
 import convex.net.PeerRefusedException;
 import convex.net.PeerTarget;
@@ -616,6 +618,7 @@ public class LatticeConnectionManagerTest {
 
 	@Test public void testPendingAuthenticationReservesSlotsAndTimesOut() {
 		manager.setKeyPair(AKeyPair.generate());
+		var routes=manager.routes();
 		for (int i=0;i<20;i++) candidate(i);
 		manager.maintainConnections();
 		var attempts=new ArrayList<>(manager.dials.entrySet());
@@ -623,6 +626,7 @@ public class LatticeConnectionManagerTest {
 		for (var entry:attempts) entry.getValue().complete(new UnverifiedPeer(entry.getKey()));
 		assertEquals(4,manager.getPendingConnectionCount());
 		manager.maintainConnections();
+		assertTrue(routes.value().isEmpty());
 		assertEquals(4,manager.openCount);
 		now.addAndGet(LatticeConnectionManager.ADMISSION_TIMEOUT_MS);
 		manager.maintainConnections();
@@ -680,6 +684,60 @@ public class LatticeConnectionManagerTest {
 		StubInbound fourth=new StubInbound();
 		fourth.setTrustedKey(key);
 		assertSame(fourth,manager.upgradeInboundConnection(fourth).join(),"a closed route is not probed");
+	}
+
+	@Test public void routeSnapshotsTrackAuthenticationAndDirection() {
+		AccountKey key=candidate(1);
+		AccountKey unverified=candidate(2);
+		manager.addPeer(unverified,new UnverifiedPeer(unverified)).join();
+		manager.addPeer(key,new StubPeer(key)).join();
+		var routes=manager.routes();
+		var first=routes.snapshot();
+		assertEquals(Maps.of(key,Maps.of(LatticeConnectionManager.INBOUND,false,LatticeConnectionManager.OUTBOUND,true)),first.value());
+		assertThrows(ReadOnlyCursorException.class,routes::sync);
+		var changes=new ArrayList<ACell>();
+		try (var watch=routes.watch((before,after) -> changes.add(after.value()))) {
+			StubPeer replacement=new StubPeer(key);
+			manager.addPeer(key,replacement).join();
+			manager.maintainConnections();
+			assertTrue(changes.isEmpty(),"replacing a socket preserves the route");
+			StubInbound inbound=new StubInbound();
+			inbound.setTrustedKey(key);
+			manager.upgradeInboundConnection(inbound).join();
+			manager.maintainConnections();
+			assertEquals(Maps.of(LatticeConnectionManager.INBOUND,true,LatticeConnectionManager.OUTBOUND,true),routes.value().get(key));
+			replacement.close();
+			manager.maintainConnections();
+			assertEquals(Maps.of(LatticeConnectionManager.INBOUND,true,LatticeConnectionManager.OUTBOUND,false),routes.value().get(key));
+			assertEquals(Set.of(key),manager.getAuthenticatedRouteKeys());
+			manager.removeUpgradedInboundConnection(inbound);
+			manager.maintainConnections();
+			assertTrue(routes.value().isEmpty());
+			assertEquals(3,changes.size());
+			assertFalse(first.value().isEmpty());
+		}
+	}
+
+	@Test public void runningManagerPublishesRoutesAndClearsOnShutdown() throws Exception {
+		var key=AKeyPair.createSeeded(421).getAccountKey();
+		var routes=manager.routes();
+		var installed=new CompletableFuture<ACell>();
+		var cleared=new CompletableFuture<ACell>();
+		try (var watch=routes.watch((before,after) -> {
+			if (after.value().isEmpty()) cleared.complete(before.value());
+			else installed.complete(after.value());
+		})) {
+			manager.start();
+			StubInbound inbound=new StubInbound();
+			inbound.setTrustedKey(key);
+			manager.upgradeInboundConnection(inbound).get(5,TimeUnit.SECONDS);
+			assertEquals(Maps.of(key,Maps.of(LatticeConnectionManager.INBOUND,true,LatticeConnectionManager.OUTBOUND,false)),
+				installed.get(5,TimeUnit.SECONDS));
+			manager.close();
+			assertEquals(installed.join(),cleared.get(5,TimeUnit.SECONDS));
+			assertTrue(routes.value().isEmpty());
+			assertFalse(inbound.isClosed(),"the listener still owns its socket");
+		}
 	}
 
 	/** Contact means an authenticated route: verified admissions and upgraded inbound routes only. */

@@ -101,7 +101,7 @@ public class ConvexSchema extends AbstractSchema {
 		Map<String, Table> tableMap = new HashMap<>();
 		String[] tableNames = view.getTableNames();
 		for (String tableName : tableNames) {
-			tableMap.put(tableName, new ConvexTable(this, tableName));
+			tableMap.put(tableName, getConvexTable(tableName));
 		}
 		return tableMap;
 	}
@@ -169,7 +169,8 @@ public class ConvexSchema extends AbstractSchema {
 	}
 
 	/**
-	 * Gets a ConvexTable by name.
+	 * Creates the table adapter used for planning and execution. Custom mounts can
+	 * override this to supply Calcite metadata such as a stored column initializer.
 	 *
 	 * @param tableName Table name
 	 * @return The ConvexTable

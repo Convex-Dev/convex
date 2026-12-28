@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -32,6 +33,7 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.exceptions.MissingDataException;
 import convex.core.store.NullStore;
+import convex.core.util.LatestUpdateQueue;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.BoundaryCursor;
 import convex.lattice.cursor.LazyCursor;
@@ -336,6 +338,66 @@ class ComponentWatchTest {
 			counter.exclusive().execute(Counter::increment);
 		}
 		assertEquals(List.of("0->2","2->3"),changes);
+	}
+
+	@Test void asyncWatchAllowsAnotherCommitAndDeliveryWhileBlocked() throws Exception {
+		var counter=new Counter(Root.create(CVMLong.ZERO));
+		var first=new CompletableFuture<Thread>();
+		var release=new CompletableFuture<Void>();
+		var finished=new CompletableFuture<List<Long>>();
+		var second=new CompletableFuture<Thread>();
+		try {
+			try (var watch=counter.getWatcher().watchAsync((before,after) -> {
+				if (after.count()==1) {
+					first.complete(Thread.currentThread());
+					release.orTimeout(15,TimeUnit.SECONDS).join();
+					finished.complete(List.of(before.count(),after.count()));
+				} else if (before.count()==1 && after.count()==2) {
+					second.complete(Thread.currentThread());
+				}
+			})) {
+				CompletableFuture.runAsync(() -> counter.exclusive().execute(Counter::increment),
+						Thread::startVirtualThread).get(5,TimeUnit.SECONDS);
+				var blocked=first.get(5,TimeUnit.SECONDS);
+				counter.increment();
+				var other=second.get(5,TimeUnit.SECONDS);
+				assertTrue(blocked.isVirtual());
+				assertTrue(other.isVirtual());
+				assertNotSame(blocked,other);
+			}
+			assertFalse(finished.isDone());
+		} finally {
+			release.complete(null);
+		}
+		assertEquals(List.of(0L,1L),finished.get(5,TimeUnit.SECONDS));
+	}
+
+	@Test void watchCanCoalesceRefreshesWithLatestUpdateQueue() {
+		var counter=new Counter(Root.create(CVMLong.ZERO));
+		var refresh=new LatestUpdateQueue<Boolean>();
+		try (var watch=counter.watch((before,after) -> refresh.offer(Boolean.TRUE))) {
+			assertNull(refresh.poll());
+			counter.increment();
+			counter.increment();
+			assertEquals(Boolean.TRUE,refresh.poll());
+			assertEquals(2,counter.count());
+			assertNull(refresh.poll());
+		}
+		counter.increment();
+		assertNull(refresh.poll());
+	}
+
+	@Test void asyncComponentWatchForwardsSnapshots() throws Exception {
+		var counter=new Counter(Root.create(CVMLong.ZERO));
+		var changes=new LatestUpdateQueue<ALatticeComponent<CVMLong>>();
+		assertThrows(NullPointerException.class,() -> counter.watchAsync(null));
+		try (var watch=counter.watchAsync((before,after) -> changes.offer(after))) {
+			counter.increment();
+			var snapshot=changes.poll(5,TimeUnit.SECONDS);
+			assertNotNull(snapshot);
+			assertEquals(CVMLong.ONE,snapshot.value());
+			assertThrows(ReadOnlyCursorException.class,() -> snapshot.cursor().set(null));
+		}
 	}
 
 	@Test void independentRegistrations() {

@@ -17,6 +17,7 @@ import convex.lattice.ALattice;
 import convex.lattice.AMapComponent;
 import convex.lattice.LatticeComponent;
 import convex.lattice.OwnedMap;
+import convex.lattice.Watcher;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -77,6 +78,12 @@ public class P2PRegion extends AMapComponent<Keyword,ACell,Index<Keyword,ACell>>
 	protected Index<Keyword,ACell> mergeAtPath(ACell value,ACell... path) {
 		Index<Keyword,ACell> reduced=LatticeComponent.reduce(P2PLattice.P2P_LATTICE,value,path);
 		return (reduced==null)?cursor().getOrDefault(null):merge(reduced);
+	}
+
+	/** Experimental. Observe local changes with fixed node registry views before and after each change. */
+	@Override
+	public Watcher<P2PRegion> getWatcher() {
+		return Watcher.create(storage,this::rebind);
 	}
 
 	@Override

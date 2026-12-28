@@ -56,7 +56,7 @@ public class ConvexTableFactory implements TableFactory<Table> {
 		convexSchema.createTable(name, columns);
 
 		// Return the table wrapper
-		return new ConvexTable(convexSchema, name);
+		return convexSchema.getConvexTable(name);
 	}
 
 	private ConvexSchema findConvexSchema(SchemaPlus schema) {

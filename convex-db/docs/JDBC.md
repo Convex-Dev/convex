@@ -111,6 +111,11 @@ try (var c = ConvexDriver.connectView("APP", view, writer);
 ```
 
 For an additional schema use `new ConvexSchema(view, writer, "APP")`.
+Custom mounts can override `ConvexSchema.getConvexTable(name)` to supply a
+table adapter for both planning and execution. For example, a table can expose
+Calcite's `InitializerExpressionFactory` through `unwrap` to define a stored
+generated column. Include any change to those rules in the binding identity.
+
 The application starts, commits or discards its own transaction. JDBC does
 none of these on the application's behalf, including on connection close.
 The writer grants no DDL privileges. A JDBC transaction on a custom view

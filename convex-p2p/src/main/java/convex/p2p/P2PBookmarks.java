@@ -15,6 +15,7 @@ import convex.core.data.Strings;
 import convex.core.data.prim.CVMBool;
 import convex.core.lang.RT;
 import convex.lattice.ALatticeComponent;
+import convex.lattice.Watcher;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -42,6 +43,12 @@ public final class P2PBookmarks extends ALatticeComponent<ACell> {
 	@Override
 	public P2PBookmarks rebind(AForkableCursor<ACell> slot) {
 		return bind(slot);
+	}
+
+	/** Experimental. Observe local changes with fixed private directory views before and after each change. */
+	@Override
+	public Watcher<P2PBookmarks> getWatcher() {
+		return Watcher.create(storage,this::rebind);
 	}
 
 	@Override

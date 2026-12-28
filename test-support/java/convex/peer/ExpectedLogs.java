@@ -44,9 +44,10 @@ public final class ExpectedLogs implements AutoCloseable, BeforeAllCallback, Aft
 	 * A kept record
 	 * @param level Level it was logged at
 	 * @param logger Name of the logger
+	 * @param format Message template before argument substitution
 	 * @param thrown Throwable logged with it, or null
 	 */
-	public record Entry(Level level, String logger, Throwable thrown) {}
+	public record Entry(Level level, String logger, String format, Throwable thrown) {}
 
 	private static final List<ExpectedLogs> OPEN=new CopyOnWriteArrayList<>();
 
@@ -82,7 +83,7 @@ public final class ExpectedLogs implements AutoCloseable, BeforeAllCallback, Aft
 			for (ExpectedLogs scope: OPEN) {
 				if (scope.matches(logger.getName(),params,t)) {
 					Level slf4jLevel=Level.intToLevel(ch.qos.logback.classic.Level.toLocationAwareLoggerInteger(level));
-					scope.keep(slf4jLevel,logger.getName(),thrown(params,t));
+					scope.keep(slf4jLevel,logger.getName(),format,thrown(params,t));
 					return FilterReply.DENY;
 				}
 			}
@@ -250,8 +251,8 @@ public final class ExpectedLogs implements AutoCloseable, BeforeAllCallback, Aft
 		return carried.contains(o);
 	}
 
-	private void keep(Level level, String logger, Throwable thrown) {
-		kept.add(new Entry(level,logger,thrown));
+	private void keep(Level level, String logger, String format, Throwable thrown) {
+		kept.add(new Entry(level,logger,format,thrown));
 		// After adding: close() waits for nextOn to empty, then checks what was kept
 		if (logger.equals(threadLogger)&&nextOn.remove(Thread.currentThread())) {
 			synchronized (nextOn) {

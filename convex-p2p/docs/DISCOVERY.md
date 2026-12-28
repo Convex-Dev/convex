@@ -177,6 +177,41 @@ after a change, call `node.getNodeServer().getHost().sync()` or let the service'
 scheduled host sync do so. Otherwise a later unrelated publication can be the
 first time peers see the edit.
 
+### Watching local discovery changes
+
+The experimental [component watches](../../convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes)
+work on live bindings. Use `getWatcher().watch(...)` for fixed, read-only
+views with the component's own methods on both sides of a change.
+
+| Component | Reads on either snapshot |
+| --- | --- |
+| `P2PRegion` | `nodes()`, `nodeInfo(key)` |
+| `P2PIdentities` | `publications()`, `publication(owner)` |
+| `P2PBookmarks` | `list()` for the bound principal |
+
+For example, an embedding following one node can mark a view for refresh
+when that node's validated advertisement changes, including removal.
+
+```java
+var live = new P2PRegion(node.getCursor().path(P2PLattice.KEY_P2P));
+var dirty = new AtomicBoolean(true);
+var watch = live.getWatcher().watch((before, after) -> {
+    if (!Objects.equals(before.nodeInfo(key), after.nodeInfo(key))) dirty.set(true);
+});
+```
+
+Register before the initial read. On the consumer thread, clear the flag
+with `dirty.getAndSet(false)` before taking a fresh snapshot. Close the
+watch when the view closes. Callbacks run on the committing thread and
+concurrent changes can arrive out of order. Keep full enumeration and UI
+work outside callbacks.
+
+A watch observes the bound value. Different stored values can have the
+same validated view. Watch identities separately for late names and
+withdrawals. To combine both regions, refresh from one common root snapshot.
+Keep bookmark updates private to the acting principal. Watching a local
+component starts no network subscription.
+
 ### Observing announcements and routes
 
 For the single propagation group assembled by `P2PNode`, an embedding can use
@@ -375,6 +410,12 @@ Keep references out of `[:p2p :nodes]` to avoid feeding automatic discovery.
   verification rules are in [CAD038](https://docs.convex.world/docs/cad/lattice_auth).
 
 ## Sending a message
+
+Relay selection uses the validated node records currently held by the
+application, including changes from an explicit `NodeServer.pullPath` or
+`mergeAt`. A caller can use updated routing hints without waiting for
+another gossip exchange. Forwarding still requires an authenticated route
+to the next hop.
 
 The hub can enable `relayMessages()` before launch. Each leaf can optionally
 advertise the hub with `pointsOfPresence(hubKey)`. In

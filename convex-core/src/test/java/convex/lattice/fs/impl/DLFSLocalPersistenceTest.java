@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.ByteBuffer;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -26,6 +27,36 @@ import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSLattice;
 
 public class DLFSLocalPersistenceTest {
+
+	@Test
+	public void testChannelCheckpointsEveryMiBIncludingOverwrites() throws Exception {
+		var cursor=Cursors.root(DLFSLattice.INSTANCE.zero());
+		AtomicInteger checkpoints=new AtomicInteger();
+		var fileSystem=new DLFSLocal(DLFS.provider(),"writer",cursor) {
+			@Override protected ABlob checkpointBlob(ABlob data) {
+				checkpoints.incrementAndGet();
+				return data;
+			}
+		};
+		var file=fileSystem.getPath("/file.bin");
+		byte[] block=new byte[1<<20];
+		try (var channel=Files.newByteChannel(file,StandardOpenOption.CREATE,StandardOpenOption.WRITE)) {
+			assertEquals(block.length,channel.write(ByteBuffer.wrap(block)));
+			assertEquals(1,checkpoints.get());
+
+			// Overwrite the second half first. Seeking back must preserve the count.
+			Arrays.fill(block,(byte)1);
+			int half=block.length/2;
+			channel.position(half);
+			assertEquals(half,channel.write(ByteBuffer.wrap(block,0,half)));
+			channel.position(0);
+			assertEquals(half-1,channel.write(ByteBuffer.wrap(block,0,half-1)));
+			assertEquals(1,checkpoints.get());
+			assertEquals(1,channel.write(ByteBuffer.wrap(block,0,1)));
+			assertEquals(2,checkpoints.get());
+			assertEquals(block.length,channel.size());
+		}
+	}
 
 	@Test
 	public void testCheckpointReusedAfterUnrelatedRootChange() throws Exception {

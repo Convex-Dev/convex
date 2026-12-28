@@ -297,8 +297,10 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 
 		@Override
 		public AVector<ACell> selectByKey(ACell key) {
-			var values = SQLSchema.selectByKey(rows, key);
-			return values == null ? null : checked(definition.columnTypes(), SQLSchema.toKey(key), values);
+			var values = SQLSchema.lookup(rows, key);
+			if (values == null) return null;
+			checked(definition.columnTypes(), SQLSchema.toKey(key), values);
+			return key.equals(values.get(0)) ? values : null;
 		}
 	}
 
@@ -455,7 +457,13 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 				checked(types, row.key(), row.values());
 				// Count the rows this write makes live
 				AVector<ACell> existing = index.get(row.key());
-				if (existing == null || !SQLRow.isLive(existing)) liveCount++;
+				if (!SQLRow.isLive(existing)) {
+					liveCount++;
+				} else if (!row.values().get(0).equals(SQLRow.getValues(existing).get(0))) {
+					// An upsert may replace only the same logical key.
+					taken[0] = row;
+					return state;
+				}
 				index = index.assoc(row.key(), SQLRow.create(row.values(), timestamp));
 			}
 			written[0] = rows.size();
@@ -473,16 +481,27 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	 * @param timestamp Deletion timestamp
 	 * @return true if a live row was deleted
 	 */
-	@SuppressWarnings("unchecked")
 	public boolean deleteRow(ABlob key, CVMLong timestamp) {
+		return deleteRow(key, timestamp, null);
+	}
+
+	/** Check the logical key inside the same atomic operation that installs the tombstone. */
+	boolean deleteByKey(ABlob key, ACell primaryKey) {
+		return deleteRow(key, clock.get(), primaryKey);
+	}
+
+	@SuppressWarnings("unchecked")
+	private boolean deleteRow(ABlob key, CVMLong timestamp, ACell primaryKey) {
 		boolean[] result = new boolean[1];
 		cursor().updateAndGet(state -> {
+			result[0] = false;
 			if (state == null || state.get(POS_SCHEMA) == null) return state;
 			requireSupportedVersion(state);
 			Index<ABlob, AVector<ACell>> rows = (Index<ABlob, AVector<ACell>>) state.get(POS_ROWS);
 			if (rows == null) return state;
 			AVector<ACell> row = rows.get(key);
 			if (row == null || !SQLRow.isLive(row)) return state;
+			if (primaryKey != null && !primaryKey.equals(SQLRow.getValues(row).get(0))) return state;
 			rows = rows.assoc(key, SQLRow.createTombstone(timestamp));
 			long liveCount = getLiveCount(state) - 1;
 			result[0] = true;

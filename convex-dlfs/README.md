@@ -414,7 +414,8 @@ Syncing a file system or the drive collection leaves the batch private.
 Wrapper sync reuses the snapshot's signature if the reconciled payload is
 unchanged and the signer remains authorised.
 
-Large channel writes checkpoint blob data through the host `AStore` every 16 MiB.
+Each channel checkpoints blob data through the host `AStore` every 1 MiB written.
+Appends and overwrites count toward the same interval, even across seeks.
 The component hierarchy supplies that store to each drive's file system. This replaces eligible direct references with
 store-backed soft references, but does not sync the cursor or choose retained GC
 roots; those remain application policy. `fork()` on a region, drive collection or

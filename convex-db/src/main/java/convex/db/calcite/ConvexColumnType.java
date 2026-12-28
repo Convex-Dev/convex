@@ -201,6 +201,7 @@ public class ConvexColumnType implements TableView.ColumnType {
 	 */
 	public static Object toJava(ACell cell, SqlTypeName type) {
 		if (cell == null) return null;
+		if (type == SqlTypeName.DATE) return ConvexType.dateDays(cell);
 		if (cell instanceof AInteger i) {
 			switch (type) {
 				case DECIMAL: return new BigDecimal(i.big());

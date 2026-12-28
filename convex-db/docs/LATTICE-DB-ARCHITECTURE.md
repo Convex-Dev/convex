@@ -116,6 +116,12 @@ millisecond tie, and a tie keeps the value already held. Under `RowLWW`, a row
 stamped before its table's `ctime` belongs to an earlier table and is dropped on
 merge, so a clock that reads behind a table's creation loses the rows it stamps.
 
+For a single writer, `ConvexDB.create(RowLWW::merge, RowLWW.increasingClock(0))`
+orders writes even within one millisecond. Share the supplier across all of
+that writer's bindings. It can advance ahead of wall time. On restart, seed
+it with the highest stamp previously issued. The application is responsible
+for retaining that bound across restarts. Independent writers can still tie.
+
 ## Cursor Descent
 
 Each child component retains its descended cursor rather than repeatedly reading
