@@ -7,7 +7,7 @@
 # the supported minimums (JDK 21 and 25). The project targets Java 21 bytecode
 # (maven.compiler.release=21), which runs forward-compatibly on this JDK.
 # Bump together with the run stage.
-FROM maven:3.10.0-eclipse-temurin-27 AS build
+FROM maven:3.10.2-eclipse-temurin-27 AS build
 WORKDIR /build
 
 # Copy POMs first for dependency caching
