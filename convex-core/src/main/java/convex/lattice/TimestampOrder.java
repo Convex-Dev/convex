@@ -2,6 +2,7 @@ package convex.lattice;
 
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.function.ToLongFunction;
 
 import convex.core.data.ACell;
 import convex.core.data.prim.AInteger;
@@ -15,7 +16,7 @@ import convex.lattice.generic.AValueLattice;
  *
  * @param <R> Complete record
  */
-public final class TimestampOrder<R extends ACell> extends AValueLattice<R> {
+public final class TimestampOrder<R extends ACell> extends AValueLattice<R> implements ToLongFunction<R> {
 	private final Function<R,? extends ACell> timestamp;
 
 	public TimestampOrder(Function<R,? extends ACell> timestamp) {
@@ -32,6 +33,16 @@ public final class TimestampOrder<R extends ACell> extends AValueLattice<R> {
 			// A foreign record can have a different type or be shorter than expected.
 			return null;
 		}
+	}
+
+	/**
+	 * Use the checked timestamp as a primitive ordering key, for example in a history.
+	 * @throws IllegalArgumentException if the record has no valid timestamp
+	 */
+	@Override public long applyAsLong(R record) {
+		AInteger time=timestamp(record);
+		if (time==null) throw new IllegalArgumentException("Invalid record timestamp");
+		return time.longValue();
 	}
 
 	/** Checks an already timestamped local record without changing it. */

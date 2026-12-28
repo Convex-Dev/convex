@@ -1,5 +1,8 @@
 package convex.lattice;
 
+import java.util.Objects;
+import java.util.function.ToLongFunction;
+
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.Vectors;
@@ -20,10 +23,23 @@ import convex.lattice.cursor.ImmutableCursor;
  * @param <V> Value at the boundary being recorded
  */
 public final class History<V extends ACell> extends ALatticeComponent<AVector<V>> {
+	private final ToLongFunction<? super V> order;
 
 	/** Bind an existing vector location, initially empty for a new history. */
 	public History(AForkableCursor<AVector<V>> cursor) {
+		this(cursor,null);
+	}
+
+	/**
+	 * Bind a vector with an optional timestamp reader, such as {@link TimestampOrder}.
+	 * The reader must be pure and stable and reject invalid entries by throwing.
+	 * Binding does not read the vector.
+	 * All writers must maintain the same order. Use {@link #validateOrder()}
+	 * once when admitting an existing vector of unknown order.
+	 */
+	public History(AForkableCursor<AVector<V>> cursor,ToLongFunction<? super V> order) {
 		super(cursor);
+		this.order=order;
 	}
 
 	/** Create an empty, independent history. */
@@ -31,13 +47,28 @@ public final class History<V extends ACell> extends ALatticeComponent<AVector<V>
 		return new History<>(Cursors.root(Vectors.empty()));
 	}
 
+	/** Create an empty history requiring non-decreasing timestamps. */
+	public static <V extends ACell> History<V> create(ToLongFunction<V> order) {
+		return new History<>(Cursors.root(Vectors.empty()),Objects.requireNonNull(order));
+	}
+
 	/** Number of recorded versions. */
 	public long size() { return value().count(); }
 
-	/** Append a value, including nil, and return its zero-based position. */
+	/**
+	 * Append a value and return its zero-based position. Unordered histories
+	 * accept any value, including nil. Ordered histories retain ties in append order.
+	 * @throws IllegalArgumentException for an invalid or decreasing timestamp
+	 */
 	public long append(V value) {
 		// Only the successful update knows the position under contention.
-		return cursor().getAndUpdate(versions -> versions.append(value)).count();
+		if (order==null) return cursor().getAndUpdate(versions -> versions.append(value)).count();
+		long time=order.applyAsLong(value);
+		return cursor().getAndUpdate(versions -> {
+			// A competing append can change the tail on every retry.
+			if (!versions.isEmpty()) checkOrder(order.applyAsLong(versions.get(versions.count()-1)),time);
+			return versions.append(value);
+		}).count();
 	}
 
 	/**
@@ -60,6 +91,63 @@ public final class History<V extends ACell> extends ALatticeComponent<AVector<V>
 		return Cursors.immutable(value().get(position));
 	}
 
+	private ToLongFunction<? super V> requireOrder() {
+		if (order==null) throw new IllegalStateException("History has no timestamp order");
+		return order;
+	}
+
+	private static void checkOrder(long previous,long next) {
+		if (next<previous) throw new IllegalArgumentException("History timestamps must be non-decreasing");
+	}
+
+	/**
+	 * Check every timestamp in one snapshot against the configured order.
+	 * @throws IllegalArgumentException for an invalid or decreasing timestamp
+	 * @throws IllegalStateException if no order was configured
+	 */
+	public void validateOrder() {
+		var reader=requireOrder();
+		long previous=Long.MIN_VALUE;
+		for (V version:value()) {
+			long next=reader.applyAsLong(version);
+			checkOrder(previous,next);
+			previous=next;
+		}
+	}
+
+	/**
+	 * The last version at or before the given time, or a fixed absent cursor.
+	 * @throws IllegalStateException if no order was configured
+	 */
+	public ImmutableCursor<V> asOf(long time) {
+		return asOf(time,requireOrder());
+	}
+
+	/**
+	 * Search one snapshot using an explicit timestamp reader. The vector must
+	 * already be ordered by this reader. The search probes only logarithmically
+	 * many entries and does not change the policy for future appends.
+	 * @return A fixed cursor at the last qualifying append, absent if none qualify
+	 */
+	public ImmutableCursor<V> asOf(long time,ToLongFunction<? super V> reader) {
+		Objects.requireNonNull(reader);
+		AVector<V> versions=value();
+		// Upper bound includes every tie and works even at Long.MAX_VALUE.
+		long low=0, high=versions.count();
+		V match=null;
+		while (low<high) {
+			long mid=low+((high-low)>>>1);
+			V candidate=versions.get(mid);
+			if (reader.applyAsLong(candidate)<=time) {
+				match=candidate;
+				low=mid+1;
+			} else {
+				high=mid;
+			}
+		}
+		return low==0?Cursors.absent():Cursors.immutable(match);
+	}
+
 	/**
 	 * A read-only history of the first {@code length} versions. For a version
 	 * at position i, {@code prefix(i)} is the history immediately before its append.
@@ -72,7 +160,7 @@ public final class History<V extends ACell> extends ALatticeComponent<AVector<V>
 	}
 
 	@Override public History<V> rebind(AForkableCursor<AVector<V>> cursor) {
-		return new History<>(cursor);
+		return new History<>(cursor,order);
 	}
 
 	@Override public History<V> snapshot() { return rebind(storage.snapshot()); }

@@ -657,6 +657,40 @@ or save the rendered output if exact reproduction requires it.
 See [CAD048](https://docs.convex.world/docs/cad/stores) and
 [CAD049](https://docs.convex.world/docs/cad/etch_gc).
 
+#### Looking up a version by time
+
+Supply a timestamp reader to keep the same vector in non-decreasing time
+order. For a drive with a standard `:timestamp` record, use the existing
+map reader.
+
+```java
+var history = History.create(ATimestampedComponent.mapOrder());
+history.capture(drive);
+// After further captures, revisit the drive at the requested time.
+var version = history.asOf(time);
+if (version.exists()) {
+    var past = drive.rebind(version);
+    var workingCopy = past.fork();
+}
+```
+
+`asOf(t)` uses binary search to find the **last append at or before t**.
+Equal timestamps retain append order. A time before the first entry gives
+an absent immutable cursor. An older append fails and leaves the history
+unchanged, even if the source clock has moved backwards.
+
+The reader can be any stable `ToLongFunction<V>`. For a directory node,
+for example, use `new TimestampOrder<>(DLFSNode::getUTime)`. The reader
+selects the meaning of time. To search by capture time, store that time
+with each value. Reading a live clock during a search would change the
+ordering of earlier versions.
+
+The reader belongs to the binding. Supply it again when reopening stored
+history with `new History<>(cursor, reader)`. All writers must preserve
+the order. Use `validateOrder()` to check an imported vector once before
+accepting it. For an existing vector known to be sorted, `history.asOf(t, reader)`
+also works without configuring an append policy.
+
 ## Forks and transactions
 
 A **fork** is a reusable private working copy. A **transaction** creates a
