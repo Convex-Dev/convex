@@ -11,9 +11,13 @@ import java.util.function.BiConsumer;
 import org.junit.jupiter.api.Test;
 
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
+import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
+import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.ProjectionCursor;
 import convex.lattice.cursor.Root;
 
 class WatchLifetimeTest {
@@ -119,6 +123,127 @@ class WatchLifetimeTest {
 			awaitCollection(dropped);
 			root.set(CVMLong.TWO);
 			assertEquals(3,calls.get());
+		}
+	}
+
+	private static final Keyword KEY=Keyword.intern("child");
+
+	private static final class SelfWatching extends MapComponent<Keyword,CVMLong> {
+		final Watch watch;
+
+		SelfWatching(Root<AHashMap<Keyword,CVMLong>> root,int kind,AtomicInteger calls) {
+			super(root);
+			watch=switch (kind) {
+				case 0 -> getWatcher().watchWeak((a,b) -> calls.incrementAndGet());
+				case 1 -> watchWeak((a,b) -> calls.incrementAndGet());
+				case 2 -> observe(entry(KEY),calls);
+				default -> observe(ProjectionCursor.create(root.path(KEY),this::read,(a,b) -> b),calls);
+			};
+		}
+
+		private CVMLong read(CVMLong n) { return n; }
+
+		private Watch observe(AForkableCursor<CVMLong> cursor,AtomicInteger calls) {
+			return new ValueComponent<>(cursor).watchWeak((a,b) -> calls.incrementAndGet());
+		}
+
+		@Override public Watcher<ValueComponent<AHashMap<Keyword,CVMLong>>> getWatcher() {
+			return Watcher.create(storage,this::snapshotOf);
+		}
+
+		private ValueComponent<AHashMap<Keyword,CVMLong>> snapshotOf(AForkableCursor<AHashMap<Keyword,CVMLong>> cursor) {
+			return new ValueComponent<>(cursor);
+		}
+	}
+
+	private static WeakReference<?>[] abandonViews(Root<AHashMap<Keyword,CVMLong>> root,AtomicInteger calls) {
+		var owners=new SelfWatching[4];
+		var refs=new WeakReference<?>[owners.length];
+		for (int i=0;i<owners.length;i++) {
+			owners[i]=new SelfWatching(root,i,calls);
+			refs[i]=new WeakReference<>(owners[i]);
+		}
+		root.set(Maps.of(KEY,1L));
+		assertEquals(owners.length,calls.get());
+		Reference.reachabilityFence(owners);
+		return refs;
+	}
+
+	@Test void liveRootReleasesTypedBindingsEntriesAndProjections() throws InterruptedException {
+		var root=new Root<AHashMap<Keyword,CVMLong>>(Maps.empty());
+		var calls=new AtomicInteger();
+		awaitCollection(abandonViews(root,calls));
+		root.set(Maps.of(KEY,2L));
+		assertEquals(4,calls.get());
+	}
+
+	private static WeakReference<?>[] abandonProjectedPath(Root<ACell> root) {
+		var key=Strings.create("only held by the projected path");
+		var projected=ProjectionCursor.create(root,n -> n,(a,b) -> b);
+		var handle=projected.path(key).watchWeak((x,y) -> {});
+		return new WeakReference<?>[] {
+			new WeakReference<>(projected),new WeakReference<>(key),new WeakReference<>(handle)
+		};
+	}
+
+	@Test void collectedProjectionStillRemovesItsPathFromAnIdleRoot() throws InterruptedException {
+		var root=new Root<ACell>(Maps.empty());
+		try (var sibling=root.watch((x,y) -> {})) {
+			awaitCollection(abandonProjectedPath(root));
+			Reference.reachabilityFence(root);
+		}
+	}
+
+	@Test void weakSiblingsShareAProjectionAndCloseIndependently() {
+		var root=new Root<AHashMap<Keyword,CVMLong>>(Maps.empty());
+		var reads=new AtomicInteger();
+		var calls=new AtomicInteger();
+		var projected=ProjectionCursor.create(root,map -> {
+			reads.incrementAndGet();
+			return map;
+		},(a,b) -> b);
+		var other=Keyword.intern("other");
+		try (var a=projected.path(KEY).watchWeak((x,y) -> calls.incrementAndGet());
+				var b=projected.path(other).watchWeak((x,y) -> calls.incrementAndGet())) {
+			root.set(Maps.of(KEY,1L,other,2L));
+			assertEquals(2,reads.get());
+			assertEquals(2,calls.get());
+			a.close();
+			root.set(Maps.empty());
+			assertEquals(4,reads.get());
+			assertEquals(3,calls.get());
+		}
+		root.set(Maps.of(KEY,2L));
+		assertEquals(4,reads.get());
+	}
+
+	private static Watch watchTemporaryProjection(Root<CVMLong> root,AtomicInteger calls) {
+		return ProjectionCursor.create(root,n -> n,(a,b) -> b).watchWeak((x,y) -> calls.incrementAndGet());
+	}
+
+	@Test void weakHandleKeepsTemporaryProjectionAliveAlongsideStrongWatch() {
+		var root=Root.create(CVMLong.ZERO);
+		var calls=new AtomicInteger();
+		try (var strong=root.watch((a,b) -> calls.incrementAndGet());
+				var weak=watchTemporaryProjection(root,calls)) {
+			System.gc();
+			root.set(CVMLong.ONE);
+			assertEquals(2,calls.get());
+			weak.close();
+			root.set(CVMLong.TWO);
+			assertEquals(3,calls.get());
+		}
+	}
+
+	@Test void weakWatchStaysOnItsWorkingRoot() {
+		var live=new ValueComponent<>(Root.create(CVMLong.ZERO));
+		var calls=new AtomicInteger();
+		try (var watch=live.watchWeak((a,b) -> calls.incrementAndGet())) {
+			var fork=live.fork();
+			fork.cursor().set(CVMLong.ONE);
+			assertEquals(0,calls.get());
+			fork.sync();
+			assertEquals(1,calls.get());
 		}
 	}
 

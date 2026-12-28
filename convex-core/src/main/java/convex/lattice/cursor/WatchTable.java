@@ -45,8 +45,8 @@ final class WatchTable {
 			listeners=List.copyOf(copy);
 		} else {
 			var step=(WatchRoute.Step)route;
-			if (step.filter()==null) projections=View.update(projections,step,add);
-			else keys=(keys==null?Keys.EMPTY:keys).update(step.filter().key(),step,add);
+			if (!step.keyed()) projections=View.update(projections,step,add);
+			else keys=(keys==null?Keys.EMPTY:keys).update(step.key(),step,add);
 		}
 		if (keys==null && listeners.isEmpty() && projections.isEmpty()) return null;
 		return new WatchTable(listeners,projections,keys);
@@ -95,8 +95,13 @@ final class WatchTable {
 			for (int i=0;i<views.size();i++) {
 				var view=views.get(i);
 				try {
-					if (view.cursor!=null) {
-						view.child.dispatch(view.cursor.fromSource(before),view.cursor.fromSource(after));
+					var cursor=view.cursor;
+					if (view.binding instanceof WatchRoute.WeakView weak) {
+						cursor=weak.get();
+						if (cursor==null) continue;
+					}
+					if (cursor!=null) {
+						view.child.dispatch(cursor.fromSource(before),cursor.fromSource(after));
 					} else if (change!=null) {
 						view.child.dispatch(value(change.before),value(change.after));
 					} else {

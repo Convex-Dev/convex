@@ -590,18 +590,19 @@ and close it when the view is disposed.
 private final Watch updates = component.watchWeak((before, after) -> refresh());
 ```
 
-The handle keeps the callback alive. Once the handle becomes unreachable,
-the registration is removed automatically, even when the source is idle.
-Keeping only the callback is insufficient. Conversely, a long-lived object
-that holds the handle keeps the watch active, even if the component used
-to register it is gone. Cleanup depends on garbage collection, so close
-the handle for immediate removal. Both
-`component.watchWeak(...)` and `component.getWatcher().watchWeak(...)` use
-the same lifetime rule.
+Keep the handle for as long as you want to receive updates. It keeps
+temporary callbacks and cursor views usable. Once the handle becomes
+unreachable, its registration is removed automatically, even on an idle
+source. Keeping only the callback is insufficient. Cleanup depends on
+garbage collection, so close the handle for immediate removal.
 
-By default, `component.watch(callback)` delegates to
-`component.getWatcher().watch(callback)`. Components can override either
-method. The default watcher uses the visible value and needs no `rebind()`.
+By default, `component.watch(...)` and `component.watchWeak(...)` call the
+corresponding methods on `component.getWatcher()`. Override `getWatcher()`
+to customise both. An override of just `watch(...)` applies to strong
+registrations only. Custom watchers that capture an owner in a projection
+or require cleanup on a particular thread should supply their own
+`watchWeak(...)` or use `Watcher.create` with an observable cursor.
+The default watcher uses the visible value and needs no `rebind()`.
 For typed domain methods, override `getWatcher()` with a more specific return
 type. For example, if `Counter.rebind` supports fixed snapshots, callers of
 `counter.getWatcher().watch(...)` can use `Counter` methods on both snapshots.

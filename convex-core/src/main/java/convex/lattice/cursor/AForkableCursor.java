@@ -26,9 +26,18 @@ public abstract class AForkableCursor<V extends ACell> extends ACursor<V> {
 	 */
 	public final Watch watch(BiConsumer<ImmutableCursor<V>,ImmutableCursor<V>> callback) {
 		Objects.requireNonNull(callback);
+		return register(callback,false);
+	}
+
+	/** Observe while the returned handle is reachable. Close for immediate removal. */
+	public final Watch watchWeak(BiConsumer<ImmutableCursor<V>,ImmutableCursor<V>> callback) {
+		return Watch.<ImmutableCursor<V>>weak(listener -> register(listener,true),callback);
+	}
+
+	private Watch register(BiConsumer<ImmutableCursor<V>,ImmutableCursor<V>> callback,boolean weak) {
 		return onChange(new WatchRoute.Listener((before,after) -> {
 			if (!Objects.equals(before,after)) callback.accept(new ImmutableCursor<>(before),new ImmutableCursor<>(after));
-		}));
+		},weak));
 	}
 
 	/**

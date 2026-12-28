@@ -27,11 +27,15 @@ final class WeakWatch<T> implements Watch {
 		}
 	}
 
+	// The receiver of the registration method can be a temporary cursor chain.
+	// Keep it callable for the lifetime of the handle, never via the listener.
+	private Object source;
 	private volatile BiConsumer<? super T,? super T> callback;
 	private final Listener<T> listener;
 	private final Cleaner.Cleanable cleanup;
 
 	WeakWatch(Function<BiConsumer<T,T>,Watch> register,BiConsumer<? super T,? super T> callback) {
+		source=register;
 		this.callback=Objects.requireNonNull(callback);
 		listener=new Listener<>(this);
 		listener.registration=register.apply(listener);
@@ -47,6 +51,7 @@ final class WeakWatch<T> implements Watch {
 
 	@Override public void close() {
 		callback=null;
+		source=null;
 		cleanup.clean();
 		Reference.reachabilityFence(this);
 	}

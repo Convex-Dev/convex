@@ -50,7 +50,7 @@ public class PathCursor<V extends ACell> extends ATransformCursor<V,ACell> {
 		// Subclasses can restrict containers or supply their own read semantics.
 		if (getClass()!=PathCursor.class) return super.onChange(route);
 		for (int i=path.length-1;i>=0;i--) {
-			route=new WatchRoute.Step(new WatchKey(path[i],PathCursor.class),null,route);
+			route=WatchRoute.Step.path(path[i],route);
 		}
 		return base.onChange(route);
 	}

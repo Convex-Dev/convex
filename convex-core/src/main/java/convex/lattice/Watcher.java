@@ -38,12 +38,13 @@ public interface Watcher<T extends ALatticeComponent<?>> {
 	 * it is a temporary lambda. Losing the handle allows eventual cleanup even
 	 * on an idle source. Close it for immediate removal.
 	 *
-	 * <p>Delegates to {@link #watch}. Its registration must support close on
-	 * the cleaner thread. Override this method if cleanup must run on a
-	 * particular thread.</p>
+	 * <p>The default adapter delegates to {@link #watch}. Custom registrations
+	 * must keep the supplied listener while active and allow close from the
+	 * cleaner thread. Override this method if the source would independently
+	 * retain the owner or cleanup must run on a particular thread.</p>
 	 */
 	default Watch watchWeak(BiConsumer<? super T,? super T> callback) {
-		return new WeakWatch<T>(this::watch,callback);
+		return Watch.<T>weak(this::watch,callback);
 	}
 
 	/**
@@ -55,9 +56,16 @@ public interface Watcher<T extends ALatticeComponent<?>> {
 			AForkableCursor<V> storage,Function<AForkableCursor<V>,T> bind) {
 		Objects.requireNonNull(storage);
 		Objects.requireNonNull(bind);
-		return callback -> {
-			Objects.requireNonNull(callback);
-			return storage.watch((before,after) -> callback.accept(bind.apply(before),bind.apply(after)));
+		return new Watcher<>() {
+			@Override public Watch watch(BiConsumer<? super T,? super T> callback) {
+				Objects.requireNonNull(callback);
+				return storage.watch((before,after) -> callback.accept(bind.apply(before),bind.apply(after)));
+			}
+
+			@Override public Watch watchWeak(BiConsumer<? super T,? super T> callback) {
+				Objects.requireNonNull(callback);
+				return storage.watchWeak((before,after) -> callback.accept(bind.apply(before),bind.apply(after)));
+			}
 		};
 	}
 }
