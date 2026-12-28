@@ -605,12 +605,48 @@ edits that will never be published. For an exact publication, keep the
 published value including any signed envelope. A later signature over the
 same payload cannot tell you which envelope was present at capture.
 
-An application that keeps a timeline can store a vector of version records
-under its retained root. Include the actual immutable values as children so
-unchanged branches are shared. A timestamp can repeat and the same content
-can recur. Use the position in the timeline or an application version ID
-to distinguish events. A hash identifies content but a hash stored as bytes
-doesn't retain that content.
+The experimental [`History<V>`](../src/main/java/convex/lattice/History.java)
+component stores exactly one `AVector<V>`. Each element is the immutable
+value itself, so unchanged branches can be shared. Its zero-based position
+identifies the event even when the same value recurs. A hash stored as bytes
+would identify content without retaining it.
+
+For example, a root holding an application and two earlier versions could be
+
+```clojure
+{:state   {"counter" 2}
+ :history [{"counter" 0} {"counter" 1}]}
+```
+
+Keep the history alongside the application. Capturing the enclosing root
+would nest the previous vector in every entry. To reconstruct this two-field
+root immediately before append `i`, pair the state at `i` with the first
+`i` entries. For example, at position 1 the counter was 1 and the history
+contained only `{"counter" 0}`.
+
+```java
+var state = Keyword.create("state");
+var versions = Keyword.create("history");
+var root = Cursors.root(Maps.of(state, Maps.of("counter", 0), versions, Vectors.empty()));
+var app = new ValueComponent<ACell>(root.path(state));
+var history = new History<ACell>(root.path(versions));
+long i = history.capture(app);
+var past = app.rebind(history.at(i));
+var priorRoot = Maps.of(state, past.value(), versions, history.prefix(i).value());
+```
+
+Use `History.create()` for an independent timeline. To record a subtree,
+pass the resolved component to `capture`. To revisit a path with its original
+parent context, capture the parent and resolve the path on its historical
+binding. A component that supports forks can edit a private copy of a
+historical version. Syncing it back to the immutable cursor fails.
+
+Capture reads the working value once, then appends it atomically. For an
+exact pre-append root under concurrent writes, bind both components to a
+common transaction draft. A missing source fails and a stored nil is recorded.
+Concurrent edits to a history fork and its destination conflict on sync.
+The prototype defines no network merge or automatic pruning.
+See [HistoryTest](../src/test/java/convex/lattice/HistoryTest.java).
 
 Capture alone gives no durability or garbage collection guarantee. Checkpoint
 the root containing the versions you need. On reopening, read the retained
