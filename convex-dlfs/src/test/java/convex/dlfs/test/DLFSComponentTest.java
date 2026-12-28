@@ -326,27 +326,24 @@ public class DLFSComponentTest {
 			var reopened=region.drives(keyPair.getAccountKey()).getOrCreateDrive("large",0);
 			assertSame(before,root.cursor().get(),"opening must preserve the signed envelope");
 			Path path=drive.fileSystem().getPath("/stream.bin");
-			byte[] megabyte=new byte[1024*1024];
-			for (int i=0; i<megabyte.length; i++) megabyte[i]=(byte)i;
+			int interval=DLFileSystem.BLOB_PERSIST_INTERVAL;
+			byte[] content=new byte[interval+1];
+			for (int i=0; i<content.length; i++) content[i]=(byte)(i+1);
 
 			try (SeekableByteChannel channel=Files.newByteChannel(path,
 					StandardOpenOption.CREATE,StandardOpenOption.WRITE)) {
-				for (int i=0; i<17; i++) {
-					ByteBuffer source=ByteBuffer.wrap(megabyte);
-					assertEquals(megabyte.length,channel.write(source));
-				}
+				assertEquals(content.length,channel.write(ByteBuffer.wrap(content)));
 			}
 
-			assertEquals(17L*megabyte.length,Files.size(path));
+			assertEquals(content.length,Files.size(path));
 			AVector<ACell> fileNode=drive.fileSystem().getNode(
 				(convex.lattice.fs.DLPath)path);
 			ABlob data=DLFSNode.getData(fileNode);
 			assertTrue(data.getRefCount()>0);
 			assertInstanceOf(RefSoft.class,data.getRef(0),
-				"the completed 16 MiB branch should be reclaimable through Etch");
-			assertEquals(megabyte[0],data.byteAt(16L*megabyte.length));
-			assertEquals(megabyte[megabyte.length-1],data.byteAt(data.count()-1));
-			assertEquals(DLFileSystem.BLOB_PERSIST_INTERVAL,16*megabyte.length);
+				"the completed 1 MiB branch should be reclaimable through Etch");
+			assertEquals(content[interval-1],data.byteAt(interval-1));
+			assertEquals(content[interval],data.byteAt(interval));
 			assertEquals(Files.size(path),Files.size(reopened.fileSystem().getPath("/stream.bin")));
 		}
 	}

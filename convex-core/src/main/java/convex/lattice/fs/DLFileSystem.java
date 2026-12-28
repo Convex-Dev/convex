@@ -46,8 +46,8 @@ import convex.lattice.fs.impl.DLFileChannel;
 public abstract class DLFileSystem extends FileSystem implements Cloneable, DLPath.Mount {
 	@Override public final DLFileSystem fileSystem() { return this; }
 
-	/** Number of streamed bytes between opportunities to persist blob data. */
-	public static final int BLOB_PERSIST_INTERVAL = 16 * 1024 * 1024;
+	/** Bytes written per channel between blob checkpoints, including overwrites. */
+	public static final int BLOB_PERSIST_INTERVAL = (int) BlobOutputStream.DEFAULT_PERSIST_INTERVAL;
 
 	static final String SEP = "/";
 
