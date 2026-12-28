@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `convex-p2p` adds a private, offline `AddressBook` for application metadata about any canonical DID.
+
 ### Changed
 
 ### Fixed

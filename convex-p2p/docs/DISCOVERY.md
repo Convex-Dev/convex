@@ -262,6 +262,41 @@ bind them all on one root snapshot. The component never syncs its caller's
 draft, changes seeds, contact history or blocks, or grants access. A saved
 key remains visible after the corresponding discovery record is evicted.
 
+## Private address books
+
+Use `convex.p2p.AddressBook` for the owner's own information about a person,
+agent, venue or node. It works offline with any [canonical base DID](https://docs.convex.world/docs/cad/did).
+The subject need never have connected or registered. The component checks
+syntax only. It neither resolves the DID nor verifies the subject.
+
+Bind one book per owner to a private `AForkableCursor<ACell>`. The embedding
+application controls who can read or edit it, where it persists and when to
+delete it. Keep this slot out of published regions, discovery records and
+application exports. A private slot provides no encryption on its own.
+
+```java
+var book = AddressBook.bind(privateSlot);
+var did = DID.forKey(key);
+book.put(did, Maps.of("description", "Library peer", "tags", Vectors.of("local")));
+book.update(did, old -> old.assoc(Strings.create("room"), Strings.create("research")));
+var entry = book.get(did);
+```
+
+* The value is a hash map from canonical DID strings to open hash maps of
+  Convex values. The component reserves no metadata keys. Nil storage means
+  an empty book. An entry may be an empty map. A missing entry reads as null.
+* `put` replaces an entry. `update` edits it atomically, receiving null for
+  absence and deleting on a null result. The edit may run more than once.
+  `remove` reports whether an entry existed. `entries()` reads the entire
+  private book in one immutable version.
+* To look up a saved node, use `DID.forKey(key)` with its public key. Bind
+  bookmarks and notes to separate private slots. Forgetting a bookmark or
+  losing a route leaves the notes intact. Aliases and agents on that node
+  have separate entries. A change of key does not transfer notes.
+* No edit starts a connection, changes permissions or publishes a record.
+  Use a transaction over the private parent if two edits must commit together.
+  See [CAD045](https://docs.convex.world/docs/cad/lattice_apps) for publication boundaries.
+
 ## Discovering consensus peers
 
 [CAD056 proposes consensus peer discovery](https://docs.convex.world/docs/cad/p2p_discovery#discovering-convex-consensus-peers).
