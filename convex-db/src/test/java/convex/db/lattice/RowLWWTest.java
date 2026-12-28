@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -22,6 +23,7 @@ import convex.core.data.Ref;
 import convex.core.data.RefSoft;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
+import convex.core.data.prim.CVMBigInteger;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.NullStore;
 import convex.db.ConvexDB;
@@ -101,6 +103,18 @@ public class RowLWWTest {
 		AVector<ACell> b = entry(SCHEMA, 1, Index.of(Q, row("q", 3)));
 		assertEquals(2, visible(RowLWW.mergeTable(a, b)));
 		assertEquals(RowLWW.mergeTable(a, b), RowLWW.mergeTable(b, a));
+	}
+
+	@Test
+	public void testLiveCountByIntegerValue() {
+		var held = Index.of(R, row("r", 1));
+		var incoming = entry(SCHEMA, 0, Index.of(Q, row("q", 1)));
+		for (var count : List.of(CVMLong.ONE, CVMBigInteger.wrap(BigInteger.ONE), CVMBigInteger.wrap(new byte[]{1}))) {
+			AVector<ACell> own = Vectors.of(SCHEMA, held, CVMLong.ZERO, count);
+			assertEquals(CVMLong.TWO, RowLWW.mergeTable(own, incoming).get(SQLTable.POS_LIVE_COUNT));
+			assertEquals(CVMLong.ONE, SQLTable.storedLiveCount(own));
+			assertEquals(1, SQLTable.getLiveCount(own));
+		}
 	}
 
 	/** Two creations of a table are different tables: rows written to the earlier one before the later creation are dropped. */

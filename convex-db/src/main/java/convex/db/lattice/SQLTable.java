@@ -516,9 +516,10 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 		}
 	}
 
-	/** The stored count, absent in legacy entries. */
+	/** The stored count when representable as a long, absent in legacy entries. */
 	static CVMLong storedLiveCount(AVector<ACell> state) {
-		return state.count() > POS_LIVE_COUNT ? (CVMLong) state.get(POS_LIVE_COUNT) : null;
+		if (state.count() <= POS_LIVE_COUNT) return null;
+		return state.get(POS_LIVE_COUNT) instanceof AInteger count ? count.ensureLong() : null;
 	}
 
 	/** CAD039 requires counting live rows when the entry omits the count. */
