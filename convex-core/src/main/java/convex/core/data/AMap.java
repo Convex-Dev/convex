@@ -454,7 +454,8 @@ public abstract class AMap<K extends ACell, V extends ACell> extends ADataStruct
 	 *
 	 * <p>Visits immediate entries only, in unspecified order. The selection
 	 * guides descent so branches known to be unchanged or outside the selection
-	 * can be skipped. Required data must be available. Exceptions propagate
+	 * can be skipped. Disambiguating a compressed branch may require reading
+	 * a descendant to find its prefix. Exceptions propagate
 	 * without retry. No result map is built.</p>
 	 *
 	 * @param after Later snapshot of the same map kind
@@ -473,18 +474,6 @@ public abstract class AMap<K extends ACell, V extends ACell> extends ADataStruct
 		if (a==null) return false;
 		Hash b=other.cachedHash();
 		return b!=null && a.equals(b);
-	}
-
-	/**
-	 * When selection splits earlier than a compressed data node, a selected
-	 * descent can reveal the node's prefix. Remember a representative from
-	 * each side. Only a new observation during that descent is evidence for
-	 * routing the intact subtree among the remaining selection branches.
-	 * An unknown digit uses mask -1, so every selected digit is a candidate.
-	 * Real masks are unsigned 16-bit values, even for a full branch.
-	 */
-	static final class Prefixes {
-		ABlobLike<?> before,after;
 	}
 
 	/** Ref.equals can hash an entire fresh subtree. Only use evidence already available. */

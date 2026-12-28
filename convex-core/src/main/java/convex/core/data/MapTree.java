@@ -806,45 +806,41 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 	}
 	
 	/**
-	 * Partition by a digit present in at least one tree. Skipped prefix digits
-	 * need not agree because the leaf walk always compares full key hashes.
+	 * Partition by a digit present in at least one tree. Check compressed
+	 * prefixes before following multiple selection branches. A single route
+	 * can defer the check to the full key hashes in the leaf.
 	 */
 	static <K extends ACell,V extends ACell> void visitChanges(AHashMap<K,V> before,AHashMap<K,V> after,
-			AHashMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,Prefixes prefixes) {
-		if (prefixes!=null) {
-			if (before instanceof MapLeaf && !before.isEmpty()) prefixes.before=before.getFirstHash();
-			if (after instanceof MapLeaf && !after.isEmpty()) prefixes.after=after.getFirstHash();
-		}
+			AHashMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,int prefix) {
 		if (before instanceof MapLeaf<K,V> a && after instanceof MapLeaf<K,V> b) {
 			a.visitLeafChanges(b,selection,visitor);
 			return;
 		}
 		if (selection instanceof MapLeaf<?,?> keys) {
-			for (int i=0;i<keys.count;i++) visitKey(before,after,keys.entryAt(i).getKeyHash(),visitor,prefixes);
+			for (int i=0;i<keys.count;i++) visitKey(before,after,keys.entryAt(i).getKeyHash(),visitor);
 			return;
 		}
 		int split=Math.min(branchAt(before),branchAt(after));
 		if (selection!=null) split=Math.min(split,branchAt(selection));
-		int sm=selection==null?0xffff:digitsAt(selection,split,false);
-		int am=digitsAt(before,split,selection!=null),bm=digitsAt(after,split,selection!=null);
-		int bits=sm & (am|bm);
-		boolean learn=(am|bm)<0 && Integer.bitCount(bits)>1;
-		if (learn && prefixes==null) prefixes=new Prefixes();
-		while (bits!=0) {
+		int sm=selection==null?0xffff:digitsAt(selection,split,0xffff);
+		int am=digitsAt(before,split,sm),bm=digitsAt(after,split,sm);
+		if (split>prefix && Integer.bitCount(sm)>1 && selection instanceof MapTree<?,?> keys) {
+			if ((am&sm)!=0 && before instanceof MapTree<?,?> a && !a.matchesPrefix(keys,split)) am=0;
+			if ((bm&sm)!=0 && after instanceof MapTree<?,?> b && !b.matchesPrefix(keys,split)) bm=0;
+		}
+		for (int bits=sm & (am|bm);bits!=0;bits&=bits-1) {
 			int digit=Integer.numberOfTrailingZeros(bits);
-			bits&=bits-1;
 			var a=visitPart(before,split,am,digit);
 			var b=visitPart(after,split,bm,digit);
 			if (sameBranch(a,b)) continue;
 			var keys=selection==null?null:part(selection,split,digit).getValue();
-			if (learn) prefixes.before=prefixes.after=null;
-			visitChanges(a.getValue(),b.getValue(),keys,visitor,prefixes);
-			if (learn) {
-				if (am<0 && prefixes.before!=null) am=1<<prefixes.before.getHexDigit(split);
-				if (bm<0 && prefixes.after!=null) bm=1<<prefixes.after.getHexDigit(split);
-				bits&=am|bm;
-			}
+			visitChanges(a.getValue(),b.getValue(),keys,visitor,split+1);
 		}
+	}
+
+	private boolean matchesPrefix(MapTree<?,?> keys,int split) {
+		return sameBranch(children[0],keys.children[0])
+				|| getFirstHash().commonHexPrefixLength(keys.getFirstHash(),split)==split;
 	}
 
 	private static <K extends ACell,V extends ACell> Ref<AHashMap<K,V>> visitPart(AHashMap<K,V> map,int split,int mask,int digit) {
@@ -853,10 +849,11 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		return part(map,split,digit);
 	}
 
-	private static int digitsAt(AHashMap<?,?> map,int split,boolean selected) {
+	private static int digitsAt(AHashMap<?,?> map,int split,int selected) {
 		if (map instanceof MapTree<?,?> tree) {
 			if (tree.shift==split) return tree.mask&0xffff;
-			if (selected && tree.firstHash==null) return -1; // any selected digit until known
+			// Follow a single candidate directly. Otherwise disambiguate once.
+			if (tree.firstHash==null && Integer.bitCount(selected)==1) return selected;
 			return 1<<tree.getFirstHash().getHexDigit(split);
 		}
 		int bits=0;
@@ -866,7 +863,7 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 
 	/** Probe a sparse key on both sides, holding back a promoted subtree until its split. */
 	private static <K extends ACell,V extends ACell> void visitKey(AHashMap<K,V> before,AHashMap<K,V> after,
-			Hash key,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,Prefixes prefixes) {
+			Hash key,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
 		while (before instanceof MapTree<K,V> a && after instanceof MapTree<K,V> b) {
 			int split=Math.min(a.shift,b.shift);
 			int digit=key.getHexDigit(split);
@@ -875,13 +872,6 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 			if (sameBranch(left,right)) return;
 			before=left.getValue();
 			after=right.getValue();
-		}
-		if (prefixes!=null) {
-			// Even a miss in the selected leaf reveals the actual compressed prefix.
-			while (before instanceof MapTree<K,V> a) before=a.childForDigit(key.getHexDigit(a.shift)).getValue();
-			while (after instanceof MapTree<K,V> b) after=b.childForDigit(key.getHexDigit(b.shift)).getValue();
-			if (!before.isEmpty()) prefixes.before=before.getFirstHash();
-			if (!after.isEmpty()) prefixes.after=after.getFirstHash();
 		}
 		var old=before.getEntryByHash(key);
 		var next=after.getEntryByHash(key);

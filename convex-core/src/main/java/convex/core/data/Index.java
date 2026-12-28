@@ -1558,7 +1558,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 		}
 		Objects.requireNonNull(visitor);
 		if ((selection!=null && selection.isEmpty()) || sameRoot(next)) return;
-		visitChanges(this,next,(Index<?,?>)selection,visitor,0,0,null);
+		visitChanges(this,next,(Index<?,?>)selection,visitor,0,0);
 	}
 
 	/** Only needed below the recursive depth limit. Keep child refs lazy until their turn. */
@@ -1566,13 +1566,9 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 			Ref<? extends Index<?,?>> selection,long split,Pending<K,V> rest) {}
 
 	private static <K extends ABlobLike<?>,V extends ACell> void visitChanges(Index<K,V> before,Index<K,V> after,
-			Index<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,long prefix,int level,Prefixes prefixes) {
+			Index<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,long prefix,int level) {
 		Pending<K,V> pending=null;
 		for (;;) {
-			if (prefixes!=null) {
-				if (before.entry!=null && before.entry.getKeyRef().isDirect()) prefixes.before=before.entry.getKey();
-				if (after.entry!=null && after.entry.getKeyRef().isDirect()) prefixes.after=after.entry.getKey();
-			}
 			long split=Math.min(before.branchDepth(),after.branchDepth());
 			if (selection!=null) split=Math.min(split,selection.branchDepth());
 			if (split<prefix) throw new IllegalArgumentException("Non-increasing Index depth");
@@ -1582,26 +1578,20 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 				visitSlot(a,b,selection==null?null:selection.entry,visitor);
 			}
 			int sm=selection==null?0xffff:selection.maskAt(split);
-			int am=sm==0?0:before.visitMask(split,selection),bm=sm==0?0:after.visitMask(split,selection);
-			int bits=sm & (am|bm);
-			boolean learn=(am|bm)<0 && Integer.bitCount(bits)>1 && level<64;
-			if (learn && prefixes==null) prefixes=new Prefixes();
-			while (bits!=0) {
+			int am=before.visitMask(split,sm),bm=after.visitMask(split,sm);
+			if (selection!=null && split>prefix && Integer.bitCount(sm)>1) {
+				if ((am&sm)!=0 && !before.matchesPrefix(selection,prefix,split)) am=0;
+				if ((bm&sm)!=0 && !after.matchesPrefix(selection,prefix,split)) bm=0;
+			}
+			for (int bits=sm & (am|bm);bits!=0;bits&=bits-1) {
 				int digit=Integer.numberOfTrailingZeros(bits);
-				bits&=bits-1;
 				var left=before.part(split,am,digit);
 				var right=after.part(split,bm,digit);
 				if (sameBranch(left,right)) continue;
 				var keys=selection==null?null:selection.part(split,sm,digit);
 				if (level<64) {
-					if (learn) prefixes.before=prefixes.after=null;
 					visitChanges(left==null?none():left.getValue(),right==null?none():right.getValue(),
-							keys==null?null:keys.getValue(),visitor,split+1,level+1,prefixes);
-					if (learn) {
-						if (am<0 && prefixes.before!=null) am=1<<prefixes.before.getHexDigit(split);
-						if (bm<0 && prefixes.after!=null) bm=1<<prefixes.after.getHexDigit(split);
-						bits&=am|bm;
-					}
+							keys==null?null:keys.getValue(),visitor,split+1,level+1);
 				} else {
 					pending=new Pending<>(left,right,keys,split,pending);
 				}
@@ -1615,8 +1605,16 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 		}
 	}
 
-	private int visitMask(long split,Index<?,?> selection) {
-		if (selection!=null && getDepth()>split && entry==null && cachedPrefix==null) return -1;
+	/** A shared entry key or child proves the common prefix without a read. */
+	private boolean matchesPrefix(Index<?,?> keys,long start,long split) {
+		return sameBranch(getRef(0),keys.getRef(0))
+				|| getPrefix().hexMatch(keys.getPrefix(),start,split-start)==split-start;
+	}
+
+	/** A single selected digit can carry an intact subtree to the full-key check. */
+	private int visitMask(long split,int selected) {
+		if (selected==0) return 0;
+		if (getDepth()>split && entry==null && cachedPrefix==null && Integer.bitCount(selected)==1) return selected;
 		return maskAt(split);
 	}
 

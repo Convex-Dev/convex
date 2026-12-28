@@ -216,7 +216,7 @@ class MapDifferencesTest {
 
 	@ParameterizedTest @ValueSource(booleans={false,true})
 	@SuppressWarnings({"rawtypes","unchecked"})
-	void compressedPrefixDoesNotRequireAnUnselectedChild(boolean index) {
+	void onlyAmbiguousRoutesRequireAStoredPrefix(boolean index) {
 		var data=empty(index);
 		var selection=empty(index);
 		for (int i=0;data.count()<1024;i++) {
@@ -226,50 +226,41 @@ class MapDifferencesTest {
 			data=data.assoc(key,ONE);
 			if ((index?key:key.getHash()).getHexDigit(index?2:1)==15) selection=selection.assoc(key,null);
 		}
-		// Add a key outside the compressed prefix, splitting the selection earlier.
-		// Its digit at the data split also avoids the hidden first child.
-		var extra=Blob.fromHex("ffff");
-		if (!index) {
-			for (int i=0;extra.getHash().getHexDigit(0)==1 || extra.getHash().getHexDigit(1)!=15;i++) {
-				extra=Blob.wrap(new byte[]{(byte)i,(byte)(i>>>8)});
-			}
-		}
-		long expected=selection.count();
-		assertTrue(expected>15);
-		selection=selection.assoc(extra,null);
+		assertTrue(selection.count()>15);
 		var first=data.getRef(0);
 		AMap<ABlobLike<?>,ACell> cold=data.updateRefs(r->r==first?Ref.forHash(r.getHash(),NullStore.INSTANCE).markEmbedded(false):r);
 		if (index) cold=Index.unsafeCreate(2,null,(Ref[])cold.getChildRefs(),0xffff,cold.count());
+
+		// The selection uses only the last child. The unavailable first child is irrelevant.
 		var seen=new HashSet<ACell>();
 		empty(index).visitDifferences(cold,selection,(a,b)->assertTrue(seen.add(b.getKey())));
-		assertEquals(expected,seen.size());
+		assertEquals(selection.count(),seen.size());
+
+		// Splitting the selection above the data now requires the missing prefix.
+		var extra=Blob.fromHex("ffff");
+		assertNotEquals(1,(index?extra:extra.getHash()).getHexDigit(0));
+		var split=selection.assoc(extra,null);
+		var missing=cold;
+		assertThrows(MissingDataException.class,()->empty(index).visitDifferences(missing,split,(a,b)->fail()));
 	}
 
 	@ParameterizedTest @ValueSource(booleans={false,true})
 	@SuppressWarnings({"rawtypes","unchecked"})
-	void selectedDescentRevealsPrefixEvenOnAMiss(boolean index) {
+	void compressedPrefixRoutesDirectlyToOneSelectionBranch(boolean index) {
 		var data=empty(index);
+		var selection=empty(index);
 		for (int i=0;data.count()<1024;i++) {
 			var key=Blob.wrap(index?new byte[]{0x10,(byte)i,(byte)(i>>>8)}
 					:new byte[]{(byte)(i>>>16),(byte)(i>>>8),(byte)i});
 			if (index || key.getHash().getHexDigit(0)==1) data=data.assoc(key,ONE);
+			if (!index) selection=selection.assoc(key,null);
 		}
+		if (index) {
+			for (int i=0;i<4096;i++) selection=selection.assoc(Blob.wrap(new byte[]{(byte)(i>>>4),(byte)(i<<4),0}),null);
+		}
+		selection=selection.merge(data);
+		assertEquals(16,selection.getRefCount());
 		var key=data.entryAt(1023).getKey();
-		// The first selected key misses but routes to the edited leaf. The last
-		// selection branch can then be ruled out by the actual data prefix.
-		Blob miss=Blob.fromHex("00ff03"),last=Blob.fromHex("ffff03");
-		if (!index) {
-			for (int i=0;i<65536;i++) {
-				var candidate=Blob.wrap(new byte[]{(byte)(i>>>8),(byte)i});
-				var hash=candidate.getHash();
-				if (hash.getHexDigit(0)==15) last=candidate;
-				if (hash.getHexDigit(0)==0 && hash.getHexDigit(1)==key.getHash().getHexDigit(1)
-						&& hash.getHexDigit(2)==key.getHash().getHexDigit(2)) miss=candidate;
-				if (last.getHash().getHexDigit(0)==15 && miss.count()==2) break;
-			}
-			assertEquals(0,miss.getHash().getHexDigit(0));
-			assertEquals(15,last.getHash().getHexDigit(0));
-		}
 		var reads=new Reads();
 		var selectedReads=new Reads();
 		AMap<ABlobLike<?>,ACell> before=data.updateRefs(reads);
@@ -278,17 +269,48 @@ class MapDifferencesTest {
 			before=Index.unsafeCreate(2,null,(Ref[])before.getChildRefs(),0xffff,data.count());
 			after=Index.unsafeCreate(2,null,(Ref[])after.getChildRefs(),0xffff,data.count());
 		}
-		for (boolean withMiss:new boolean[]{false,true}) {
-			var selection=data.assoc(last,null);
-			if (withMiss) selection=selection.assoc(miss,null);
-			selection=selection.updateRefs(selectedReads);
+		selection=selection.updateRefs(selectedReads);
+		for (boolean warm:new boolean[]{false,true}) {
 			selectedReads.count=reads.count=0;
 			var seen=new ArrayList<ACell>();
 			before.visitDifferences(after,selection,(a,b)->seen.add(b.getKey()));
 			assertEquals(List.of(key),seen);
-			assertEquals(withMiss?2:1,selectedReads.count);
-			assertEquals(withMiss?4:2,reads.count);
+			assertEquals(1,selectedReads.count);
+			// Two edited children, plus one prefix walk per cold snapshot.
+			// Index.getPrefix revisits its path to cache the result.
+			assertEquals(warm?2:index?6:4,reads.count);
 		}
+	}
+
+	@ParameterizedTest @ValueSource(booleans={false,true})
+	@SuppressWarnings({"rawtypes","unchecked"})
+	void disjointPrefixesRejectAllOverlappingDigits(boolean index) {
+		var data=empty(index);
+		var selection=empty(index);
+		for (int i=0;data.count()<256 || selection.count()<256;i++) {
+			if (index) {
+				data=data.assoc(Blob.wrap(new byte[]{0x10,(byte)i}),ONE);
+				selection=selection.assoc(Blob.wrap(new byte[]{0x20,(byte)i}),null);
+			} else {
+				var key=Blob.wrap(new byte[]{(byte)(i>>>8),(byte)i});
+				int digit=key.getHash().getHexDigit(0);
+				if (digit==1 && data.count()<256) data=data.assoc(key,ONE);
+				if (digit==2 && selection.count()<256) selection=selection.assoc(key,null);
+			}
+		}
+		var reads=new Reads();
+		data=data.updateRefs(reads);
+		selection=selection.updateRefs(reads);
+		if (index) {
+			data=Index.unsafeCreate(2,null,(Ref[])data.getChildRefs(),0xffff,data.count());
+			selection=Index.unsafeCreate(2,null,(Ref[])selection.getChildRefs(),0xffff,selection.count());
+		}
+		reads.count=0;
+		empty(index).visitDifferences(data,selection,(a,b)->fail());
+		assertEquals(index?4:2,reads.count);
+		reads.count=0;
+		data.visitDifferences(empty(index),selection,(a,b)->fail());
+		assertEquals(0,reads.count);
 	}
 
 	@Test void deepCombDoesNotReplayOrSwallowCallbackErrors() {
