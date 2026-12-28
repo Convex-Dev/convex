@@ -145,7 +145,9 @@ public class RowLWW {
 			mergedRows = null; // a tombstone holding no rows keeps its form
 		}
 
-		// Compute live count for merged result
+		// RowLWW retains deletion tombstones, so the index size includes dead rows.
+		// A single writer that removes deleted keys can use the index size directly.
+		// Adjusting a stored count assumes it was accurate. Only a recount can repair a stale count.
 		long liveCount;
 		if (mergedRows == null || mergedRows.isEmpty()) {
 			liveCount = 0;
