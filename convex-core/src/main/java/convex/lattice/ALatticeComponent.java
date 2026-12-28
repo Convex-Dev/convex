@@ -3,11 +3,15 @@ package convex.lattice;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 import convex.core.data.ACell;
+import convex.core.data.AMap;
 import convex.core.data.AString;
+import convex.core.data.MapEntry;
 import convex.core.data.Path;
-import convex.core.exceptions.StoreException;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
 import convex.lattice.cursor.AForkableCursor;
@@ -15,28 +19,27 @@ import convex.lattice.cursor.ForkedCursor;
 import convex.lattice.cursor.ThreeWayMerge;
 
 /**
- * Domain operations over a cursor at one path.
+ * Domain operations over a cursor at one path. The component owns the rules
+ * for accepting incoming state, editing it and publishing local changes.
  *
- * <p>Lightweight components share a working cursor. Components with an independent
- * publication boundary bind a {@link ForkedCursor} of their destination. Sync
- * supplies this component's {@link #reconcile(ACell,ACell,ACell)} to that fork. Representation changes
- * compose through destination cursor views, such as signing or projection.
- * Publication uses ordinary cursor updates; there is no component parent link.
- * The cursor knows nothing about lattices: the component declares the structure of
- * the level it owns, supplying read/write functions for child views and binding
- * the authoring functions of signing and stamping views.
- * Merge and publication policy remain in components: {@link #merge} is a component's
- * own behaviour for an incoming value at its level, delegating to a lattice or not.</p>
+ * <ul>
+ * <li>{@link #cursor()} supplies the editing view, including any signing,
+ * stamping or child construction the component chooses.</li>
+ * <li>{@link #reconcile(ACell,ACell,ACell)} combines local work with the
+ * current destination at transaction commit or fork sync.</li>
+ * <li>{@link #merge(ACell)} checks and incorporates an incoming value.
+ * {@link LatticeComponent} adapts a supplied lattice for this purpose.</li>
+ * </ul>
  *
- * <p>No abstract lattice definition is required. Domain components may call lattice
- * rules as implementation details. {@link LatticeComponent} adapts a supplied lattice
- * when its generic merge and navigation are the intended component behaviour.</p>
+ * <p>Implement each operation as one atomic update or transaction. Preserve
+ * the component's invariants across edits, reconciliation and delivery.
+ * See "Concurrency without locks" in
+ * {@code convex-core/docs/LATTICE_APPLICATIONS.md}.</p>
  *
- * <p>A component never holds a store. One with working state of its own persists
- * it through a function supplied at construction, at each {@link #sync()} and on
- * demand with {@link #persist()}; others are persisted with their parent, and the root by the host ({@link LatticeHost}).
- * Components which own a store for their own data, such as DLFS drives, manage it
- * themselves.</p>
+ * <p>Components can share a cursor or bind a {@link ForkedCursor} for
+ * independent publication. {@link #sync()} publishes to that fork's immediate
+ * destination. Pass a {@link Persister} to {@link #persist(Persister)} to
+ * save working state independently of publication.</p>
  *
  * @param <V> Value type of the wrapped cursor
  */
@@ -45,27 +48,26 @@ public abstract class ALatticeComponent<V extends ACell> {
 	/** Working storage bound at construction; editing views do not move this boundary. */
 	protected final AForkableCursor<V> storage;
 
-	/** Persists this component's own working state, or null when its parent persists it. */
-	private final Persister persister;
-
 	/** This component's {@link #reconcile(ACell,ACell,ACell)}, made once rather than at each sync or commit. */
 	private final ThreeWayMerge<V> reconciler=this::reconcile;
 
+	/**
+	 * Returns this component's reconciliation function for its working values.
+	 * A parent can delegate without opening a view or publishing the child.
+	 * The function is bound to this instance. Use the rebound child's function
+	 * when policy depends on the binding.
+	 */
+	public final ThreeWayMerge<V> reconciler() { return reconciler; }
+
 	/** Binds the supplied storage directly, without creating another fork. */
 	protected ALatticeComponent(AForkableCursor<V> cursor) {
-		this(cursor,null);
-	}
-
-	/** Binds the supplied storage with the function that persists it, for working state of its own. */
-	protected ALatticeComponent(AForkableCursor<V> cursor,Persister persister) {
 		this.storage=Objects.requireNonNull(cursor,"Component cursor must not be null");
-		this.persister=persister;
 	}
 
 	/**
 	 * Makes this component's counterpart over the supplied working storage: the same
-	 * domain operations and configuration on a different cursor. {@link #fork()} and
-	 * each attempt of a {@link TransactionalComponent} transaction call it. Bind the
+	 * domain operations and configuration on a different cursor. {@link #fork()},
+	 * {@link #snapshot()} and each transaction attempt call it. Bind the
 	 * cursor directly, without forking it.
 	 *
 	 * <p>Only the cursor's value commits or publishes, so the counterpart keeps there
@@ -86,6 +88,27 @@ public abstract class ALatticeComponent<V extends ACell> {
 	}
 
 	/**
+	 * Rebuilds this component over a fixed, read-only snapshot of its working
+	 * storage. Rebinding rebuilds editing views and derived children over the
+	 * captured storage, without wrapping the editing view twice. Capture takes no
+	 * claim, syncs no children and requests no signature or persistence.
+	 *
+	 * <p>The default covers state derived from this one binding. If other
+	 * mutable sources contribute to the result, override this method to capture
+	 * them too or refuse the operation. Independent sources need their own
+	 * coordination if the caller requires a single point in time. In particular,
+	 * lazy reads must derive from the captured state even after the original
+	 * component is edited, published or closed. A store-backed value still
+	 * needs its data retained and accessible.</p>
+	 *
+	 * @return The component bound to the captured state
+	 * @throws UnsupportedOperationException If rebinding is unsupported
+	 */
+	public ALatticeComponent<V> snapshot() {
+		return rebind(storage.snapshot());
+	}
+
+	/**
 	 * Creates independent working state over this component's bound storage. Rebinding
 	 * reinstalls local editing policies around the new storage. Subclasses may refine
 	 * the return type; publication policy is supplied only when the fork syncs.
@@ -98,12 +121,14 @@ public abstract class ALatticeComponent<V extends ACell> {
 	}
 
 	/**
-	 * Resolves a working snapshot that conflicts with a concurrently changed
-	 * destination. Called by {@link #reconcile(ACell,ACell,ACell)} only when both sides
-	 * changed, within the destination's atomic update. Implementations must use the
-	 * supplied values without mutating working state. A component that can merge the
-	 * destination's changes, such as a CRDT, overrides this; by default a change on both
-	 * sides is a conflict.
+	 * Resolves two accepted values that both changed since their common base.
+	 * The default throws {@link MergeConflictException}. Override this method
+	 * when the two values suffice, for example to join two grow-only sets.
+	 * For a component governed by a lattice merge, preserve its result and
+	 * argument order. Admission checks have already run.
+	 *
+	 * <p>Called within the destination's atomic update. Use the supplied values
+	 * without mutating working state. The call may repeat.</p>
 	 *
 	 * @param own Working value
 	 * @param other Destination value
@@ -115,23 +140,80 @@ public abstract class ALatticeComponent<V extends ACell> {
 	}
 
 	/**
-	 * Reconciles this component's working value with its destination, given the value
-	 * both sides last agreed on. Called whatever changed: a side that changed nothing
-	 * contributes nothing. By default a side that changed nothing takes the other's value, and
-	 * {@link #reconcile(ACell,ACell)} resolves changes on both sides. Changes in
-	 * different places combine only where the component's value is independent place
-	 * by place, as a CRDT's is: an override that combines them must hold to that.
+	 * Reconciles a completed transaction draft or fork with its destination.
+	 * If one side equals the base by value, take the other side. The default
+	 * delegates changes on both sides to {@link #reconcile(ACell,ACell)}, even
+	 * if the changes produced equal values.
+	 *
+	 * <p>Override this method when the policy needs the base. A policy that
+	 * combines edits must preserve any invariant spanning the changed entries.
+	 * Report a conflict if the combination would violate it. A CAS retry uses
+	 * the same base and working value with a fresh destination.</p>
 	 *
 	 * @param base Value both sides last agreed on, or null if there was none
 	 * @param own Working value
 	 * @param other Destination value
 	 * @return Reconciled value
+	 * @throws MergeConflictException If the edits cannot be reconciled
 	 */
 	protected V reconcile(V base,V own,V other) {
 		if (Utils.equals(own,base)) return other;
 		if (Utils.equals(other,base)) return own;
 		// Both changed, even to equal values: two increments to the same count are two changes
 		return reconcile(own,other);
+	}
+
+	/**
+	 * Reconciles one entry of a map that both sides changed since the value they last
+	 * agreed on, for {@link ALatticeComponent#reconcileEntries}.
+	 *
+	 * @param <K> Key type
+	 * @param <V> Value type
+	 */
+	@FunctionalInterface
+	protected interface EntryReconciler<K extends ACell,V extends ACell> {
+		/**
+		 * @param key Key of the entry
+		 * @param base Entry both sides last agreed on, or null if it was absent
+		 * @param own Working entry, or null if absent
+		 * @param other Destination entry, or null if absent
+		 * @return Entry to keep, or null to leave it absent
+		 */
+		MapEntry<K,V> reconcile(K key,MapEntry<K,V> base,MapEntry<K,V> own,MapEntry<K,V> other);
+	}
+
+	/**
+	 * Reconciles maps three-way, entry by entry: an entry changed on only one side takes
+	 * that side, removal included, and an entry both sides changed takes what
+	 * {@code both} gives. A missing map contributes no entries. A component
+	 * that can remove the whole map must handle that case before merging entries.
+	 *
+	 * @param <K> Key type
+	 * @param <V> Value type
+	 * @param <M> Map type
+	 * @param base Map both sides last agreed on, or null if there was none
+	 * @param own Working map, or null
+	 * @param other Destination map, or null
+	 * @param both Reconciles an entry both sides changed
+	 * @return Reconciled map
+	 */
+	protected static <K extends ACell,V extends ACell,M extends AMap<K,V>> M reconcileEntries(M base,M own,M other,
+			EntryReconciler<K,V> both) {
+		return reconcileEntries(base,own,other,(was,mine,theirs) -> {
+			var slot=theirs!=null?theirs:mine!=null?mine:was;
+			return both.reconcile(slot.getKey(),was,mine,theirs);
+		});
+	}
+
+	/** Apply the same entry rule to nullable component snapshots. An absent destination
+	 * remains absent until an entry is actually added. */
+	@SuppressWarnings("unchecked")
+	protected static <K extends ACell,V extends ACell,M extends AMap<K,V>> M reconcileEntries(M base,M own,M other,
+			convex.core.util.ThreeWayMerge<MapEntry<K,V>> both) {
+		if (base==own) return other;
+		AMap<K,V> empty=(own==null?base:own).empty();
+		AMap<K,V> result=(other==null?empty:other).mergeThreeWay(base==null?empty:base,own==null?empty:own,both);
+		return (other==null && result.isEmpty())?null:(M)result;
 	}
 
 	/**
@@ -159,11 +241,16 @@ public abstract class ALatticeComponent<V extends ACell> {
 	 * must not invoke an override before its view is initialised. Updating this
 	 * cursor does not publish the component.
 	 */
-	public AForkableCursor<V> cursor() {
+	protected AForkableCursor<V> cursor() {
 		return storage;
 	}
 
-	/** Returns this component's value, including stored nil; throws when absent. */
+	/**
+	 * Returns this component's value, including stored nil; throws when absent.
+	 *
+	 * <p>This method may be removed from the public API in favour of domain components
+	 * providing explicit accessors for the views or fields they choose to expose.</p>
+	 */
 	public V value() {
 		return cursor().get();
 	}
@@ -171,6 +258,42 @@ public abstract class ALatticeComponent<V extends ACell> {
 	/** Whether this component's location contains a value, including stored nil. */
 	public boolean exists() {
 		return cursor().exists();
+	}
+
+	/**
+	 * Experimental. Observe changes to this working view, including edits through other bindings
+	 * and ancestor replacements. By default delegates to {@link #getWatcher()}.
+	 * See {@link Watcher#watch} for delivery semantics.
+	 */
+	public Watch watch(BiConsumer<? super ALatticeComponent<V>,? super ALatticeComponent<V>> callback) {
+		return getWatcher().watch(callback);
+	}
+
+	/**
+	 * Experimental. Like {@link #watch}, with a new virtual thread per change.
+	 * Calls may overlap and run out of order. See {@link Watcher#watchAsync}.
+	 */
+	public Watch watchAsync(BiConsumer<? super ALatticeComponent<V>,? super ALatticeComponent<V>> callback) {
+		return getWatcher().watchAsync(callback);
+	}
+
+	/**
+	 * Experimental. Like {@link #watch}, with automatic removal when the returned handle
+	 * becomes unreachable. Keep the handle for as long as the callback is
+	 * needed. Delegates to the weak registration of {@link #getWatcher()}.
+	 * See {@link Watcher#watchWeak} for lifetime and cleanup semantics.
+	 */
+	public Watch watchWeak(BiConsumer<? super ALatticeComponent<V>,? super ALatticeComponent<V>> callback) {
+		return getWatcher().watchWeak(callback);
+	}
+
+	/**
+	 * Returns a watcher for the visible value, even on components without rebind.
+	 * A domain component can expose a typed {@code Watcher<MyComponent>} by
+	 * overriding this with {@code return Watcher.create(storage, this::rebind);}.
+	 */
+	public Watcher<? extends ALatticeComponent<V>> getWatcher() {
+		return Watcher.create(cursor(),ValueComponent::new);
 	}
 
 	/**
@@ -232,22 +355,25 @@ public abstract class ALatticeComponent<V extends ACell> {
 	 * Returns the bound working storage, before this component's editing policies.
 	 * Lifecycle operations use this boundary; ordinary domain edits use {@link #cursor()}.
 	 */
-	public final AForkableCursor<V> storage() {
+	protected final AForkableCursor<V> storage() {
 		return storage;
 	}
 
 	/**
-	 * Merges an incoming value at this component's level into its working state. This
-	 * is the component's own behaviour: a lattice offers a default merge for the shape
-	 * it declares, and the component delegates to it, in whole or in part, or applies
-	 * another rule. Merge is the acceptance boundary for incoming data, so it enforces
-	 * any ownership, validity or limits itself. A component that receives nothing need
-	 * not define one; the base refuses, so a delivery routed to it fails rather than vanishing.
+	 * Checks and merges incoming state into this component's working value.
+	 * Enforce ownership, validity and limits on the incoming value. Leave the
+	 * working value unchanged if its type or contents are unacceptable. The
+	 * held value has already passed admission.
 	 *
-	 * @param other Incoming value at this level
+	 * <p>Components can delegate to a lattice or supply their own rule. The
+	 * default refuses delivery. Local commits and fork syncs use
+	 * {@link #reconcile(ACell,ACell,ACell)}.</p>
+	 *
+	 * @param other Incoming value at this level, possibly nil
 	 * @return Current working value
+	 * @throws UnsupportedOperationException If this component defines no incoming merge
 	 */
-	public V merge(V other) {
+	public V merge(ACell other) {
 		throw new UnsupportedOperationException(getClass().getSimpleName()+" defines no merge for incoming values");
 	}
 
@@ -269,9 +395,8 @@ public abstract class ALatticeComponent<V extends ACell> {
 	 * Unresolved paths go to {@link #mergeAtPath}; no value shape is inferred.
 	 * Returns current working state, not a publication acknowledgement.
 	 */
-	@SuppressWarnings("unchecked")
 	public V mergeAt(ACell value, ACell... path) {
-		if (path.length==0) return merge((V)value);
+		if (path.length==0) return merge(value);
 		ALatticeComponent<ACell> child=child(path[0]);
 		if (child!=null) {
 			child.mergeAt(value,Arrays.copyOfRange(path,1,path.length));
@@ -313,28 +438,29 @@ public abstract class ALatticeComponent<V extends ACell> {
 	 *
 	 * <p>A transaction may call this several times, once per attempt, each time on a
 	 * new view. Each child it syncs there is one made on that view, so the child's
-	 * own sync runs within the attempt: its preparation and any persistence function
-	 * it was given must be safe to repeat and must not depend on the attempt
-	 * committing.</p>
+	 * own sync runs within the attempt: its preparation and any additional behaviour
+	 * supplied by an override must be safe to repeat and must not depend on the
+	 * attempt committing.</p>
 	 */
 	protected void syncChildren() {
 	}
 
-	/** Brings a transaction view's managed children into its draft before the draft commits. */
-	static void completeDraft(Object view) {
-		if (view instanceof ALatticeComponent<?> component) component.syncChildren();
+	/** The component that supplies both the transaction's storage and its reconciliation policy. */
+	@SuppressWarnings("unchecked")
+	static <V extends ACell> ALatticeComponent<V> boundComponent(TransactionalComponent<V,?> source) {
+		if (!(source instanceof ALatticeComponent<?> component)) {
+			throw new UnsupportedOperationException("Only a lattice component can be transactional: "+source.getClass().getName());
+		}
+		return (ALatticeComponent<V>)component;
 	}
 
-	/**
-	 * Returns the reconciliation of a transacting component, which reconciles a change
-	 * made under its claim without passing through it, or null if it is not a lattice
-	 * component. A component that cannot reconcile changes on both sides fails that
-	 * commit with a {@link MergeConflictException} naming it.
-	 */
-	@SuppressWarnings("unchecked")
-	static <V extends ACell> ThreeWayMerge<V> reconciler(TransactionalComponent<V,?> source) {
-		if (!(source instanceof ALatticeComponent<?> c)) return null;
-		return ((ALatticeComponent<V>)c).reconciler;
+	/** Adapts execute to transact, rejecting a null action before starting the transaction. */
+	static <C> Function<C,Void> withoutResult(Consumer<? super C> action) {
+		Objects.requireNonNull(action);
+		return draft -> {
+			action.accept(draft);
+			return null;
+		};
 	}
 
 	/**
@@ -344,45 +470,52 @@ public abstract class ALatticeComponent<V extends ACell> {
 	 * Editing-view overrides cannot hide this boundary, and descendant views never
 	 * publish enclosing storage. No host persistence is implied.
 	 *
-	 * <p>A component given a persistence function then persists its working state, so
-	 * what it has published can leave memory. Persisting follows publication so that it
-	 * also covers cells built by a merge. If it fails, the publication stands and this
-	 * reports the failure.</p>
+	 * <p>The base implementation does not persist working state. The destination owns
+	 * its update behaviour, which may include signing or storage writes. Applications
+	 * choose when to call {@link #persist(Persister)} separately; subclasses may add
+	 * persistence to their sync policy, with their own completion and failure
+	 * semantics.</p>
 	 *
 	 * @return Published value
-	 * @throws StoreException If persisting the working state fails
 	 */
 	public V sync() {
 		syncChildren();
-		V published=storage.reconcile(reconciler);
-		if (persister!=null) persistWorkingState();
-		return published;
-	}
-
-	private void persistWorkingState() {
-		try {
-			storage.persist(persister);
-		} catch (IOException e) {
-			throw new StoreException("Unable to persist working state after sync",e);
-		}
+		return storage.reconcile(reconciler);
 	}
 
 	/**
-	 * Persists this component's working state through the function supplied at
-	 * construction, without publishing it. Its storage replaces the working value
-	 * with the persisted equal in one atomic update
-	 * ({@link convex.lattice.cursor.ACursor#persist}), and a fork persists its
-	 * baseline too, so the cells need not stay in memory. Nothing is
-	 * signed and no destination changes. Persisted state survives a restart only once
-	 * synced into the host and retained. A component without a function refuses: its
-	 * state, if any, is its parent's.
+	 * Persists this component's working state through the supplied function, without
+	 * publishing it, then the working state of the children it manages
+	 * ({@link #persistChildren}). A component over a working copy of its own switches
+	 * that copy to the persisted cells. One over a path or view persists the value at
+	 * its own place, and the working copy holding that value switches to the persisted
+	 * cells there and nowhere else ({@link convex.lattice.cursor.ACursor#persist}).
+	 * Nothing is signed and no destination changes. Persisting alone supplies no
+	 * retention or durability guarantee.
 	 *
+	 * @param persister Writes cells and returns the equal, persisted value, such as {@code host::persist}
 	 * @return Persisted working value
-	 * @throws IOException If the store fails
+	 * @throws IOException If the persister fails; what was persisted before the failure stays persisted
+	 * @throws convex.lattice.cursor.ReadOnlyCursorException If this component, or a child it manages, is bound read-only
 	 */
-	public V persist() throws IOException {
-		if (persister==null) throw new UnsupportedOperationException(getClass().getSimpleName()+" does not know how to persist");
-		return storage.persist(persister);
+	public V persist(Persister persister) throws IOException {
+		Objects.requireNonNull(persister,"Persister must not be null");
+		V persisted=storage.persist(persister);
+		persistChildren(persister);
+		return persisted;
+	}
+
+	/**
+	 * Persists the working state of the children {@link #syncChildren()} syncs: those
+	 * this component made over working copies of their own. {@link #persist(Persister)}
+	 * calls this after persisting its own storage. The default does nothing. A
+	 * component that overrides {@link #syncChildren()} overrides this for the same
+	 * children, in the same order.
+	 *
+	 * @param persister Writes cells and returns the equal, persisted value
+	 * @throws IOException If the persister fails; earlier children stay persisted and later ones are not reached
+	 */
+	protected void persistChildren(Persister persister) throws IOException {
 	}
 
 }

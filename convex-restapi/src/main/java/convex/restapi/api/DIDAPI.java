@@ -1,8 +1,11 @@
 package convex.restapi.api;
 
-import convex.core.data.AccountKey;
+import convex.auth.did.DIDConvex;
+import convex.auth.did.DIDResolution;
+import convex.core.data.Strings;
 import convex.core.util.JSON;
 import convex.restapi.RESTServer;
+import convex.restapi.handler.HttpConnector;
 import io.javalin.config.RoutesConfig;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
@@ -39,15 +42,7 @@ public class DIDAPI extends ABaseAPI {
 	protected void handlePeerDID(Context ctx) {
 		String did = getVenueDID(ctx);
 
-		AccountKey peerKey = server.getPeer().getPeerKey();
-
-		// No alsoKnownAs: the peer's key is in its verification method, and the peer's
-		// controller account owns the peer rather than being it
-		Map<String, Object> doc = new HashMap<>();
-		doc.put("@context", DIDResolver.DID_CONTEXT);
-		doc.put("id", did);
-		doc.put("controller", did);
-		DIDResolver.addVerificationMethod(doc, did, peerKey);
+		var doc = DIDConvex.peerDocument(Strings.create(did), server.getPeer().getPeerKey());
 
 		ctx.contentType("application/json");
 		ctx.result(JSON.toString(doc));
@@ -59,26 +54,20 @@ public class DIDAPI extends ABaseAPI {
 	protected void handleAccountDID(Context ctx) {
 		String identifier = ctx.pathParam("identifier");
 		String did = getVenueDID(ctx) + ":" + identifier;
-		DIDResolver.Resolution resolution = DIDResolver.resolve(server.getState(), identifier, did);
-		Map<String, Object> doc;
-		switch (resolution.status()) {
-			case ACTIVE -> doc = resolution.document();
-			case DEACTIVATED -> {
-				Map<String, Object> result = new HashMap<>();
-				result.put("didResolutionMetadata", Map.of());
-				result.put("didDocument", null);
-				result.put("didDocumentMetadata", resolution.documentMetadata());
-				ctx.status(HttpStatus.GONE);
-				ctx.contentType("application/did-resolution");
-				ctx.result(JSON.toString(result));
-				return;
-			}
-			case NOT_FOUND, INVALID -> throw new NotFoundResponse("DID not found: " + identifier);
-			default -> throw new IllegalStateException("Unexpected DID resolution status: " + resolution.status());
+		DIDResolution resolution = DIDConvex.resolveWeb(server.getState(), identifier, Strings.create(did));
+		if (resolution.isDeactivated()) {
+			Map<String, Object> result = new HashMap<>();
+			result.put("didResolutionMetadata", resolution.getResolutionMetadata());
+			result.put("didDocument", null);
+			result.put("didDocumentMetadata", resolution.getDocumentMetadata());
+			ctx.status(HttpStatus.GONE);
+			ctx.contentType("application/did-resolution");
+			ctx.result(JSON.toString(result));
+			return;
 		}
-
+		if (resolution.getDocument() == null) throw new NotFoundResponse("DID not found: " + identifier);
 		ctx.contentType("application/json");
-		ctx.result(JSON.toString(doc));
+		ctx.result(JSON.toString(resolution.getDocument()));
 	}
 
 	/**
@@ -87,10 +76,7 @@ public class DIDAPI extends ABaseAPI {
 	 * since ":" is the path separator in did:web identifiers.
 	 */
 	static String getWebHost(Context ctx) {
-		String host = ctx.header("X-Forwarded-Host");
-		if (host == null) {
-			host = ctx.host(); // e.g. "localhost:8080" or "my-server.org"
-		}
+		String host = HttpConnector.requestAuthority(ctx);
 		int colon = host.indexOf(':');
 		if (colon >= 0) {
 			String port = host.substring(colon + 1);

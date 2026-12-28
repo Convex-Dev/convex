@@ -1,6 +1,5 @@
 package convex.lib;
 
-import static convex.test.Assertions.assertArgumentError;
 import static convex.test.Assertions.assertNotError;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;

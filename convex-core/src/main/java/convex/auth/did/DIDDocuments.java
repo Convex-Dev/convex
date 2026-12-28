@@ -53,6 +53,33 @@ public final class DIDDocuments {
 
 	private DIDDocuments() {}
 
+	// In a web presentation only references to this exact native subject move
+	// with it. A different controller or a different CNS name remains foreign.
+	static AMap<AString,ACell> presentMethods(AMap<AString,ACell> doc,AString subject,AString web) {
+		doc=presentField(doc,VERIFICATION_METHOD,subject,web);
+		for (AString field:RELATIONSHIPS) doc=presentField(doc,field,subject,web);
+		return doc;
+	}
+
+	private static AMap<AString,ACell> presentField(AMap<AString,ACell> doc,AString field,AString subject,AString web) {
+		if (doc.get(field)==null) return doc;
+		AVector<ACell> entries=items(doc.get(field));
+		String prefix=subject+"#";
+		for (long i=0;i<entries.count();i++) {
+			ACell entry=entries.get(i);
+			AMap<AString,ACell> method=RT.ensureMap(entry);
+			AString id=RT.ensureString(method==null?entry:method.get(ID));
+			if (id!=null && id.toString().startsWith(prefix)) {
+				AString ref=web.append(id.toString().substring(prefix.length()-1));
+				if (method==null) entry=ref;
+				else method=method.assoc(ID,ref);
+			}
+			if (method!=null && subject.equals(method.get(CONTROLLER))) method=method.assoc(CONTROLLER,web);
+			entries=entries.assoc(i,method==null?entry:method);
+		}
+		return doc.assoc(field,entries);
+	}
+
 	/**
 	 * Checks what the readers here rely on: the document has an {@code id}, and no two
 	 * verification methods or services share an id. DID Core requires consumers to
@@ -103,16 +130,14 @@ public final class DIDDocuments {
 	 * @return keys in document order, without repeats; empty if none count
 	 */
 	public static AVector<AccountKey> authenticationKeys(AMap<AString,ACell> document) {
-		AVector<AccountKey> keys=Vectors.empty();
 		AString did=RT.ensureString(document.get(ID));
-		if (did==null) return keys;
-		Map<String,AMap<AString,ACell>> methods=new HashMap<>();
-		AVector<ACell> declared=items(document.get(VERIFICATION_METHOD));
-		for (long i=0; i<declared.count(); i++) {
-			AMap<AString,ACell> method=RT.ensureMap(declared.get(i));
-			String id=(method==null)?null:absolute(RT.ensureString(method.get(ID)),did);
-			if (id!=null) methods.put(id,method);
-		}
+		if (did==null) return Vectors.empty();
+		return authenticationKeys(document,did,declaredMethods(document,did));
+	}
+
+	static AVector<AccountKey> authenticationKeys(AMap<AString,ACell> document,AString did,
+			Map<String,AMap<AString,ACell>> methods) {
+		AVector<AccountKey> keys=Vectors.empty();
 		AVector<ACell> entries=items(document.get(AUTHENTICATION));
 		for (long i=0; i<entries.count(); i++) {
 			ACell entry=entries.get(i);
@@ -127,6 +152,17 @@ public final class DIDDocuments {
 			if (key!=null && !keys.contains(key)) keys=keys.conj(key);
 		}
 		return keys;
+	}
+
+	/** Index top-level methods by the same absolute id used for relationship references. */
+	static Map<String,AMap<AString,ACell>> declaredMethods(AMap<AString,ACell> document,AString did) {
+		Map<String,AMap<AString,ACell>> methods=new HashMap<>();
+		for (ACell entry:items(document.get(VERIFICATION_METHOD))) {
+			AMap<AString,ACell> method=RT.ensureMap(entry);
+			String id=(method==null)?null:absolute(RT.ensureString(method.get(ID)),did);
+			if (id!=null) methods.put(id,method);
+		}
+		return methods;
 	}
 
 	/**
@@ -180,7 +216,7 @@ public final class DIDDocuments {
 	}
 
 	/** A value that DID Core allows as one item or a set of items, as a vector. */
-	private static AVector<ACell> items(ACell value) {
+	static AVector<ACell> items(ACell value) {
 		if (value==null) return Vectors.empty();
 		AVector<ACell> vector=RT.ensureVector(value);
 		return (vector!=null)?vector:Vectors.of(value);

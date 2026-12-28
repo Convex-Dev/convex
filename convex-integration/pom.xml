@@ -14,7 +14,7 @@
 	<parent>
 		<groupId>world.convex</groupId>
 		<artifactId>convex</artifactId>
-		<version>0.8.20</version>
+		<version>0.8.21-SNAPSHOT</version>
 	</parent>
 
 	<build>
@@ -163,14 +163,14 @@
 			<groupId>ch.qos.logback</groupId>
 			<artifactId>logback-core</artifactId>
 			<version>${logback.version}</version>
-			<!-- optional becuase not needed by projects depending on this -->
+			<!-- optional because not needed by projects depending on this -->
 			<optional>true</optional>
 		</dependency>
 		<dependency>
 			<groupId>ch.qos.logback</groupId>
 			<artifactId>logback-classic</artifactId>
 			<version>${logback.version}</version>
-			<!-- optional becuase not needed by projects depending on this -->
+			<!-- optional because not needed by projects depending on this -->
 			<optional>true</optional>
 		</dependency>
 

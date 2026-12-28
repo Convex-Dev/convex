@@ -1,11 +1,13 @@
 package convex.lattice.fs;
 
+import java.nio.file.NotDirectoryException;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
@@ -15,7 +17,9 @@ import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.MapEntry;
 import convex.core.data.Vectors;
+import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.core.util.MergeFunction;
 import convex.core.util.Utils;
 
@@ -46,7 +50,7 @@ public class DLFSNode {
 	static final Blob EMPTY_DATA = Blob.EMPTY;
 	static final ACell EMPTY_METADATA = null;
 	static final CVMLong EMPTY_TIME = CVMLong.ZERO;
-	static final Index<AString,CVMLong> EMPTY_TOMBS = Index.none();
+	static final Index<AString,AInteger> EMPTY_TOMBS = Index.none();
 
 	private static final AVector<ACell> EMPTY_DIRECTORY=Vectors.of(EMPTY_CONTENTS,NIL_DATA,EMPTY_METADATA,EMPTY_TIME);
 	private static final AVector<ACell> EMPTY_FILE=Vectors.of(NIL_CONTENTS,EMPTY_DATA,EMPTY_METADATA,EMPTY_TIME);
@@ -102,7 +106,7 @@ public class DLFSNode {
 		if (directory == file) return false; // exactly one node kind
 		if (directory && data != null) return false;
 		if (file && dirs != null) return false;
-		if (!(node.get(POS_UTIME) instanceof CVMLong)) return false;
+		if (!AInteger.isLong(node.get(POS_UTIME))) return false;
 		if (node.count() > POS_TOMBS) {
 			ACell tombs = node.get(POS_TOMBS);
 			if (tombs==null) {
@@ -111,7 +115,7 @@ public class DLFSNode {
 		}
 		if (node.count()>POS_MTIME) {
 			ACell time=node.get(POS_MTIME);
-			if (time!=null && !(time instanceof CVMLong)) return false;
+			if (time!=null && !AInteger.isLong(time)) return false;
 		}
 		return true;
 	}
@@ -155,7 +159,7 @@ public class DLFSNode {
 				long n=tombs.count();
 				for (long i=0;i<n;i++) {
 					MapEntry<?,?> entry=tombs.entryAt(i);
-					if (!(entry.getKey() instanceof AString) || !(entry.getValue() instanceof CVMLong)) return false;
+					if (!(entry.getKey() instanceof AString) || !AInteger.isLong(entry.getValue())) return false;
 				}
 			}
 		}
@@ -203,7 +207,11 @@ public class DLFSNode {
 	 * @return valid node, or null for genuine absence
 	 */
 	public static AVector<ACell> resolveNode(ACell rootNode, DLPath path) throws DLFSCorruptionException {
-		ACell value=resolveRaw(rootNode,path);
+		return checkedNode(resolveRaw(rootNode,path),path);
+	}
+
+	/** Validates a raw lookup result, distinguishing a malformed entry from absence. */
+	public static AVector<ACell> checkedNode(ACell value,DLPath path) throws DLFSCorruptionException {
 		if (value==null) return null;
 		if (!(value instanceof AVector<?> vector)) throw corruption(path,"Stored value is not a DLFS node");
 		@SuppressWarnings("unchecked")
@@ -220,7 +228,11 @@ public class DLFSNode {
 	 * @return raw directory Index, or null if the path is absent or a valid file
 	 */
 	public static Index<?,?> resolveDirectoryEntries(ACell rootNode, DLPath path) throws DLFSCorruptionException {
-		ACell value=resolveRaw(rootNode,path);
+		return checkedDirectoryEntries(resolveRaw(rootNode,path),path);
+	}
+
+	/** Extracts a readable directory index from an already resolved raw value. */
+	public static Index<?,?> checkedDirectoryEntries(ACell value,DLPath path) throws DLFSCorruptionException {
 		if (value==null) return null;
 		if (!(value instanceof AVector<?> vector)) throw corruption(path,"Stored value is not a DLFS node");
 		if (vector.count()>POS_DIR) {
@@ -240,17 +252,31 @@ public class DLFSNode {
 	 * @return valid node, or null for genuine absence
 	 */
 	public static AVector<ACell> resolveValidPath(ACell rootNode, DLPath path) throws DLFSCorruptionException {
-		if (path==null || rootNode==null) return null;
+		return path==null?null:resolveValidPath(rootNode,path,path.getNameCount());
+	}
+
+	/** Validates the first {@code end} names, so a parent lookup need not construct a subpath. */
+	public static AVector<ACell> resolveValidPath(ACell rootNode,DLPath path,int end) throws DLFSCorruptionException {
+		java.util.Objects.checkFromToIndex(0,end,path.getNameCount());
+		if (rootNode==null) return null;
+		try {
+			return resolveEntry(rootNode,path,0,end);
+		} catch (NotDirectoryException e) {
+			return null;
+		}
+	}
+
+	/** Strict traversal used by mounted entries. Keep the original path for error reporting. */
+	static AVector<ACell> resolveEntry(ACell rootNode,DLPath path,int start,int end) throws DLFSCorruptionException,NotDirectoryException {
 		ACell current=rootNode;
-		int n=path.getNameCount();
-		for (int i=0;i<=n;i++) {
+		for (int i=start;i<=end;i++) {
 			if (!(current instanceof AVector<?> vector)) throw corruption(path,"Stored value is not a DLFS node");
 			@SuppressWarnings("unchecked")
 			AVector<ACell> node=(AVector<ACell>)vector;
-			if (!isValidNodeShallow(node)) throw corruption(path,"Malformed node on mutation path at position "+i);
-			if (i==n) return node;
+			if (!isValidNodeShallow(node)) throw corruption(path,"Malformed node at position "+i);
+			if (i==end) return node;
 			Index<AString,AVector<ACell>> entries=getDirectoryEntries(node);
-			if (entries==null) return null;
+			if (entries==null) throw new NotDirectoryException(path.toString());
 			current=getRawEntry(entries,path.getCVMName(i));
 			if (current==null) return null;
 		}
@@ -313,25 +339,25 @@ public class DLFSNode {
  	 * @return Updated root node, or null if update failed (parent(s) not a directory)
 	 */
 	public static AVector<ACell> updateNode(AVector<ACell> rootNode, DLPath path,AVector<ACell> newNode, CVMLong utime) {
-		return updateNode(rootNode,path,newNode,utime,false);
+		return updateNode(rootNode,path,0,newNode,utime,false);
 	}
 
 	/** Inserts or replaces a directory entry, updating its parent's modification time. */
 	public static AVector<ACell> updateEntry(AVector<ACell> rootNode,DLPath path,AVector<ACell> newNode,CVMLong utime) {
-		return updateNode(rootNode,path,newNode,utime,true);
+		return updateNode(rootNode,path,0,newNode,utime,true);
 	}
 
-	private static AVector<ACell> updateNode(AVector<ACell> rootNode,DLPath path,AVector<ACell> newNode,CVMLong utime,boolean replaceEntry) {
-		int n=path.getNameCount();
+	private static AVector<ACell> updateNode(AVector<ACell> rootNode,DLPath path,int start,AVector<ACell> newNode,CVMLong utime,boolean replaceEntry) {
+		int n=path.getNameCount()-start;
 		if (n==0) return newNode;
 
 		if (!isDirectory(rootNode)) return null;
 
-		AString name=path.getCVMName(0);
+		AString name=path.getCVMName(start);
 		Index<AString, AVector<ACell>> entries = getDirectoryEntries(rootNode);
 		if (n==1) {
 			boolean membershipChanged=(entries.get(name)==null)!=(newNode==null);
-			Index<AString, CVMLong> tombs = getTombstones(rootNode);
+			var tombs = getTombstones(rootNode);
 			if (newNode==null) {
 				// Internal removal of a live entry (no tombstone recorded)
 				entries=entries.dissoc(name);
@@ -345,7 +371,7 @@ public class DLFSNode {
 		}
 
 		AVector<ACell> childNode=entries.get(name);
-		childNode=updateNode(childNode,path.subpath(1),newNode,utime,replaceEntry);
+		childNode=updateNode(childNode,path,start+1,newNode,utime,replaceEntry);
 		if (childNode==null) return null; // failed: an ancestor on the path was not a directory
 		entries=entries.assoc(name, childNode);
 		return withDir(withMTime(rootNode,getMTime(rootNode)), entries, getTombstones(rootNode), utime);
@@ -361,45 +387,50 @@ public class DLFSNode {
 	 * @return Updated root node, or the original node unchanged if the path was not a live node
 	 */
 	public static AVector<ACell> deleteNode(AVector<ACell> rootNode, DLPath path, CVMLong utime) {
-		int n=path.getNameCount();
+		return deleteNode(rootNode,path,0,utime);
+	}
+
+	private static AVector<ACell> deleteNode(AVector<ACell> rootNode, DLPath path,int start,CVMLong utime) {
+		int n=path.getNameCount()-start;
 		if (n==0) return rootNode; // cannot tombstone the root itself
 		if (!isDirectory(rootNode)) return rootNode;
-		AString name=path.getCVMName(0);
+		AString name=path.getCVMName(start);
 		Index<AString, AVector<ACell>> entries = getDirectoryEntries(rootNode);
 		if (n==1) {
 			if (entries.get(name)==null) return rootNode; // not a live child
 			entries=entries.dissoc(name);
-			Index<AString, CVMLong> tombs = getTombstones(rootNode).assoc(name, utime);
+			var tombs = getTombstones(rootNode).assoc(name, utime);
 			AVector<ACell> updated=withDir(rootNode, entries, tombs, utime);
 			return withContentTime(updated,utime);
 		}
 		AVector<ACell> childNode=entries.get(name);
 		if (childNode==null) return rootNode; // path does not exist
-		AVector<ACell> newChild=deleteNode(childNode, path.subpath(1), utime);
+		AVector<ACell> newChild=deleteNode(childNode,path,start+1,utime);
 		if (newChild==childNode) return rootNode; // nothing changed
 		entries=entries.assoc(name, newChild);
 		return withDir(withMTime(rootNode,getMTime(rootNode)), entries, getTombstones(rootNode), utime);
 	}
 
 	/**
-	 * Gets the tombstone index (deleted child name to deletion timestamp) for a directory node.
-	 * Returns the empty index if the node has no tombstones (length 4) or is null.
+	 * Returns the directory's tombstones, or an empty index when absent.
+	 * Valid entries map strings to signed 64-bit integers. This view does not
+	 * validate entries. Read untrusted entries as raw cells or use {@link #isValidTree}.
 	 * @param node Directory node
 	 * @return Tombstone index, never null
 	 */
 	@SuppressWarnings("unchecked")
-	public static Index<AString, CVMLong> getTombstones(AVector<ACell> node) {
+	public static Index<AString,AInteger> getTombstones(AVector<ACell> node) {
 		if (node==null || node.count()<=POS_TOMBS) return EMPTY_TOMBS;
 		ACell value=node.get(POS_TOMBS);
 		if (!(value instanceof Index<?,?>)) return EMPTY_TOMBS;
-		return (Index<AString, CVMLong>) value;
+		return (Index<AString,AInteger>) value;
 	}
 
 	/**
 	 * Rebuilds a directory node with the given live entries, tombstones and timestamp, maintaining
 	 * extension fields. An empty tombstone slot is omitted unless needed as padding.
 	 */
-	static AVector<ACell> withDir(AVector<ACell> node, Index<AString, AVector<ACell>> entries, Index<AString, CVMLong> tombs, CVMLong utime) {
+	static AVector<ACell> withDir(AVector<ACell> node, Index<AString, AVector<ACell>> entries, Index<AString,AInteger> tombs, CVMLong utime) {
 		AVector<ACell> result=node.assoc(POS_DIR, entries);
 		result=result.assoc(POS_UTIME, utime);
 		if (tombs==null || tombs.isEmpty()) {
@@ -414,9 +445,10 @@ public class DLFSNode {
 		return withDir(node,EMPTY_CONTENTS,EMPTY_TOMBS,getUTime(node));
 	}
 
-	/** Reads modification time, falling back to legacy update time without rewriting the node. */
+	/** Returns the content modification time, using update time for an absent or nil field. */
 	public static CVMLong getMTime(AVector<ACell> node) {
-		return node.count()>POS_MTIME && node.get(POS_MTIME) instanceof CVMLong time ? time : getUTime(node);
+		ACell time=node.count()>POS_MTIME?node.get(POS_MTIME):null;
+		return time==null?getUTime(node):timestamp(time);
 	}
 
 	/**
@@ -429,6 +461,14 @@ public class DLFSNode {
 		AVector<ACell> result=node;
 		while (result.count()<=POS_MTIME) result=result.conj(null);
 		return result.assoc(POS_MTIME,modified);
+	}
+
+	/** Create or update a file, preserving metadata and opaque extension fields. */
+	public static AVector<ACell> withData(AVector<ACell> file,ABlob data,CVMLong operationTime) {
+		Objects.requireNonNull(operationTime);
+		if (file==null) file=createEmptyFile(operationTime);
+		else if (!isRegularFile(file)) throw new IllegalArgumentException("Expected a DLFS file");
+		return withContentTime(file.assoc(POS_DATA,Objects.requireNonNull(data)),operationTime);
 	}
 
 	/** A content edit changes mtime and utime, preserving opaque fields. */
@@ -489,10 +529,16 @@ public class DLFSNode {
 	}
 	
 	/**
-	 * Gets the metadata from a DLFS node
+	 * Returns the signed 64-bit update time used for merge ordering.
 	 */
 	public static CVMLong getUTime(AVector<ACell> node) {
-		return (CVMLong) node.get(POS_UTIME);
+		return timestamp(node.get(POS_UTIME));
+	}
+
+	private static CVMLong timestamp(ACell value) {
+		CVMLong time=RT.ensureLong(value);
+		if (time==null) throw new IllegalArgumentException("Invalid DLFS timestamp");
+		return time;
 	}
 
 	/**
@@ -564,6 +610,74 @@ public class DLFSNode {
 		return merge(a,b,childMerge);
 	}
 
+	/** Only an absent entry may lack a timestamp. Check both cells before using their types. */
+	private static void checkDeletion(MapEntry<?,?> entry, long maximumTimestamp) {
+		if (entry==null) return;
+		AInteger time=RT.ensureInteger(entry.getValue());
+		if (!(entry.getKey() instanceof AString) || time==null || !time.isLong()) {
+			throw new IllegalArgumentException("Invalid DLFS tombstone");
+		}
+		if (time.longValue()>maximumTimestamp) {
+			throw new IllegalArgumentException("Future-dated foreign DLFS tombstone");
+		}
+	}
+
+	/** Only a changed tombstone can conflict with a live name. Track which input, if either,
+	 * already has all the right tombstones while resolving those conflicts. */
+	private static final class TombstoneMerge implements BiConsumer<MapEntry<AString,AInteger>,MapEntry<AString,AInteger>> {
+		private Index<AString,AVector<ACell>> live;
+		private boolean matchesLocal=true;
+		private boolean matchesIncoming=true;
+		private final long maximumTimestamp;
+
+		TombstoneMerge(Index<AString,AVector<ACell>> live, long maximumTimestamp) {
+			this.live=live;
+			this.maximumTimestamp=maximumTimestamp;
+		}
+
+		@Override
+		public void accept(MapEntry<AString,AInteger> local, MapEntry<AString,AInteger> incoming) {
+			checkDeletion(local,Long.MAX_VALUE);
+			checkDeletion(incoming,maximumTimestamp);
+			var winner=laterDeletion(local,incoming);
+			AString name=winner.getKey();
+			var child=live.get(name);
+			if (child!=null) {
+				long written=getUTime(child).longValue();
+				long deleted=winner.getValue().longValue();
+				// On a tie keep the local operation.
+				if (written>deleted || (written==deleted && local==null)) {
+					winner=null;
+				} else {
+					live=live.dissoc(name);
+				}
+			}
+			matchesLocal&=winner==local;
+			matchesIncoming&=winner==incoming;
+		}
+
+		private static MapEntry<AString,AInteger> laterDeletion(MapEntry<AString,AInteger> local,
+				MapEntry<AString,AInteger> incoming) {
+			if (local==null) return incoming;
+			if (incoming==null) return local;
+			return local.getValue().longValue()>=incoming.getValue().longValue()?local:incoming;
+		}
+
+		Index<AString,AInteger> reconcile(Index<AString,AInteger> local, Index<AString,AInteger> incoming) {
+			local.visitDifferences(incoming,this);
+			if (matchesLocal) return local;
+			if (matchesIncoming) return incoming;
+
+			// Only mixed results need rebuilding. Using local as both edits resolves
+			// every differing slot, preserving whole entries and skipping shared branches.
+			// The live index is now final, so a surviving child rules out a tombstone.
+			return local.mergeThreeWay(incoming,local,(b,a,ignored)->{
+				var winner=laterDeletion(a,b);
+				return live.get(winner.getKey())==null?winner:null;
+			});
+		}
+	}
+
 	private static AVector<ACell> merge(AVector<ACell> a, AVector<ACell> b, ChildMerge childMerge) {
 		long maximumTimestamp=childMerge.maximumTimestamp;
 		if (a.equals(b)) return a;
@@ -581,8 +695,8 @@ public class DLFSNode {
 
 		if ((contA!=null)&&(contB!=null)) {
 			// Two directories. Merge live entries; reconcile against tombstones only if any exist.
-			Index<AString, CVMLong> tombA = getTombstones(a);
-			Index<AString, CVMLong> tombB = getTombstones(b);
+			var tombA = getTombstones(a);
+			var tombB = getTombstones(b);
 
 			// Fast path: identical content except timestamp, take the most recent value
 			if (Utils.equals(contA, contB) && Utils.equals(tombA, tombB)) {
@@ -592,51 +706,11 @@ public class DLFSNode {
 			// Live-entry merge needs no instrumentation: a purely-live change is never a conflict.
 			Index<AString, AVector<ACell>> mergedDir = contA.mergeDifferences(contB, childMerge);
 
-			// Common case: no deletions anywhere, so no live-vs-dead conflict is possible.
-			if (tombA.isEmpty() && tombB.isEmpty()) {
-				if ((mergedDir==contA)&&(timeA.longValue()>=timeB.longValue())) return a;
-				AVector<ACell> metadataSource=timeA.longValue()>=timeB.longValue()?a:b;
-				return buildDirectory(metadataSource, mergeTime, mergedDir, EMPTY_TOMBS);
-			}
-
-			// Merge tombstones, collecting only the names whose tombstone changed. Every live-vs-dead
-			// conflict is necessarily among these (a name dead on both sides is not live in mergedDir),
-			// so reconciliation is proportional to tombstone churn, not to live-entry churn.
-			final HashSet<AString> tombTouched = new HashSet<>();
-			Index<AString, CVMLong> mergedTomb = tombA.mergeDifferences(tombB, new MergeFunction<CVMLong>() {
-				@Override
-				public CVMLong merge(CVMLong ta, CVMLong tb) {
-					if (tb!=null && tb.longValue()>maximumTimestamp) {
-						throw new IllegalArgumentException("Future-dated foreign DLFS tombstone");
-					}
-					if (ta==null) return tb;
-					if (tb==null) return ta;
-					return ta.longValue()>=tb.longValue()?ta:tb;
-				}
-				@Override
-				public CVMLong merge(Object key, CVMLong ta, CVMLong tb) {
-					tombTouched.add((AString)key);
-					return merge(ta,tb);
-				}
-			});
-
-			// Reconcile: a name both live and tombstoned resolves by timestamp. On a
-			// tie, preserve the first (own/current) operand, consistently with other
-			// DLFS node conflicts. This is load-bearing for a local update merged with
-			// an equal-timestamp stale snapshot.
-			for (AString name : tombTouched) {
-				AVector<ACell> live = mergedDir.get(name);
-				if (live==null) continue;
-				CVMLong death = mergedTomb.get(name);
-				if (death==null) continue;
-				long deathTime=death.longValue();
-				long liveTime=getUTime(live).longValue();
-				boolean ownDeleted=tombA.get(name)!=null;
-				if ((deathTime>liveTime)||((deathTime==liveTime)&&ownDeleted)) {
-					mergedDir = mergedDir.dissoc(name);   // newer deletion, or own deletion on tie
-				} else {
-					mergedTomb = mergedTomb.dissoc(name);  // newer live value, or own live value on tie
-				}
+			var mergedTomb=tombA;
+			if (tombA!=tombB) {
+				var changes=new TombstoneMerge(mergedDir,maximumTimestamp);
+				mergedTomb=changes.reconcile(tombA,tombB);
+				mergedDir=changes.live;
 			}
 
 			// Return a unchanged if it already subsumes b (no allocation)
@@ -657,7 +731,7 @@ public class DLFSNode {
 	 * empty tombstones omitted or represented by padding before extensions.
 	 */
 	static AVector<ACell> buildDirectory(AVector<ACell> metadataSource, CVMLong utime,
-			Index<AString, AVector<ACell>> entries, Index<AString, CVMLong> tombs) {
+			Index<AString, AVector<ACell>> entries, Index<AString,AInteger> tombs) {
 		return withDir(metadataSource, entries, tombs, utime);
 	}
 

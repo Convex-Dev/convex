@@ -15,6 +15,7 @@ import java.util.List;
 import convex.core.data.AString;
 import convex.peer.auth.PeerAuth;
 import convex.restapi.RESTServer;
+import convex.restapi.handler.HttpConnector;
 import convex.restapi.auth.OAuthService;
 import convex.restapi.auth.OAuthService.PendingAuth;
 import convex.restapi.auth.OAuthService.Provider;
@@ -164,8 +165,7 @@ public class AuthPage extends AWebSite {
 		// Derive from request
 		String proto = ctx.header("X-Forwarded-Proto");
 		if (proto == null) proto = ctx.scheme();
-		String host = ctx.header("X-Forwarded-Host");
-		if (host == null) host = ctx.host();
+		String host = HttpConnector.requestAuthority(ctx);
 		return proto + "://" + host + "/auth/callback";
 	}
 }

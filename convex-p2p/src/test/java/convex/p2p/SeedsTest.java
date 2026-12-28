@@ -4,6 +4,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.net.URI;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 
@@ -20,7 +23,8 @@ import convex.core.data.prim.CVMLong;
 import convex.core.store.MemoryStore;
 import convex.lattice.LatticeHost;
 import convex.lattice.LocalLattice;
-import convex.lattice.MapComponent;
+import convex.lattice.ATimestampedComponent;
+import convex.lattice.cursor.Root;
 import convex.net.PeerName;
 
 /** A node's seed list is local state: one entry per peer URI, bounded, kept by the host. */
@@ -74,13 +78,36 @@ public class SeedsTest {
 		assertEquals(Seeds.MAX_SEEDS,seeds.all().size());
 	}
 
+	@Test void aSeedListedThroughAnotherViewDuringAnAdditionCountsAgainstTheLimit() {
+		Supplier<CVMLong> clock=() -> CVMLong.create(100);
+		PeerName last=name("tcp://last.example:18888",null);
+		var other=new AtomicReference<Seeds>();
+		var interleaved=new AtomicBoolean();
+		// Another view of the same storage takes the last place after the addition has counted, before it commits
+		var storage=new Root<Index<AString,ACell>>() {
+			@Override protected boolean install(Index<AString,ACell> held,Index<AString,ACell> next) {
+				if (other.get()!=null && interleaved.compareAndSet(false,true)) other.get().add(last);
+				return super.install(held,next);
+			}
+		};
+		Seeds seeds=new Seeds(storage,clock);
+		for (int i=0; i<Seeds.MAX_SEEDS-1; i++) seeds.add(name("tcp://seed"+i+".example:18888",null));
+		other.set(new Seeds(storage,clock));
+
+		assertThrows(IllegalStateException.class,() -> seeds.add(name("tcp://extra.example:18888",null)));
+		assertTrue(interleaved.get());
+		assertEquals(Seeds.MAX_SEEDS,seeds.all().size());
+		assertTrue(seeds.contains(last));
+	}
+
 	@Test void anEntryThatIsNotAPeerNameIsSkipped() {
 		P2PApplication alice=alice(LatticeHost.create());
-		var stored=new MapComponent<Keyword,ACell>(alice.contacts().cursor()).<Index<AString,ACell>>path(Seeds.KEY);
 		PeerName hub=name("tcp://hub.example:18888",HUB);
-		stored.set(Index.<AString,ACell>of(Strings.create("not a uri"),Maps.empty(),
+		// A record from elsewhere, such as a restored backup, holds entries this version cannot read
+		alice.contacts().merge(Maps.of(Seeds.KEY,Index.<AString,ACell>of(Strings.create("not a uri"),Maps.empty(),
 			Strings.create("tcp://bad-key.example:18888"),Maps.of(Seeds.EXPECTED_KEY,CVMLong.create(5)),
-			Strings.create(hub.uri().toString()),Maps.of(Seeds.EXPECTED_KEY,HUB)));
+			Strings.create(hub.uri().toString()),Maps.of(Seeds.EXPECTED_KEY,HUB)),
+			ATimestampedComponent.TIMESTAMP,CVMLong.ONE));
 		assertEquals(List.of(hub),alice.seeds().all());
 	}
 

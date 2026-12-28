@@ -18,6 +18,7 @@ import convex.gui.components.ActionButton;
 import convex.gui.components.ActionPanel;
 import convex.gui.components.BalanceLabel;
 import convex.gui.components.DecimalAmountField;
+import convex.gui.components.Toast;
 import convex.gui.components.account.AddressCombo;
 import convex.gui.models.ComboModel;
 import convex.gui.utils.Async;
@@ -72,11 +73,24 @@ public class TransferPanel extends AbstractGUI {
 				return;
 			}
 			Address target=addressCombo.getAddress();
+			if (target==null) {
+				JOptionPane.showMessageDialog(this, "Please specify a valid destination account");
+				return;
+			}
+			String displayAmount=token.decimalAmount(amount).stripTrailingZeros().toPlainString();
+			int confirm=JOptionPane.showConfirmDialog(this,
+					"Transfer "+displayAmount+" "+token.getSymbol()+" to "+target+"?",
+					"Confirm Transfer", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+			if (confirm!=JOptionPane.YES_OPTION) {
+				return;
+			}
 			Async.whileBusy(e, executeTransfer(amount,target).thenAcceptAsync(r->{
 				if (r.isError()) {
-					JOptionPane.showMessageDialog(this, Toolkit.plainMessage("Transfer failed!\n"+r.getErrorCode()+"\n"+r.getValue()));
+					JOptionPane.showMessageDialog(this, Toolkit.plainMessage("Transfer failed!\n"+r.getErrorCode()+"\n"+r.getValue()),
+							"Transfer Failed", JOptionPane.ERROR_MESSAGE);
 				} else {
 					model.ensureContains(target);
+					Toast.display(null, "Transferred "+displayAmount+" "+token.getSymbol()+" to "+target, Toast.SUCCESS);
 					super.closeGUI();
 				}
 			}, Async.EDT));

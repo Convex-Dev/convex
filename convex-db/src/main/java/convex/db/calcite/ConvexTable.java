@@ -1,11 +1,15 @@
 package convex.db.calcite;
 
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 
 import org.apache.calcite.adapter.java.AbstractQueryableTable;
 import org.apache.calcite.DataContext;
-import org.apache.calcite.linq4j.Enumerable;
+import org.apache.calcite.jdbc.ConvexMeta;
+import org.apache.calcite.linq4j.function.Function1;
 import org.apache.calcite.linq4j.Linq4j;
 import org.apache.calcite.linq4j.QueryProvider;
 import org.apache.calcite.linq4j.Queryable;
@@ -28,19 +32,22 @@ import org.apache.calcite.util.ImmutableBitSet;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.Vectors;
+import convex.db.calcite.DatabaseWriter.Operation;
+import convex.db.calcite.DatabaseWriter.RowChange;
+import convex.db.calcite.DatabaseWriter.StatementChanges;
 import convex.db.calcite.convention.ConvexConvention;
 import convex.db.calcite.rel.ConvexTableScan;
-import convex.db.lattice.SQLTable;
+import convex.db.lattice.TableView;
 
 /**
- * Calcite Table backed by Convex lattice storage.
+ * Calcite adapter for a logical table in a database view.
  *
  * <p>Implements TranslatableTable so Calcite uses our ConvexTableScan
  * directly — all queries go through the ConvexConvention pipeline
  * (ConvexFilter, ConvexSort, etc.) rather than Calcite's Enumerable
- * table scan. This ensures PK lookups use the index, not full scans.
+ * table scan. A keyed view can handle a point lookup directly.
  *
- * <p>Implements ModifiableTable for INSERT, UPDATE, DELETE operations.
+ * <p>Implements ModifiableTable through the executing schema's DML capability.
  */
 public class ConvexTable extends AbstractQueryableTable
 		implements TranslatableTable, ModifiableTable {
@@ -56,15 +63,20 @@ public class ConvexTable extends AbstractQueryableTable
 
 	@Override
 	public RelDataType getRowType(RelDataTypeFactory typeFactory) {
-		return rowType(schema.getTables().getBinding(tableName), typeFactory);
+		return rowType(binding(), typeFactory);
+	}
+
+	private TableView.Binding binding() {
+		TableView table = schema.getView().getTableView(tableName);
+		return table == null ? null : table.getBinding();
 	}
 
 	/** The row type of a table with the given binding: no columns if it has none. */
-	private static RelDataType rowType(SQLTable.Binding binding, RelDataTypeFactory typeFactory) {
+	private static RelDataType rowType(TableView.Binding binding, RelDataTypeFactory typeFactory) {
 		RelDataTypeFactory.Builder builder = typeFactory.builder();
 		if (binding != null) {
 			String[] columnNames = binding.columnNames();
-			ConvexColumnType[] columnTypes = binding.columnTypes();
+			ConvexColumnType[] columnTypes = ConvexColumnType.forBinding(binding);
 			for (int i = 0; i < columnNames.length; i++) {
 				RelDataType type = columnTypes[i].toRelDataType(typeFactory);
 				builder.add(columnNames[i], typeFactory.createTypeWithNullability(type, true));
@@ -96,8 +108,8 @@ public class ConvexTable extends AbstractQueryableTable
 	 * @param typeFactory Type factory of the plan
 	 * @throws StalePlanException if the table changed while the statement was planned
 	 */
-	public SQLTable.Binding bind(RelOptTable planned, RelDataTypeFactory typeFactory) {
-		SQLTable.Binding binding = schema.getTables().getBinding(tableName);
+	public TableView.Binding bind(RelOptTable planned, RelDataTypeFactory typeFactory) {
+		TableView.Binding binding = binding();
 		if (binding == null || !rowType(binding, typeFactory).equals(planned.getRowType())) {
 			throw new StalePlanException(tableName);
 		}
@@ -112,8 +124,8 @@ public class ConvexTable extends AbstractQueryableTable
 	 * @param planned Binding the plan was built for
 	 * @throws StalePlanException if the table has been dropped, or its schema or version changed
 	 */
-	public SQLTable boundTable(SQLTable.Binding planned) {
-		SQLTable table = schema.getTables().getLiveTable(tableName);
+	public TableView boundTable(TableView.Binding planned) {
+		TableView table = schema.getView().getTableView(tableName);
 		if (table == null || !planned.equals(table.getBinding())) {
 			throw new StalePlanException(tableName);
 		}
@@ -125,50 +137,25 @@ public class ConvexTable extends AbstractQueryableTable
 		return context == null ? this : ConvexSchemaFactory.getTable(context, schema.getName(), tableName);
 	}
 
-	/**
-	 * This table, provided it still has the binding a plan over it was built for. Called
-	 * from the generated code of a plan that writes the table, before any row is written.
-	 *
-	 * @param planned Binding the plan was built for
-	 * @throws StalePlanException if the table has been dropped, or its schema or version changed
-	 */
-	public ConvexTable bound(SQLTable.Binding planned) {
-		boundTable(planned);
-		return this;
-	}
-
 	public ConvexColumnType[] getColumnTypes() {
-		return schema.getTables().getColumnTypes(tableName);
+		TableView.Binding binding = binding();
+		return binding == null ? null : ConvexColumnType.forBinding(binding);
 	}
 
-	/**
-	 * Returns table statistics for the Calcite cost-based optimiser.
-	 *
-	 * <p>Provides:
-	 * <ul>
-	 *   <li>Row count from the table's live count (O(1))
-	 *   <li>Primary key declaration (column 0 is unique)
-	 * </ul>
-	 * Neither the PK sort order nor column cardinality is declared (#795).
-	 */
+	/** Advertise only the row count and uniqueness the component actually guarantees. */
 	@Override
 	public Statistic getStatistic() {
-		// Row count: O(1) from tracked live count
-		Double rowCount = null;
-		SQLTable table = schema.getTables().getLiveTable(tableName);
-		if (table != null) {
-			rowCount = (double) table.getRowCount();
-		}
-
-		// PK is column 0
-		List<ImmutableBitSet> keys = List.of(ImmutableBitSet.of(0));
-
-		return Statistics.of(rowCount, keys);
+		TableView table = schema.getView().getTableView(tableName);
+		if (table == null) return Statistics.UNKNOWN;
+		long count = table.getRowCount();
+		List<Integer> key = table.getBinding().primaryKey();
+		List<ImmutableBitSet> keys = key.isEmpty() ? List.of() : List.of(ImmutableBitSet.of(key));
+		return Statistics.of(count < 0 ? null : (double) count, keys, List.of(), List.of());
 	}
 
 	@Override
 	public Collection<Object[]> getModifiableCollection() {
-		throw new UnsupportedOperationException("Use executeInsert/Update/Delete instead");
+		throw new UnsupportedOperationException("Use executeStatement instead");
 	}
 
 	@Override
@@ -208,107 +195,49 @@ public class ConvexTable extends AbstractQueryableTable
 
 	// ========== DML Operations (called from generated code) ==========
 
-	/**
-	 * Inserts the rows of an INSERT in one atomic write, as the SQL standard has it: every
-	 * value is converted to its column's type first, and a key the table already holds, or
-	 * one repeated in the statement, is an integrity constraint violation (SQLSTATE 23000).
-	 * Either way nothing is written.
-	 */
-	public long executeInsert(Enumerable<?> input) {
-		schema.requireWritable();
+	/** Called by generated code. The child plan is evaluated once, within the target's transaction. */
+	public long executeStatement(DataContext context, TableView.Binding definition, Operation operation,
+			int[] targetColumns, Function1<DataContext, ? extends Iterable<?>> input) {
 		try {
-			List<AVector<ACell>> rows = new java.util.ArrayList<>();
-			for (Object value : input) {
-				Object[] row=normaliseRow(value);
-				if (row != null && row.length > 0) rows.add(toCells(row));
-			}
-			return schema.getTables().insertNew(convex.core.data.Strings.create(tableName), rows);
-		} catch (convex.db.lattice.DuplicateKeyException e) {
-			throw uniqueViolation(e);
+			ConvexMeta.checkWriteTarget(context, schema.getDatabase());
+			return schema.write(tableName, definition, target -> {
+				target.getConvexTable(tableName).boundTable(definition);
+				// The target uses its draft. Other standard mounts each get one read snapshot.
+				var local = new ConvexSchemaFactory.StatementContext(new ConvexSchemaFactory.QueryContext(context), target);
+				return changes(operation, targetColumns, definition, input.apply(local));
+			});
+		} catch (SQLException e) {
+			throw new IllegalStateException(e.getMessage(), e);
 		} catch (ExceptionInInitializerError e) {
-			throw wrapTypeError(e, "INSERT");
+			throw wrapTypeError(e, operation.name());
 		}
 	}
 
-	public long executeUpdate(Enumerable<?> input, int columnCount, int[] updateIndices) {
-		schema.requireWritable();
-		try {
-			boolean pkBeingUpdated = false;
-			for (int idx : updateIndices) {
-				if (idx == 0) {
-					pkBeingUpdated = true;
-					break;
+	private StatementChanges changes(Operation operation, int[] targets, TableView.Binding definition, Iterable<?> input) {
+		var types = ConvexColumnType.forBinding(definition);
+		List<RowChange> rows = new ArrayList<>();
+		for (Object value : input) {
+			Object[] row = value instanceof Object[] array ? array : new Object[] {value};
+			if (row.length != types.length + targets.length) {
+				throw new IllegalArgumentException("Unexpected row width for " + operation + " on " + tableName);
+			}
+			ACell[] cells = new ACell[types.length];
+			for (int i = 0; i < cells.length; i++) cells[i] = types[i].toCell(row[i]);
+			AVector<ACell> original = Vectors.create(cells);
+			switch (operation) {
+				case INSERT -> rows.add(new RowChange(null, original));
+				case DELETE -> rows.add(new RowChange(original, null));
+				case UPDATE -> {
+					AVector<ACell> updated = original;
+					for (int i = 0; i < targets.length; i++) {
+						int col = targets[i];
+						updated = updated.assoc(col, types[col].toCell(row[types.length + i]));
+					}
+					rows.add(new RowChange(original, updated));
 				}
 			}
-
-			ConvexColumnType[] types = getColumnTypes();
-
-			long count = 0;
-			for (Object value : input) {
-				Object[] row=normaliseRow(value);
-				if (row == null) continue;
-
-				Object[] updatedRow = new Object[columnCount];
-				for (int i = 0; i < columnCount; i++) {
-					updatedRow[i] = row[i];
-				}
-				for (int i = 0; i < updateIndices.length; i++) {
-					int targetIdx = updateIndices[i];
-					if (targetIdx >= 0 && targetIdx < columnCount) {
-						Object newValue = row[columnCount + i];
-						ConvexColumnType type = (types != null && targetIdx < types.length) ? types[targetIdx] : ConvexColumnType.of(ConvexType.ANY);
-						type.toCell(newValue);
-						updatedRow[targetIdx] = newValue;
-					}
-				}
-
-				ACell oldPk = toCell(row[0], 0);
-				ACell newPk = toCell(updatedRow[0], 0);
-
-				// A changed key moves the row: free the old key first, once the new one is known
-				// to be free. Otherwise the insert replaces the row under its key in one write;
-				// deleting first would publish a tombstone that can tie with, and outlive, the
-				// new row on a replica.
-				if (pkBeingUpdated && !oldPk.equals(newPk)) {
-					if (schema.getTables().selectByKey(tableName, newPk) != null) {
-						throw uniqueViolation(new convex.db.lattice.DuplicateKeyException(toCells(updatedRow)));
-					}
-					schema.getTables().deleteByKey(tableName, oldPk);
-				}
-				if (insertRow(updatedRow)) {
-					count++;
-				}
-			}
-			return count;
-		} catch (ExceptionInInitializerError e) {
-			throw wrapTypeError(e, "UPDATE");
 		}
-	}
-
-	public long executeDelete(Enumerable<?> input) {
-		schema.requireWritable();
-		try {
-			long count = 0;
-			for (Object value : input) {
-				Object[] row=normaliseRow(value);
-				if (row != null && row.length > 0) {
-					ACell pk = toCell(row[0], 0);
-					if (schema.getTables().deleteByKey(tableName, pk)) {
-						count++;
-					}
-				}
-			}
-			return count;
-		} catch (ExceptionInInitializerError e) {
-			throw wrapTypeError(e, "DELETE");
-		}
-	}
-
-	/** Normalises Calcite's scalar representation for single-column rows. */
-	private static Object[] normaliseRow(Object value) {
-		if (value==null) return null;
-		if (value instanceof Object[] row) return row;
-		return new Object[] {value};
+		return new StatementChanges(operation, Arrays.stream(targets).boxed().toList(), rows);
 	}
 
 	private RuntimeException wrapTypeError(ExceptionInInitializerError e, String operation) {
@@ -320,38 +249,5 @@ public class ConvexTable extends AbstractQueryableTable
 			message += ": " + cause.getMessage();
 		}
 		return new RuntimeException(message, e);
-	}
-
-	private boolean insertRow(Object[] row) {
-		if (row == null || row.length < 1) return false;
-		return schema.getTables().insert(tableName, toCells(row));
-	}
-
-	/**
-	 * A violation of this table's primary key: in the cause chain, the SQL standard's
-	 * integrity constraint violation (SQLSTATE 23000), caused by the duplicate key.
-	 */
-	private RuntimeException uniqueViolation(convex.db.lattice.DuplicateKeyException duplicate) {
-		String message = "Unique constraint violation: duplicate key value violates the primary key of table \""
-			+ tableName + "\": key (" + duplicate.getRow().get(0) + ") already exists";
-		java.sql.SQLException sql = new java.sql.SQLIntegrityConstraintViolationException(message, "23000", duplicate);
-		return new IllegalStateException(message, sql);
-	}
-
-	/** A row's values as cells of their columns' types. */
-	private AVector<ACell> toCells(Object[] row) {
-		ConvexColumnType[] types = getColumnTypes();
-		ACell[] cells = new ACell[row.length];
-		for (int i = 0; i < row.length; i++) {
-			ConvexColumnType type = (types != null && i < types.length) ? types[i] : ConvexColumnType.of(ConvexType.ANY);
-			cells[i] = type.toCell(row[i]);
-		}
-		return Vectors.of(cells);
-	}
-
-	private ACell toCell(Object v, int columnIndex) {
-		ConvexColumnType[] types = getColumnTypes();
-		ConvexColumnType type = (types != null && columnIndex < types.length) ? types[columnIndex] : ConvexColumnType.of(ConvexType.ANY);
-		return type.toCell(v);
 	}
 }

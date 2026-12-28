@@ -42,6 +42,40 @@ public class McpProtocol {
 	public static final StringShort FIELD_CODE = Strings.intern("code");
 	public static final StringShort FIELD_MESSAGE = Strings.intern("message");
 
+	public static final StringShort FIELD_DATA = Strings.intern("data");
+	public static final StringShort FIELD_META = Strings.intern("_meta");
+	public static final StringShort FIELD_URI = Strings.intern("uri");
+
+	// ===== JSON-RPC error codes =====
+
+	public static final int ERROR_INVALID_REQUEST = -32600;
+	public static final int ERROR_METHOD_NOT_FOUND = -32601;
+	public static final int ERROR_INVALID_PARAMS = -32602;
+	public static final int ERROR_INTERNAL = -32603;
+
+	/** An unknown resource, up to revision 2025-11-25; later revisions use {@link #ERROR_INVALID_PARAMS} */
+	public static final int ERROR_RESOURCE_NOT_FOUND = -32002;
+
+	/** An HTTP header is missing, malformed or different from the body it mirrors (from revision 2026-07-28) */
+	public static final int ERROR_HEADER_MISMATCH = -32020;
+
+	/** The request needs a client capability it does not declare, named in the error's data (from revision 2026-07-28) */
+	public static final int ERROR_MISSING_CLIENT_CAPABILITY = -32021;
+
+	/** The server does not serve the protocol version the request names (from revision 2026-07-28) */
+	public static final int ERROR_UNSUPPORTED_VERSION = -32022;
+
+	// ===== Request and result metadata, in _meta, from revision 2026-07-28 =====
+
+	public static final AString META_PROTOCOL_VERSION = Strings.intern("io.modelcontextprotocol/protocolVersion");
+	public static final AString META_CLIENT_CAPABILITIES = Strings.intern("io.modelcontextprotocol/clientCapabilities");
+	public static final AString META_CLIENT_INFO = Strings.intern("io.modelcontextprotocol/clientInfo");
+	public static final AString META_SERVER_INFO = Strings.intern("io.modelcontextprotocol/serverInfo");
+	public static final AString META_SUBSCRIPTION_ID = Strings.intern("io.modelcontextprotocol/subscriptionId");
+
+	/** Identifier of the MCP Skills extension */
+	public static final String EXTENSION_SKILLS = "io.modelcontextprotocol/skills";
+
 	// ===== MCP tool result field constants =====
 
 	public static final StringShort FIELD_NAME = Strings.intern("name");
@@ -86,6 +120,22 @@ public class McpProtocol {
 		AMap<AString, ACell> error = Maps.of(
 			FIELD_CODE, CVMLong.create(code),
 			FIELD_MESSAGE, message
+		);
+		return BASE_RESPONSE.assoc(FIELD_ERROR, error);
+	}
+
+	/**
+	 * Construct a JSON-RPC error response that carries data.
+	 * @param code JSON-RPC error code
+	 * @param message Error message
+	 * @param data Value of the error's "data" field
+	 * @return JSON-RPC error response map
+	 */
+	public static AMap<AString, ACell> protocolError(int code, String message, ACell data) {
+		AMap<AString, ACell> error = Maps.of(
+			FIELD_CODE, CVMLong.create(code),
+			FIELD_MESSAGE, message,
+			FIELD_DATA, data
 		);
 		return BASE_RESPONSE.assoc(FIELD_ERROR, error);
 	}
@@ -197,6 +247,17 @@ public class McpProtocol {
 	public static String getMethodName(AMap<?, ?> request) {
 		AString methodCell = RT.ensureString(request.get(FIELD_METHOD));
 		return methodCell != null ? methodCell.toString().trim() : null;
+	}
+
+	/**
+	 * Gets the {@code _meta} map of a request's params, which from revision 2026-07-28
+	 * holds the protocol version, the client's capabilities and any progress token.
+	 * @param request The request map
+	 * @return The metadata, or null if the request has none
+	 */
+	public static AMap<AString, ACell> getRequestMeta(AMap<?, ?> request) {
+		if (!(request.get(FIELD_PARAMS) instanceof AMap<?, ?> params)) return null;
+		return RT.ensureMap(params.get(FIELD_META));
 	}
 
 	// ===== SSE helpers =====

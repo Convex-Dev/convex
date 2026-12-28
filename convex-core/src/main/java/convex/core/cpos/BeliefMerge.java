@@ -329,7 +329,7 @@ public class BeliefMerge {
 				//	shouldReplace=true;
 				//}
 				
-				long keepProposalTime=CPoSConstants.KEEP_PROPOSAL_TIME; // TODO: needs consideration, maybe randomise?
+				long keepProposalTime=CPoSConstants.KEEP_PROPOSAL_TIME;
 				if (getTimestamp()>myOrder.getTimestamp()+keepProposalTime) {
 					shouldReplace=true;
 				}

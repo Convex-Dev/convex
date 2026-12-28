@@ -45,12 +45,15 @@ class LatticeHostAutoSyncTest {
 		var store=new RecordingStore();
 		var host=LatticeHost.create(CVMLong.ONE,store);
 		var runs=new CountDownLatch(2);
-		try (var sync=host.autoSync(Duration.ofMillis(1),() -> {
+		var retained=new CopyOnWriteArrayList<CVMLong>();
+		try (var watch=host.retained().watch((before,after) -> retained.add(after.value()));
+				var sync=host.autoSync(Duration.ofMillis(1),() -> {
 			host.cursor().set(CVMLong.TWO); // The service's application syncing its draft
 			runs.countDown();
 		})) {
 			// The worker starts its second run only after the first run's host sync.
 			assertTrue(runs.await(10,TimeUnit.SECONDS));
+			assertEquals(List.of(CVMLong.TWO),retained);
 			assertEquals(CVMLong.TWO,store.getRootData());
 			assertFalse(store.events.contains("flush"),"Syncing on an interval never flushes");
 		}
@@ -93,7 +96,11 @@ class LatticeHostAutoSyncTest {
 		var sync=host.autoSync(NEVER,() -> host.cursor().set(draft.get()));
 		var flush=host.autoFlush(NEVER);
 		draft.set(CVMLong.TWO);
-		host.close();
+		var saved=new ArrayList<CVMLong>();
+		try (var watch=host.retained().watch((before,after) -> saved.add(after.value()))) {
+			host.close();
+		}
+		assertEquals(List.of(CVMLong.TWO),saved);
 		assertEquals(List.of("retain 2","flush"),store.events,"The last application sync, then one save with its flush");
 		assertThrows(IllegalStateException.class,host::sync);
 		// Already closed by the host, so neither syncs nor flushes the closed host

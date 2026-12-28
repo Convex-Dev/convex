@@ -162,7 +162,9 @@ the node merely to treat the first group as a privileged "primary" group.
    tell only the newcomer about the rendezvous node, and require `connect()` itself
    to deliver the existing state without a manual rendezvous-node `sync()`.
    To model a NATed late joiner, use `NodeConfig.port(-1)`: it starts no listener
-   and publishes signed NodeInfo with empty `:transports`. Do not call
+   and publishes signed NodeInfo with empty `:transports`. It dials the loopback
+   address it is given but no discovered one; add `NodeConfig.ALLOW_PRIVATE_URL`
+   true where the leaf should also dial the local nodes it discovers. Do not call
    `serveAllInbound()` on that leaf. Prove reverse propagation with an application
    write made after the rendezvous node's upgrade future completes; a bootstrap pull
    alone does not prove that the original outbound socket carries traffic both ways.

@@ -9,10 +9,12 @@ import convex.core.data.AccountKey;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.prim.CVMLong;
+import convex.lattice.ATimestampedComponent;
 import convex.lattice.IndexComponent;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.StampedCursor;
+import convex.lattice.cursor.ThreeWayMerge;
 
 /**
  * Index component for a single user's social state.
@@ -49,7 +51,7 @@ public class SocialUser extends IndexComponent<Keyword, ACell> implements Transa
 	 * @return Feed cursor wrapper
 	 */
 	public Feed feed() {
-		return new Feed(path(SocialLattice.KEY_FEED),ownerDid,clock);
+		return new Feed(entry(SocialLattice.KEY_FEED),ownerDid,clock);
 	}
 
 	/**
@@ -62,9 +64,18 @@ public class SocialUser extends IndexComponent<Keyword, ACell> implements Transa
 	 */
 	public Follows follows() {
 		AForkableCursor<Index<Keyword, ACell>> following=StampedCursor.create(
-			path(SocialLattice.KEY_FOLLOWING),
-			clock,(value,time) -> value.assoc(convex.lattice.generic.LWWLattice.KEY_TIMESTAMP,time));
-		return new Follows(new IndexComponent<>(following).path(SocialLattice.KEY_FOLLOWS),clock);
+			entry(SocialLattice.KEY_FOLLOWING),
+			clock,ATimestampedComponent::stamp);
+		return new Following(following).follows(clock);
+	}
+
+	/** The stamped {@code :following} section, which binds the follow list to its own entry. */
+	private static final class Following extends IndexComponent<Keyword, ACell> {
+		Following(AForkableCursor<Index<Keyword, ACell>> cursor) { super(cursor); }
+
+		Follows follows(Supplier<CVMLong> clock) {
+			return new Follows(entry(SocialLattice.KEY_FOLLOWS),clock);
+		}
 	}
 
 	/**
@@ -100,9 +111,11 @@ public class SocialUser extends IndexComponent<Keyword, ACell> implements Transa
 		return new SocialUser(cursor,ownerDid,clock);
 	}
 
-	/** Reconciles this component's draft using its domain merge rule. */
+	/** Shared by user drafts and the enclosing collection's owner slots. */
+	static final ThreeWayMerge<Index<Keyword,ACell>> RECONCILE=SocialLattice.INSTANCE;
+
 	@Override
-	protected Index<Keyword, ACell> reconcile(Index<Keyword, ACell> own,Index<Keyword, ACell> other) {
-		return SocialLattice.INSTANCE.merge(own,other);
+	protected Index<Keyword,ACell> reconcile(Index<Keyword,ACell> base,Index<Keyword,ACell> own,Index<Keyword,ACell> other) {
+		return RECONCILE.merge(base,own,other);
 	}
 }

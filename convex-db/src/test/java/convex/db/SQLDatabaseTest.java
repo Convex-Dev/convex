@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.function.BiPredicate;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 
@@ -36,6 +37,7 @@ import convex.db.lattice.SQLSchema;
 import convex.db.lattice.SQLDatabase;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
+import convex.test.lattice.ComponentChecks;
 
 /**
  * Tests for SQLDatabase and SQLSchema.
@@ -249,7 +251,7 @@ public class SQLDatabaseTest {
 		AForkableCursor<?> root = Cursors.root(Maps.empty());
 
 		// Connect a named database
-		SQLDatabase db = SQLDatabase.connect(root, "mydb", RowLWW::merge);
+		SQLDatabase db = ConvexDB.connect(root, RowLWW::merge).database("mydb");
 		assertNotNull(db);
 		assertEquals("mydb", db.getName().toString());
 
@@ -263,7 +265,7 @@ public class SQLDatabaseTest {
 		assertTrue(rootMap.containsKey(Strings.create("mydb")));
 
 		// Connect a second database to the same root
-		SQLDatabase db2 = SQLDatabase.connect(root, "mydb", RowLWW::merge);
+		SQLDatabase db2 = ConvexDB.connect(root, RowLWW::merge).database("mydb");
 		assertEquals(1, db2.tables().getRowCount("users"));
 		assertNotNull(db2.tables().selectByKey("users", CVMLong.create(1)));
 	}
@@ -318,9 +320,9 @@ public class SQLDatabaseTest {
 		SQLDatabase source = withRow(SQLDatabase.create("db", attacker, RowLWW::merge), 1);
 		for (ACell claimed : new ACell[] {owner.getAccountKey(), DID.forKey(owner.getAccountKey())}) {
 			SQLDatabase local = SQLDatabase.create("db", localKey, RowLWW::merge);
-			var before = local.cursor().get();
+			var before = local.value();
 			assertEquals(0, local.mergeReplicas(claim(source, claimed)));
-			assertSame(before, local.cursor().get());
+			assertSame(before, local.value());
 			assertThrows(IllegalStateException.class, SQLDatabase.create("db", attacker, claimed, RowLWW::merge)::exportReplica);
 		}
 	}
@@ -362,9 +364,9 @@ public class SQLDatabaseTest {
 		for (ACell claimed : new ACell[] {Address.create(1337), Strings.create("did:web:victim.example"),
 				Strings.create("did:convex:1337")}) {
 			SQLDatabase local = SQLDatabase.create("db", localKey, RowLWW::merge);
-			var before = local.cursor().get();
+			var before = local.value();
 			assertEquals(0, local.mergeReplicas(claim(source, claimed)), "unverified owners must fail closed");
-			assertSame(before, local.cursor().get());
+			assertSame(before, local.value());
 			assertThrows(IllegalStateException.class, SQLDatabase.create("db", attacker, claimed, RowLWW::merge)::exportReplica);
 		}
 	}
@@ -425,7 +427,7 @@ public class SQLDatabaseTest {
 		AForkableCursor<?> root = Cursors.root(Maps.empty());
 
 		// Connect and populate
-		SQLDatabase db = SQLDatabase.connect(root, "mydb", RowLWW::merge);
+		SQLDatabase db = ConvexDB.connect(root, RowLWW::merge).database("mydb");
 		db.tables().createTable("data", new String[]{"id", "value"});
 		db.tables().insert("data", 1, "original");
 
@@ -570,7 +572,7 @@ public class SQLDatabaseTest {
 	public void testConnectedModeRejectsStandaloneOps() {
 		// Connected databases should not have signing capability
 		AForkableCursor<?> root = Cursors.root(Maps.empty());
-		SQLDatabase db = SQLDatabase.connect(root, "mydb", RowLWW::merge);
+		SQLDatabase db = ConvexDB.connect(root, RowLWW::merge).database("mydb");
 
 		assertNull(db.getKeyPair());
 		assertNull(db.getOwnerKey());
@@ -583,5 +585,29 @@ public class SQLDatabaseTest {
 		standalone.tables().createTable("t", new String[]{"id"});
 		var export = standalone.exportReplica();
 		assertThrows(IllegalStateException.class, () -> db.mergeReplicas(export));
+	}
+
+	@Test
+	public void testKeepsTheComponentMergeRules() {
+		AKeyPair kp = AKeyPair.createSeeded(7817);
+		Supplier<CVMLong> clock = () -> CVMLong.create(100);
+		Supplier<SQLDatabase> fresh = () -> SQLDatabase.create("db", kp, kp.getAccountKey(), RowLWW::merge, clock);
+		SQLDatabase db = fresh.get();
+		Index<Keyword, ACell> row1 = withRow(fresh.get(), 1).value();
+		Index<Keyword, ACell> row2 = withRow(fresh.get(), 2).value();
+		assertNull(ComponentChecks.checkCommutingDeliveries(db, row1, row2));
+
+		// A table created at the same time with another schema ties: the held entry stays
+		SQLDatabase otherSchema = fresh.get();
+		otherSchema.tables().createTable("t", new String[]{"key"});
+		assertNull(ComponentChecks.checkDeliveries(db, row1, otherSchema.value()));
+
+		// Settings alone, an empty table store, and a row of an earlier table of the same name
+		Index<Keyword, ACell> settingsOnly = Index.of(ConvexDB.KEY_CONFIG, Index.none());
+		Index<Keyword, ACell> noTables = Index.of(ConvexDB.KEY_TABLES, Index.none());
+		Index<Keyword, ACell> earlier = withRow(SQLDatabase.create("db", kp, kp.getAccountKey(), RowLWW::merge, () -> CVMLong.create(50)), 2).value();
+		assertNull(ComponentChecks.checkRefusedDeliveries(db, row1, settingsOnly, noTables, earlier, CVMLong.ONE, Maps.empty()));
+
+		assertNull(ComponentChecks.checkConcurrentEdits(db, row1, d -> d.tables().insert("t", 2), d -> d.tables().insert("t", 3)));
 	}
 }

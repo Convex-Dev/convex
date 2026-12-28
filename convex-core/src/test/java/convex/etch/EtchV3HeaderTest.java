@@ -232,7 +232,7 @@ public class EtchV3HeaderTest {
 		byte[] salt=sequence(0xa0,EtchConstants.V3_FILE_SALT_SIZE);
 		InMemoryEtchFileMapper mapper=new InMemoryEtchFileMapper();
 		EtchV3Header header=EtchV3Header.create(EtchConstants.V3_CIPHER_NONE,false,salt,null);
-		Etch etch=new Etch(mapper,"memory-sync-cut-off",header,null,null,false);
+		Etch etch=new Etch(mapper,"memory-sync-cut-off",header,null,null,false,null);
 		try {
 			header.initialise(etch);
 			Blob first=Blob.wrap(sequence(1,40));

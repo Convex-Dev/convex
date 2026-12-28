@@ -11,8 +11,15 @@ import convex.core.data.AccountKey;
  * @param name the peer's name as the operator wrote it, for messages
  * @param keys keys the peer may prove; empty if it is admitted under whatever key it proves
  * @param endpoints transport URIs at which the peer may be dialled, in order of preference
+ * @param located whether the endpoints were found for the peer, as in a DID document or
+ *        a node's records, rather than written by the operator
  */
-public record PeerTarget(AString name,AVector<AccountKey> keys,AVector<AString> endpoints) {
+public record PeerTarget(AString name,AVector<AccountKey> keys,AVector<AString> endpoints,boolean located) {
+
+	/** A target at endpoints the operator wrote. */
+	public PeerTarget(AString name,AVector<AccountKey> keys,AVector<AString> endpoints) {
+		this(name,keys,endpoints,false);
+	}
 
 	public PeerTarget {
 		if (name==null || keys==null || endpoints==null) {

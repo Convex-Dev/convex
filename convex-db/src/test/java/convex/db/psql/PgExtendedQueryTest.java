@@ -172,6 +172,10 @@ public class PgExtendedQueryTest {
 	public void testSqlStateFromJdbcBoundary() {
 		channel.writeInbound(new PgMessageDecoder.Query("SELEC 1"));
 		assertEquals("E(42601)Z", responses());
+		channel.writeInbound(new PgMessageDecoder.Query("SELECT * FROM no_such_table"));
+		assertEquals("E(42P01)Z", responses());
+		channel.writeInbound(new PgMessageDecoder.Query("SELECT no_such_column FROM users"));
+		assertEquals("E(42703)Z", responses());
 		channel.writeInbound(new PgMessageDecoder.Query("SELECT 1 / 0"));
 		assertEquals("E(22012)Z", responses());
 		channel.writeInbound(new PgMessageDecoder.Query("SELECT CAST(name AS INTEGER) FROM users"));
@@ -346,7 +350,7 @@ public class PgExtendedQueryTest {
 		assertEquals("2D[Bob]CZ", run("s1", "2"));
 
 		assertTrue(db.tables().dropTable("users"));
-		assertEquals("2E(42000)Z", run("s1", "2"), "preparing the statement again finds no table");
+		assertEquals("2E(42P01)Z", run("s1", "2"), "preparing the statement again finds no table");
 
 		createUsers(new String[] {"id", "name", "email"}, ConvexColumnType.varchar(50), ConvexColumnType.varchar(100));
 		db.tables().insert("users", 2L, "Robert", "robert@example.com");

@@ -44,6 +44,10 @@ public class ValueComponent<V extends ACell> extends ALatticeComponent<V> {
 		return new ValueComponent<>(cursor);
 	}
 
+	@Override public ValueComponent<V> snapshot() {
+		return rebind(storage.snapshot());
+	}
+
 	@Override public ValueComponent<V> fork() {
 		return rebind(storage.fork());
 	}

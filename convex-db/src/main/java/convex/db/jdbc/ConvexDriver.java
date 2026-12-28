@@ -22,11 +22,14 @@ import convex.core.store.AStore;
 import convex.core.util.Shutdown;
 import convex.db.ConvexDB;
 import convex.db.calcite.ConvexSchema;
+import convex.db.calcite.DatabaseWriter;
+import convex.db.calcite.ConvexPrepare;
 import convex.db.calcite.ConvexLogicalTableModifyRule;
 import convex.db.calcite.ConvexTableModifyRule;
 import convex.db.calcite.rules.ConvexRules;
 import convex.db.calcite.rules.ConvexEnumerableAggregateRule;
 import convex.db.lattice.RowLWW;
+import convex.db.lattice.DatabaseView;
 import convex.db.lattice.SQLDatabase;
 import convex.etch.EtchStore;
 import convex.lattice.LatticeHost;
@@ -121,7 +124,7 @@ public class ConvexDriver extends Driver {
 	}
 
 	public ConvexDriver() {
-		super();
+		super(ConvexPrepare::new);
 	}
 
 	@Override
@@ -185,6 +188,30 @@ public class ConvexDriver extends Driver {
 	}
 
 	/**
+	 * Opens a read-only connection over a custom view. The application controls
+	 * the view's lifetime and transaction scope. Unquoted names fold to upper case.
+	 *
+	 * @param name Schema name on this connection
+	 * @param view Tables visible to this connection
+	 * @return A connection without a registry entry or an implicit database
+	 */
+	public static Connection connectView(String name, DatabaseView view) throws SQLException {
+		Connection conn = new ConvexDriver().open(new ConvexSchema(view, name), IdentifierPolicy.UPPER, true, null);
+		if (conn == null) throw new SQLException("Failed to create connection");
+		return conn;
+	}
+
+	/**
+	 * Opens a custom database for reads and DML. The application owns the active
+	 * draft and its publication. JDBC transactions and DDL are unavailable.
+	 */
+	public static Connection connectView(String name, DatabaseView view, DatabaseWriter writer) throws SQLException {
+		Connection conn = new ConvexDriver().open(new ConvexSchema(view, writer, name), IdentifierPolicy.UPPER, false, null);
+		if (conn == null) throw new SQLException("Failed to create connection");
+		return conn;
+	}
+
+	/**
 	 * Opens a Calcite connection whose schema is the given database, under its own
 	 * name, resolving identifiers by the database's {@link IdentifierPolicy}.
 	 * Transactions on the connection fork that database.
@@ -196,17 +223,22 @@ public class ConvexDriver extends Driver {
 	 * @throws SQLException with SQLSTATE 0A000 if the database's identifier policy is unknown
 	 */
 	private Connection open(SQLDatabase db, Runnable save) throws SQLException {
+		return open(new ConvexSchema(db, db.getName().toString()), IdentifierPolicy.of(db), db.isReadOnly(), save);
+	}
+
+	private Connection open(ConvexSchema schema, IdentifierPolicy identifiers, boolean readOnly, Runnable save)
+			throws SQLException {
 		// Calcite reads only the properties set here, from a URL with no parameters:
 		// its plugin properties name classes to load, so none comes from a caller
 		Properties props = new Properties();
-		IdentifierPolicy.of(db).setProperties(props);
+		identifiers.setProperties(props);
 		props.setProperty("parserFactory", "convex.db.calcite.ConvexDdlExecutor#PARSER_FACTORY");
 		// Column types are presented in this type system, so it is not optional
 		props.setProperty("typeSystem", "convex.db.calcite.ConvexTypeSystem#INSTANCE");
 
 		// Get connection from Calcite
 		Connection conn;
-		Opening opening = new Opening(save, db.isReadOnly());
+		Opening opening = new Opening(save, readOnly);
 		CONNECTING.set(opening);
 		try {
 			conn = super.connect(PREFIX, props);
@@ -217,12 +249,14 @@ public class ConvexDriver extends Driver {
 
 		// Set up ConvexSchema
 		if (conn instanceof CalciteConnection calciteConn) {
-			String name = db.getName().toString();
+			String name = schema.getName();
 			SchemaPlus rootSchema = calciteConn.getRootSchema();
-			rootSchema.add(name, new ConvexSchema(db, name));
+			rootSchema.add(name, schema);
 			calciteConn.setSchema(name);
 		}
-		conn.setReadOnly(db.isReadOnly());
+		// Align Avatica's connection properties with ConvexMeta's initial live view.
+		conn.setAutoCommit(true);
+		conn.setReadOnly(readOnly);
 
 		return JdbcErrors.wrap(conn, opening.meta::writeAttempted);
 	}

@@ -9,6 +9,7 @@ import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.store.Persister;
+import convex.lattice.Watch;
 
 /**
  * A transactional boundary over another cursor. Reads and writes go straight
@@ -34,11 +35,14 @@ public final class BoundaryCursor<V extends ACell> extends AForkableCursor<V> {
 
 	private final AForkableCursor<V> source;
 
-	/** Writes through this boundary hold the read side; a claim holds the write side. */
-	private final ReentrantReadWriteLock lock=new ReentrantReadWriteLock();
+	@Override public boolean isReadOnly() { return source.isReadOnly(); }
 
-	private BoundaryCursor(AForkableCursor<V> source) {
+	/** Writes through this boundary hold the read side; a claim holds the write side. */
+	private final ReentrantReadWriteLock lock;
+
+	private BoundaryCursor(AForkableCursor<V> source,ReentrantReadWriteLock lock) {
 		this.source=Objects.requireNonNull(source,"Cursor must not be null");
+		this.lock=lock;
 	}
 
 	/**
@@ -50,7 +54,13 @@ public final class BoundaryCursor<V extends ACell> extends AForkableCursor<V> {
 	 */
 	public static <V extends ACell> BoundaryCursor<V> over(AForkableCursor<V> cursor) {
 		if (cursor instanceof BoundaryCursor<V> boundary) return boundary;
-		return new BoundaryCursor<>(cursor);
+		return new BoundaryCursor<>(cursor,new ReentrantReadWriteLock());
+	}
+
+	/** Keep the same claim even when the underlying cursor has a separate working view. */
+	@Override public BoundaryCursor<V> workingView() {
+		var local=source.workingView();
+		return local==source?this:new BoundaryCursor<>(local,lock);
 	}
 
 	/**
@@ -80,8 +90,13 @@ public final class BoundaryCursor<V extends ACell> extends AForkableCursor<V> {
 		}
 	}
 
+	@Override protected boolean matches(ACell actual,ACell expected) { return source.matches(actual,expected); }
 	@Override public V get() { return source.get(); }
 	@Override protected Object readValue() { return source.readValue(); }
+	@Override Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) { return source.onChange(route,delivery); }
+	@Override Object updateLocation(LocationUpdate<V> edit,boolean readBack) {
+		return write(() -> source.updateLocation(edit,readBack));
+	}
 
 	@Override public V getAndSet(V newValue) { return write(() -> source.getAndSet(newValue)); }
 	@Override public boolean compareAndSet(V expected,V newValue) { return write(() -> source.compareAndSet(expected,newValue)); }

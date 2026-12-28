@@ -8,6 +8,7 @@ import convex.core.data.AccountKey;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.lattice.ALattice;
+import convex.lattice.PayloadMerge;
 
 /**
  * Hash-map-backed owner lattice with an instance-bound verifier.
@@ -21,6 +22,12 @@ public class OwnerMapLattice<K extends ACell, V extends ACell>
 	public OwnerMapLattice(ALattice<V> valueLattice,
 			BiPredicate<? super K, ? super AccountKey> verifier) {
 		super(valueLattice,verifier);
+	}
+
+	/** Binds a payload with independent admission and delivery functions. */
+	public OwnerMapLattice(PayloadMerge<V> payload,
+			BiPredicate<? super K, ? super AccountKey> verifier) {
+		super(payload,verifier);
 	}
 
 	/** Creates a typed owner map with the supplied authorisation rule. */

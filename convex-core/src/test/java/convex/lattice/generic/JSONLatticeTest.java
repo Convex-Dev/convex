@@ -19,6 +19,7 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.core.util.Utils;
+import convex.lattice.LatticeContext;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.ProjectionCursor;
 import convex.lattice.cursor.Root;
@@ -38,7 +39,7 @@ public class JSONLatticeTest {
 		assertThrows(UnsupportedOperationException.class,
 			() -> JSONLattice.INSTANCE.merge(Maps.empty(), Maps.empty()));
 		assertThrows(UnsupportedOperationException.class,
-			() -> JSONLattice.INSTANCE.merge(null, Maps.empty(), Maps.empty()));
+			() -> JSONLattice.INSTANCE.merge((LatticeContext)null, Maps.empty(), Maps.empty()));
 	}
 
 	@Test public void testRecursiveNavigation() {

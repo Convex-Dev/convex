@@ -55,6 +55,15 @@ implementation 'world.convex:convex-dlfs:0.8.20'
 
 ## Usage
 
+Use `DLFSDrive.create()` for an anonymous drive. Call `drive.setIdentity(ownerDID, name)`
+to name it later. See [unsigned drive records](docs/DLFS_DESIGN.md#unsigned-drive-records)
+for snapshots, independent copies, signing and mounted drives.
+
+Use [live entries](docs/DLFS_DESIGN.md#live-entries) directly in lattice
+applications. For example, `drive.resolve("notes").setData(blob)` creates or
+replaces a file without mounting a filesystem. Call `drive.fileSystem()` when
+a Java NIO client needs access to the same working state.
+
 ### Run a WebDAV server
 
 The module has a standalone entry point which composes the full lattice application
@@ -221,6 +230,27 @@ publish: serving drives to chosen nodes only is not supported
 ([#823](https://github.com/Convex-Dev/convex/issues/823)), and the option is
 provisional until it is.
 
+### Watch a directory
+
+**Experimental in 0.8.21.** Directory watches are available through DLFS
+components and Java NIO, and as an HTTP event stream if you enable it.
+
+The HTTP stream is off by default. To serve it, set `http.watch: true` in the
+configuration file, or call `server.setWatchEnabled(true)` before starting an
+embedded server. Anyone who can read a drive over WebDAV can then watch it.
+`convex dlfs start` does not serve it.
+
+With the stream enabled and a `home` drive mounted for anonymous reads, try
+
+```sh
+curl -N -H 'Accept: text/event-stream' http://127.0.0.1:8080/api/v1/dlfs/watch/home
+```
+
+After `: ready`, create a file on the drive. Each event names an immediate
+child. A change inside a subdirectory reports a modification of that directory.
+List again after overflow or a reconnect. See [directory watches](docs/DLFS_DESIGN.md#directory-watches)
+for Java examples, identity routing and delivery guarantees.
+
 ### Host DLFS in a lattice application
 
 `DLFSApplication` is a `Regions` component over the complete hosted lattice root,
@@ -329,24 +359,21 @@ components for multiple owners. Local identity-to-owner and cross-region mapping
 remain `DLFSDriveManager` routing policy; the HTTP server owns no lattice or store
 lifecycle.
 
-A custom application can embed `DLFSRegion` at any correctly bound cursor.
-For a root application that stages files, explicitly supply a fork:
+A custom application can embed `DLFSRegion` in a region container of its own,
+which makes it over the container's cursor for its key.
+`new DLFSApplication(host, myKeyPair::signData)` uses a live region, so edits are
+immediately part of the host's working state. To stage files, register a fork of
+the application:
 
 ```java
-var files = DLFSRegion.connect(new IndexComponent<>(host.cursor()).path(Keywords.FS), store,
-    myKeyPair::signData, Utils::getCurrentTimestampCell);
-var staged = files.fork();
-var app = host.addApplication(new DLFSApplication(host, Keywords.FS, staged));
+var app = host.addApplication(new DLFSApplication(host, myKeyPair::signData).fork());
 ```
 
-`app.dlfs()` is the exact registered component. Its incoming merges and local
-edits use the same working state. The application did not make it, so its maker
-publishes it with `staged.sync()`; `app.sync()` does not. Multiple applications may
-explicitly register the same component. The default
-`new DLFSApplication(host, myKeyPair::signData)` instead uses a live region, so edits
-are immediately part of the host's working state. Without a signer,
-`new DLFSApplication(host)` is a relay: it can accept existing signed envelopes,
-but cannot write or author a combination that requires a new signature.
+Incoming merges and local edits share the fork's working state, and nothing
+reaches the host until `app.sync()`. Another application on the same host that
+uses the files views `:fs` (`Regions.view`) rather than merging it. Without a
+signer, `new DLFSApplication(host)` is a relay: it can accept existing signed
+envelopes, but cannot write or author a combination that requires a new signature.
 
 Ownership, signing and clocks are explicit DLFS policies; a host or application
 `LatticeContext` does not grant signing authority. The standard owner key is an
@@ -360,7 +387,10 @@ safe for concurrent use and retries during atomic updates.
 
 A directly connected region is a lightweight view. Syncing its fork updates
 only its destination subtree. Host persistence remains a separate operation.
-Pass `null` for the store when incremental blob checkpointing is unnecessary.
+For [large files](docs/DLFS_DESIGN.md#large-files-and-working-memory), supply
+an Etch store or `host::persist` and stream with `drive.resolve(path).write(input)`.
+Periodic checkpoints let the JVM reclaim saved blob branches while the write
+is still in progress. Passing `null` keeps the entire blob in memory.
 
 The application does not own or close its root or store. Owner components are cheap
 views and are not retained globally; long-lived services keep the `DLFSDrives`
@@ -368,24 +398,34 @@ components they route, which also retains their cached NIO views. Isolated work 
 `app.drives(owner).fork()` or `app.drives(owner).drive(name).fork()` and explicitly
 syncs the temporary component when its changes should merge back.
 
-Large channel writes checkpoint blob data through the host `AStore` every 16 MiB.
-The component hierarchy supplies that store to the same `DLFSLocal` implementation
-used by lower-level cursor embedders. This replaces eligible direct references with
+For a private batch that can also produce a signed snapshot, use
+`DLFSRegion.draftDrives(owner)`. The draft retains the region's clock, blob
+persister and signing policy. File edits and drive operations stay unsigned.
+
+```java
+var draft = app.dlfs().draftDrives(myKeyPair.getAccountKey());
+var home = draft.component().getOrCreateDrive("home").fileSystem();
+Files.writeString(home.getPath("/example.txt"), "hello");
+var snapshot = draft.signedValue(); // optional, leaves the region unchanged
+draft.sync();                       // publish into the region
+```
+
+Syncing a file system or the drive collection leaves the batch private.
+Wrapper sync reuses the snapshot's signature if the reconciled payload is
+unchanged and the signer remains authorised.
+
+Each channel checkpoints blob data through the host `AStore` every 1 MiB written.
+Appends and overwrites count toward the same interval, even across seeks.
+The component hierarchy supplies that store to each drive's file system. This replaces eligible direct references with
 store-backed soft references, but does not sync the cursor or choose retained GC
 roots; those remain application policy. `fork()` on a region, drive collection or
 drive creates a temporary component which keeps the same store and only merges
 logical changes when explicitly synced.
 
-Lower-level embedders that deliberately open a drive from a cursor
-instead of the component hierarchy must supply the host store explicitly:
-
-```java
-DLFSLocal drive = DLFS.connect(drivesCursor, driveName, store);
-```
-
-The store is not owned or closed by the filesystem. It should be the same store
-used to publish the containing lattice root. The two-argument cursor overload has
-no physical persistence policy and therefore keeps file data on heap.
+A drive in a lattice is always opened through its owner, `DLFSDrives`
+(`createDrive`, `drive`), which supplies its store; there is no way to open one from a
+bare cursor. The store is not owned or closed by the filesystem. It should be the same
+store used to publish the containing lattice root.
 
 `DLFSDriveManager` remains the service-facing local routing and mapping layer. It
 can manage explicitly detached per-identity drives, or route identities to multiple
@@ -407,6 +447,10 @@ root recognise the same working drive; atomic moves are supported within that
 drive. Cross-drive moves copy first and remove the source only if it still matches
 the copied snapshot. A concurrent source edit leaves both versions and reports an
 error. `ATOMIC_MOVE` across independent drives is rejected.
+
+Opening a file with `SYNC`, `DSYNC` or `DELETE_ON_CLOSE` throws
+`UnsupportedOperationException`. Opening a missing file for writing needs `CREATE`
+or `CREATE_NEW`.
 
 Nodes have an optional content modification time (`mtime`) independent of their
 application-controlled merge clock. NIO `COPY_ATTRIBUTES` and moves preserve

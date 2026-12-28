@@ -2,16 +2,20 @@ package convex.db.lattice;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
+import convex.core.data.AMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Index;
 import convex.core.data.Vectors;
+import convex.core.data.prim.AInteger;
+import convex.core.data.prim.CVMBool;
+import convex.core.data.prim.CVMDouble;
 import convex.core.data.prim.CVMLong;
-import convex.db.calcite.ConvexColumnType;
 import convex.lattice.ALatticeComponent;
 import convex.lattice.cursor.AForkableCursor;
 
@@ -181,9 +185,13 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	 * @param schema Column definitions
 	 * @param version Format version
 	 */
-	public record Binding(AVector<AVector<ACell>> schema, long version) {
+	public record Binding(AVector<AVector<ACell>> schema, long version) implements TableView.Binding {
+
+		@Override
+		public List<Integer> primaryKey() { return List.of(0); }
 
 		/** The column names, in column order. */
+		@Override
 		public String[] columnNames() {
 			String[] result = new String[(int) schema.count()];
 			for (int i = 0; i < result.length; i++) {
@@ -193,13 +201,25 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 		}
 
 		/** The column types, with precision and scale, in column order. */
-		public ConvexColumnType[] columnTypes() {
-			ConvexColumnType[] result = new ConvexColumnType[(int) schema.count()];
+		@Override
+		public TableView.ColumnType[] columnTypes() {
+			TableView.ColumnType[] result = new TableView.ColumnType[(int) schema.count()];
 			for (int i = 0; i < result.length; i++) {
-				result[i] = ConvexColumnType.fromSchema(schema.get(i), (int) version);
+				result[i] = columnType(schema.get(i), version);
 			}
 			return result;
 		}
+	}
+
+	private record Column(String typeName, int precision, int scale) implements TableView.ColumnType {}
+
+	/** Logical type of one stored column definition, independent of its JDBC presentation. */
+	public static TableView.ColumnType columnType(AVector<ACell> column, long version) {
+		if (!isSupportedVersion(version)) throw new IllegalArgumentException("Unsupported table format version " + version);
+		String name = column.count() < 2 || column.get(1) == null ? "ANY" : column.get(1).toString();
+		int precision = column.count() > 2 && column.get(2) instanceof CVMLong p ? (int) p.longValue() : -1;
+		int scale = column.count() > 3 && column.get(3) instanceof CVMLong s ? (int) s.longValue() : -1;
+		return new Column(name, precision, scale);
 	}
 
 	/**
@@ -207,11 +227,81 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	 *
 	 * @return Schema and version, or null if the table is absent or dropped
 	 */
-	@SuppressWarnings("unchecked")
 	public Binding getBinding() {
-		AVector<ACell> state = cursor().getOrDefault(null);
+		return binding(cursor().getOrDefault(null));
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Binding binding(AVector<ACell> state) {
 		if (!isLiveState(state)) return null;
 		return new Binding((AVector<AVector<ACell>>) state.get(POS_SCHEMA), getVersion(state));
+	}
+
+	/** Capture the definition and rows together, even if the live cursor changes during a scan. */
+	@SuppressWarnings("unchecked")
+	TableView view(AString name) {
+		AVector<ACell> state = cursor().getOrDefault(null);
+		Binding binding = binding(state);
+		if (binding == null) return null;
+		SQLSchema.checkVersion(name, binding.version());
+		return new ReadView(binding, (Index<ABlob, AVector<ACell>>) state.get(POS_ROWS), getLiveCount(state));
+	}
+
+	// CAD039 version 0. Check at the local write and logical read boundaries.
+	// Merging and native access to the original cells must stay lossless.
+	private static AVector<ACell> checked(TableView.ColumnType[] types, ABlob key, AVector<ACell> values) {
+		if (values == null || types.length == 0 || values.count() != types.length) {
+			throw new InvalidRowException("Expected a row of " + types.length + " columns");
+		}
+		if (key == null || !key.equals(SQLSchema.toKey(values.get(0)))) {
+			throw new InvalidRowException("Row primary key does not match its index key");
+		}
+		for (int i = 0; i < types.length; i++) {
+			ACell value = values.get(i);
+			if (value == null) continue;
+			String type = types[i].typeName();
+			boolean valid = switch (type) {
+				case "ANY" -> true;
+				case "BIGINT" -> value instanceof AInteger;
+				case "INTEGER", "TIMESTAMP" -> {
+					if (value instanceof AInteger n && !n.isLong()) {
+						throw new InvalidRowException(type + " out of range in column " + (i + 1), true);
+					}
+					yield value instanceof AInteger;
+				}
+				case "DOUBLE", "DECIMAL" -> value instanceof CVMDouble;
+				case "CHAR", "VARCHAR" -> value instanceof AString;
+				case "BOOLEAN" -> value instanceof CVMBool;
+				case "VARBINARY", "BLOB" -> value instanceof ABlob;
+				case "JSON" -> value instanceof AMap || value instanceof AString;
+				default -> false;
+			};
+			if (!valid) throw new InvalidRowException("Expected " + type + " in column " + (i + 1));
+		}
+		return values;
+	}
+
+	private record ReadView(SQLTable.Binding definition, Index<ABlob, AVector<ACell>> rows, long count)
+			implements TableView.Keyed {
+		@Override public SQLTable.Binding getBinding() { return definition; }
+		@Override public long getRowCount() { return count; }
+
+		@Override
+		public void forEachRow(Consumer<AVector<ACell>> action) {
+			if (rows == null) return;
+			var types = definition.columnTypes();
+			rows.forEach((key, row) -> {
+				if (SQLRow.isLive(row)) action.accept(checked(types, key, SQLRow.getValues(row)));
+			});
+		}
+
+		@Override
+		public AVector<ACell> selectByKey(ACell key) {
+			var values = SQLSchema.lookup(rows, key);
+			if (values == null) return null;
+			checked(definition.columnTypes(), SQLSchema.toKey(key), values);
+			return key.equals(values.get(0)) ? values : null;
+		}
 	}
 
 	/**
@@ -256,18 +346,10 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	}
 
 	/**
-	 * Gets the number of live (non-tombstone) rows. O(1).
+	 * Gets the number of live (non-tombstone) rows. O(1) for entries with a stored count.
 	 */
 	public long getRowCount() {
-		AVector<ACell> state = cursor().getOrDefault(null);
-		if (state == null) return 0;
-		if (state.count() <= POS_LIVE_COUNT) {
-			// Legacy state vector without liveCount — fall back to Index.count()
-			Index<ABlob, AVector<ACell>> rows = getRows();
-			return (rows != null) ? rows.count() : 0;
-		}
-		CVMLong lc = (CVMLong) state.get(POS_LIVE_COUNT);
-		return (lc != null) ? lc.longValue() : 0;
+		return getLiveCount(cursor().getOrDefault(null));
 	}
 
 	// ========== Mutation Methods ==========
@@ -370,10 +452,18 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 				}
 			}
 			long liveCount = getLiveCount(state);
+			var types = binding(state).columnTypes();
 			for (Row row : rows) {
+				checked(types, row.key(), row.values());
 				// Count the rows this write makes live
 				AVector<ACell> existing = index.get(row.key());
-				if (existing == null || !SQLRow.isLive(existing)) liveCount++;
+				if (!SQLRow.isLive(existing)) {
+					liveCount++;
+				} else if (!row.values().get(0).equals(SQLRow.getValues(existing).get(0))) {
+					// An upsert may replace only the same logical key.
+					taken[0] = row;
+					return state;
+				}
 				index = index.assoc(row.key(), SQLRow.create(row.values(), timestamp));
 			}
 			written[0] = rows.size();
@@ -391,16 +481,27 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	 * @param timestamp Deletion timestamp
 	 * @return true if a live row was deleted
 	 */
-	@SuppressWarnings("unchecked")
 	public boolean deleteRow(ABlob key, CVMLong timestamp) {
+		return deleteRow(key, timestamp, null);
+	}
+
+	/** Check the logical key inside the same atomic operation that installs the tombstone. */
+	boolean deleteByKey(ABlob key, ACell primaryKey) {
+		return deleteRow(key, clock.get(), primaryKey);
+	}
+
+	@SuppressWarnings("unchecked")
+	private boolean deleteRow(ABlob key, CVMLong timestamp, ACell primaryKey) {
 		boolean[] result = new boolean[1];
 		cursor().updateAndGet(state -> {
+			result[0] = false;
 			if (state == null || state.get(POS_SCHEMA) == null) return state;
 			requireSupportedVersion(state);
 			Index<ABlob, AVector<ACell>> rows = (Index<ABlob, AVector<ACell>>) state.get(POS_ROWS);
 			if (rows == null) return state;
 			AVector<ACell> row = rows.get(key);
 			if (row == null || !SQLRow.isLive(row)) return state;
+			if (primaryKey != null && !primaryKey.equals(SQLRow.getValues(row).get(0))) return state;
 			rows = rows.assoc(key, SQLRow.createTombstone(timestamp));
 			long liveCount = getLiveCount(state) - 1;
 			result[0] = true;
@@ -434,13 +535,18 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 		}
 	}
 
-	/**
-	 * Extracts the live count from a state vector, handling legacy format.
-	 */
+	/** The stored count when representable as a long, absent in legacy entries. */
+	static CVMLong storedLiveCount(AVector<ACell> state) {
+		if (state.count() <= POS_LIVE_COUNT) return null;
+		return state.get(POS_LIVE_COUNT) instanceof AInteger count ? count.ensureLong() : null;
+	}
+
+	/** CAD039 requires counting live rows when the entry omits the count. */
+	@SuppressWarnings("unchecked")
 	static long getLiveCount(AVector<ACell> state) {
-		if (state == null || state.count() <= POS_LIVE_COUNT) return 0;
-		CVMLong lc = (CVMLong) state.get(POS_LIVE_COUNT);
-		return (lc != null) ? lc.longValue() : 0;
+		if (state == null) return 0;
+		CVMLong count = storedLiveCount(state);
+		return count != null ? count.longValue() : computeLiveCount((Index<ABlob, AVector<ACell>>) state.get(POS_ROWS));
 	}
 
 	/**

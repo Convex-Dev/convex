@@ -88,6 +88,8 @@ public class Etch {
 	private boolean requiresOpenTransition;
 	private boolean closeStarted;
 	private Runnable shutdownHook;
+	/** Set only by createTempEtch, before the instance is published */
+	private boolean temporary;
 
 	private EtchStore store;
 
@@ -212,19 +214,20 @@ public class Etch {
 	/** Test-only construction around a deterministic mapper. */
 	Etch(AFileMapper mapper, String fileName, EtchFileCipher dataCipher,
 			EtchFileCipher indexCipher) {
-		this(mapper, fileName, null, dataCipher, indexCipher, false);
+		this(mapper, fileName, null, dataCipher, indexCipher, false, null);
 	}
 
 	/**
-	 * Test-only construction around a deterministic mapper and an optional header
-	 * that the caller initialises. Without a header the index starts at byte 0.
+	 * Test-only construction around a deterministic mapper, an optional header
+	 * and an optional configuration. Without a header the index starts at byte 0.
+	 * A v3 header is treated as an opened file: the first change commits OPEN.
 	 */
 	Etch(AFileMapper mapper, String fileName, AEtchHeader header, EtchFileCipher dataCipher,
-			EtchFileCipher indexCipher, boolean buildChains) {
+			EtchFileCipher indexCipher, boolean buildChains, EtchConfig config) {
 		this.file = null;
 		this.fileName = fileName;
 		this.data = null;
-		this.config = null;
+		this.config = config;
 		this.header = header;
 		this.version = (header == null) ? 0 : header.version();
 		this.indexStart = (header == null) ? 0L : header.indexStart();
@@ -233,6 +236,7 @@ public class Etch {
 		this.indexCipher = indexCipher;
 		this.buildChains = buildChains;
 		this.shutdownHook = null;
+		this.requiresOpenTransition = header instanceof EtchV3Header;
 	}
 
 	/**
@@ -262,7 +266,9 @@ public class Etch {
 
 	/**
 	 * Create an Etch instance using a temporary file with a specific file prefix.
-	 * 
+	 * The file, and the files garbage collection creates beside it, are deleted
+	 * when the JVM exits.
+	 *
 	 * @param prefix temporary file prefix to use
 	 * @return The new Etch instance
 	 * @throws IOException If an IO error occurs
@@ -271,12 +277,16 @@ public class Etch {
 		File data = File.createTempFile(prefix + "-", null);
 		if (Constants.ETCH_DELETE_TEMP_ON_EXIT)
 			data.deleteOnExit();
-		return new Etch(data);
+		Etch etch = new Etch(data);
+		etch.temporary = Constants.ETCH_DELETE_TEMP_ON_EXIT;
+		return etch;
 	}
 
 	/**
 	 * Create an Etch instance using a temporary file and compiled configuration.
-	 * 
+	 * The file, and the files garbage collection creates beside it, are deleted
+	 * when the JVM exits.
+	 *
 	 * @param prefix temporary file prefix to use
 	 * @param config compiled Etch configuration
 	 * @return The new Etch instance
@@ -289,7 +299,9 @@ public class Etch {
 		if (Constants.ETCH_DELETE_TEMP_ON_EXIT)
 			data.deleteOnExit();
 		try {
-			return new Etch(data, config);
+			Etch etch = new Etch(data, config);
+			etch.temporary = Constants.ETCH_DELETE_TEMP_ON_EXIT;
+			return etch;
 		} catch (IOException | RuntimeException | Error e) {
 			if (!data.delete())
 				data.deleteOnExit();
@@ -1225,6 +1237,11 @@ public class Etch {
 
 	public File getFile() {
 		return file;
+	}
+
+	/** @return whether this file, and every file collection creates beside it, is deleted on exit */
+	boolean isTemporary() {
+		return temporary;
 	}
 
 	public String getFileName() {

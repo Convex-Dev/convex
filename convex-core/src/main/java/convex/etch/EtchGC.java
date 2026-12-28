@@ -49,6 +49,8 @@ final class EtchGC {
 
 	private volatile State state;
 	private File baseFile;
+	/** A temporary store's files all go when the JVM exits, as its first file does */
+	private final boolean temporary;
 	// Lifecycle operations take operations, then writes (if needed), then roots.
 	// Cancellation holds operations/roots but allows ordinary persists to proceed.
 	private final ReentrantLock operations=new ReentrantLock();
@@ -69,6 +71,13 @@ final class EtchGC {
 	EtchGC(EtchStore initial) {
 		state=new State(initial,new EtchStore[] {initial},null,false);
 		baseFile=initial.getFile();
+		temporary=initial.getEtch().isTemporary();
+	}
+
+	/** Registers a file created beside a temporary store's first file for deletion on exit */
+	private File created(File file) {
+		if (temporary) file.deleteOnExit();
+		return file;
 	}
 
 	File getBaseFile() { return baseFile; }
@@ -127,7 +136,7 @@ final class EtchGC {
 					if (i>=100) throw new IllegalStateException("Too many stale GC target files: "+base);
 					file=new File(base+i);
 				}
-				Etch target=Etch.create(file,store.getConfig());
+				Etch target=Etch.create(created(file),store.getConfig());
 				try {
 					target.setStore(store);
 					target.setRootHash(store.getEtch().getRootHash());
@@ -378,7 +387,7 @@ final class EtchGC {
 				// An export may retain the cancelled file beyond further collections.
 				// Mark it before retiring it so a crash never resurrects its garbage.
 				File file=target.getFile();
-				EtchUtils.writeMetadata(new File(file.getPath()+".gc-defunct").toPath(),"rolled back by cancelGC\n");
+				EtchUtils.writeMetadata(created(new File(file.getPath()+".gc-defunct")).toPath(),"rolled back by cancelGC\n");
 				state=new State(store,s.views,null,false);
 				sweepComplete=false;
 				retire(target,true);
@@ -405,9 +414,10 @@ final class EtchGC {
 					store.getEtch().flush();
 					Files.createLink(backup,store.getFile().toPath());
 				}
-				Path tomb=new File(store.getFile().getCanonicalPath()+".gc-defunct").toPath();
+				Path tomb=created(new File(store.getFile().getCanonicalPath()+".gc-defunct")).toPath();
 				try {
 					EtchUtils.writeMetadata(tomb,"superseded by "+target.getFile().getName()+"\n");
+					created(EtchUtils.markerFile(baseFile));
 					EtchUtils.writeMarker(baseFile,target.getFile());
 				} catch (IOException e) {
 					try { Files.deleteIfExists(tomb); } catch (IOException cleanup) { e.addSuppressed(cleanup); }

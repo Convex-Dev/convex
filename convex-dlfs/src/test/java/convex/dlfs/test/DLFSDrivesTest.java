@@ -2,12 +2,16 @@ package convex.dlfs.test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
 import org.junit.jupiter.api.Test;
@@ -21,10 +25,13 @@ import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.MemoryStore;
+import convex.dlfs.DLFSDrive;
 import convex.dlfs.DLFSDrives;
 import convex.lattice.LatticeHost;
+import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.Root;
 import convex.lattice.fs.DLFSNode;
+import convex.test.lattice.ComponentChecks;
 
 public class DLFSDrivesTest {
 
@@ -36,7 +43,7 @@ public class DLFSDrivesTest {
 		assertNotNull(drive);
 		Files.writeString(drive.fileSystem().getPath("/hello.txt"),"preserved");
 		var oldPath=drive.fileSystem().getPath("/hello.txt");
-		var before=drives.cursor().get();
+		var before=drives.value();
 		time.set(CVMLong.create(200));
 		assertSame(drive,drives.getOrCreateDrive("home",0));
 		assertNull(drives.createDrive("home"));
@@ -49,38 +56,38 @@ public class DLFSDrivesTest {
 		var reopened=drives.getOrCreateDrive("home",1);
 		assertNotSame(drive,reopened);
 		assertEquals("preserved",Files.readString(reopened.fileSystem().getPath("/hello.txt")));
-		assertSame(before,drives.cursor().get(),"opening must not change any lattice state");
+		assertSame(before,drives.value(),"opening must not change any lattice state");
 	}
 
 	@Test
 	public void testInvalidAndMalformedEntriesPreserved() {
-		var drives=DLFSDrives.create();
 		var malformed=Vectors.<ACell>of(CVMLong.ONE);
-		drives.cursor().set(Maps.of(Strings.create("broken"),malformed));
-		var before=drives.cursor().get();
+		var drives=DLFSDrives.wrap(Cursors.root(Maps.of(Strings.create("broken"),malformed)));
+		var before=drives.value();
 		assertNull(drives.getOrCreateDrive(null));
 		assertNull(drives.getOrCreateDrive("../invalid"));
 		assertNull(drives.getOrCreateDrive("broken"));
 		assertNull(drives.getOrCreateDrive("absent",0));
 		assertNull(drives.getOrCreateDrive("absent",-1));
-		assertSame(before,drives.cursor().get());
+		assertSame(before,drives.value());
 	}
 
 	@Test
 	public void testRecreateUsesExactClockAndPreservesLocalTie() throws Exception {
 		var time=CVMLong.create(100);
-		var drives=DLFSDrives.create(() -> time);
+		var stored=Cursors.root(DLFSDrives.LATTICE.zero());
+		var drives=DLFSDrives.wrap(stored,() -> time);
 		var old=drives.getOrCreateDrive("home",1);
 		Files.writeString(old.fileSystem().getPath("/old.txt"),"deleted");
 		assertTrue(drives.deleteDrive("home"));
 		assertFalse(old.isOpen());
-		var tombstone=drives.cursor().get();
+		var tombstone=drives.value();
 		var recreated=drives.getOrCreateDrive("home",1);
 		assertNotNull(recreated);
 		assertNotSame(old,recreated);
 		assertFalse(Files.exists(recreated.fileSystem().getPath("/old.txt")));
-		assertEquals(time,DLFSNode.getUTime(recreated.cursor().get()));
-		drives.cursor().updateAndGet(own->DLFSDrives.LATTICE.merge(own,tombstone));
+		assertEquals(time,DLFSNode.getUTime(recreated.root()));
+		stored.updateAndGet(own->DLFSDrives.LATTICE.merge(own,tombstone));
 		assertEquals(DLFSDrives.DriveStatus.LIVE,drives.driveStatus("home"));
 	}
 
@@ -100,7 +107,7 @@ public class DLFSDrivesTest {
 			var time=CVMLong.create(123);
 			var drives=DLFSDrives.connect(host.cursor(),host.store(),() -> time);
 			var drive=drives.getOrCreateDrive("home");
-			assertEquals(time,DLFSNode.getUTime(drive.cursor().get()));
+			assertEquals(time,DLFSNode.getUTime(drive.root()));
 		}
 	}
 
@@ -156,6 +163,84 @@ public class DLFSDrivesTest {
 		var drives=DLFSDrives.wrap(cursor,() -> time);
 		assertNull(drives.getOrCreateDrive("home"));
 		assertEquals(DLFSDrives.DriveStatus.DELETED,drives.driveStatus("home"));
+	}
+
+	@Test
+	public void aDriveCreatedAgainBeforeADeletionClosesItsViewStaysOpen() throws Exception {
+		var time=CVMLong.create(100);
+		var drives=new AtomicReference<DLFSDrives>();
+		var recreated=new AtomicReference<DLFSDrive>();
+		var armed=new AtomicBoolean();
+		var cursor=new Root<AHashMap<AString,AVector<ACell>>>(Maps.empty()) {
+			@Override
+			public AHashMap<AString,AVector<ACell>> getAndUpdate(
+					UnaryOperator<AHashMap<AString,AVector<ACell>>> update) {
+				var previous=super.getAndUpdate(update);
+				// The drive is created again and opened after the deletion commits, before it closes the cached view
+				if (armed.compareAndSet(true,false)) recreated.set(drives.get().getOrCreateDrive("home"));
+				return previous;
+			}
+		};
+		drives.set(DLFSDrives.wrap(cursor,() -> time));
+		var old=drives.get().getOrCreateDrive("home");
+		Files.writeString(old.fileSystem().getPath("/old.txt"),"deleted");
+		armed.set(true);
+
+		assertTrue(drives.get().deleteDrive("home"));
+		assertNotNull(recreated.get());
+		assertTrue(recreated.get().isOpen(),"the deletion must not close the view of the drive created again");
+		assertSame(recreated.get(),drives.get().drive("home"));
+		// A view is bound to the name, so it shows the drive created again
+		assertFalse(Files.exists(recreated.get().fileSystem().getPath("/old.txt")));
+	}
+
+	@Test
+	public void aDriveDeletedWhileBeingOpenedIsNotOpened() {
+		var time=CVMLong.create(100);
+		var drives=new AtomicReference<DLFSDrives>();
+		var armed=new AtomicBoolean();
+		var cursor=new Root<AHashMap<AString,AVector<ACell>>>(Maps.empty()) {
+			@Override
+			public AHashMap<AString,AVector<ACell>> get() {
+				var value=super.get();
+				// The drive is deleted after opening has checked it is live
+				if (armed.compareAndSet(true,false)) assertTrue(drives.get().deleteDrive("home"));
+				return value;
+			}
+		};
+		drives.set(DLFSDrives.wrap(cursor,() -> time));
+		assertNotNull(drives.get().createDrive("home"));
+		armed.set(true);
+
+		assertNull(drives.get().drive("home"));
+		assertFalse(armed.get());
+		assertEquals(DLFSDrives.DriveStatus.DELETED,drives.get().driveStatus("home"));
+		assertNull(drives.get().drive("home"));
+	}
+
+	@Test
+	public void drivesKeepsTheComponentReconcileRules() {
+		var drives=DLFSDrives.create(() -> CVMLong.create(100));
+		AHashMap<AString,AVector<ACell>> none=Maps.empty();
+		assertNull(ComponentChecks.checkConcurrentEdits(drives,none,
+			d -> d.createDrive("a"),d -> d.createDrive("b")));
+	}
+
+	@Test
+	public void driveKeepsTheComponentReconcileRules() {
+		var drive=DLFSDrives.create(() -> CVMLong.create(100)).createDrive("home");
+		assertNull(ComponentChecks.checkConcurrentEdits(drive,drive.value(),writes("/a.txt","a"),writes("/b.txt","b")));
+	}
+
+	/** An edit writing a file in a drive. */
+	private static Consumer<DLFSDrive> writes(String path,String text) {
+		return drive -> {
+			try {
+				Files.writeString(drive.fileSystem().getPath(path),text);
+			} catch (IOException e) {
+				throw new UncheckedIOException(e);
+			}
+		};
 	}
 
 	/** Forces two updates to prepare from the same input, exercising the CAS retry. */

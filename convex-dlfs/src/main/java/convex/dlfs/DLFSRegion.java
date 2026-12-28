@@ -6,16 +6,21 @@ import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import convex.auth.did.DID;
+import convex.core.cvm.Address;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.SignedData;
+import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
+import convex.lattice.LatticeContext;
 import convex.lattice.OwnedMap;
+import convex.lattice.SignedWrapper;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.fs.DLFSLattice;
@@ -28,8 +33,8 @@ import convex.lattice.generic.OwnerMapLattice;
  *
  * <p>The owner rule is shared by incoming delivery, local writes and fork
  * reconciliation. A signer is a capability, not authority: its result must pass
- * that rule. Without a signer this region relays existing envelopes and retains
- * its established value when combining payloads would require a new signature.
+ * that rule. If a new signature is unavailable, delivery keeps the established
+ * envelope and a fork needing that signature cannot publish.
  * Indirect owner identities require an explicit verifier.</p>
  *
  * <p>Policy is bound at construction and retained by forks and transaction views.
@@ -62,7 +67,7 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 			Persister persister,DLFSLocation location,BiPredicate<ACell,AccountKey> verifier,
 			BiFunction<ACell,AHashMap<AString,AVector<ACell>>,SignedData<AHashMap<AString,AVector<ACell>>>> signer,
 			Supplier<CVMLong> clock,DLFSLattice files) {
-		super(OwnerMapLattice.create(MapLattice.create(files),verifier),cursor);
+		super(cursor,MapLattice.create(files),verifier,DLFSDrives.reconciliation(files));
 		this.persister=persister;
 		this.location=Objects.requireNonNull(location);
 		this.clock=Objects.requireNonNull(clock);
@@ -96,10 +101,50 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 		return new DLFSRegion(cursor,persister,DLFSLocation.at(cursor),verifier,signer,clock,maxFutureSkew);
 	}
 
+	// Do not invent DIDs for application-specific owner keys.
+	private static AString ownerDID(ACell owner) {
+		if (owner instanceof AString did) return DID.isCanonicalBase(did)?did:null;
+		if (owner instanceof Address address) return Strings.create("did:convex:"+address.longValue());
+		AccountKey key=LatticeContext.ownerAccountKey(owner);
+		return key==null?null:DID.forKey(key);
+	}
+
 	/** Opens an unsigned drive-map view through this region's one signing boundary. */
 	public DLFSDrives drives(ACell owner) {
-		var drivesCursor=authoringCursor(owner,value -> signer==null?null:signer.apply(owner,value));
-		return new DLFSDrives(drivesCursor,persister,location.child(owner),clock,files);
+		return drives(owner,value -> signer==null?null:signer.apply(owner,value));
+	}
+
+	/**
+	 * Open this owner's live registry with a signer scoped to the returned view.
+	 * All live views share the region's location and verifier. The region itself
+	 * retains its original signing policy, including when it only receives updates.
+	 */
+	public DLFSDrives drives(ACell owner,
+			Function<AHashMap<AString,AVector<ACell>>,SignedData<AHashMap<AString,AVector<ACell>>>> author) {
+		var drivesCursor=authoringCursor(owner,author);
+		return new DLFSDrives(drivesCursor,persister,location.child(owner),ownerDID(owner),clock,files,payloadReconciler);
+	}
+
+	/** Capture all owner envelopes together, without reopening or signing individual drives. */
+	@Override public DLFSRegion snapshot() { return rebind(storage.snapshot()); }
+
+	/**
+	 * Opens a private batch of edits to one owner's drives. File and registry
+	 * operations stay unsigned. The wrapper can sign a private snapshot on request
+	 * or publish the reconciled registry into this region on sync.
+	 */
+	public SignedWrapper<AHashMap<AString,AVector<ACell>>,DLFSDrives> draftDrives(ACell owner) {
+		return draftDrives(owner,value -> signer==null?null:signer.apply(owner,value));
+	}
+
+	/**
+	 * Open an independent unsigned draft with its own candidate signer. Only
+	 * requesting a signature or publishing the wrapper can invoke the signer.
+	 */
+	public SignedWrapper<AHashMap<AString,AVector<ACell>>,DLFSDrives> draftDrives(ACell owner,
+			Function<AHashMap<AString,AVector<ACell>>,SignedData<AHashMap<AString,AVector<ACell>>>> author) {
+		return draft(owner,author,
+			cursor -> new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),ownerDID(owner),clock,files,payloadReconciler));
 	}
 
 	/** Creates isolated working state with the same ownership and authoring policy. */
@@ -109,7 +154,7 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 
 	private DLFSRegion(DLFSRegion source,
 			AForkableCursor<AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>>> cursor) {
-		super(source.getLattice(),cursor);
+		super(source.getLattice(),cursor,source.payloadReconciler);
 		persister=source.persister;
 		location=DLFSLocation.at(cursor);
 		clock=source.clock;
@@ -122,11 +167,8 @@ public final class DLFSRegion extends OwnedMap<ACell,AHashMap<AString,AVector<AC
 		return new DLFSRegion(this,cursor);
 	}
 
-	/** Both delivery and publication can author a synthesised value when authorised. */
 	@Override
-	protected AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>> mergeValues(
-			AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>> own,
-			AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>> other) {
-		return signer==null?super.mergeValues(own,other):getLattice().mergeAndSign(own,other,signer);
+	protected BiFunction<ACell,AHashMap<AString,AVector<ACell>>,SignedData<AHashMap<AString,AVector<ACell>>>> signer() {
+		return signer;
 	}
 }

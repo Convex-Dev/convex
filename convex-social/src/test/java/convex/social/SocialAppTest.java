@@ -22,6 +22,7 @@ import convex.core.data.Format;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
+import convex.core.data.Ref;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
@@ -29,9 +30,11 @@ import convex.core.util.Utils;
 import convex.lattice.Lattice;
 import convex.lattice.LatticeContext;
 import convex.lattice.Regions;
+import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.generic.KeyedLattice;
 import convex.lattice.generic.OwnerMapLattice;
+import convex.test.lattice.ComponentChecks;
 
 /**
  * Tests for the cursor-based Social application API.
@@ -43,21 +46,21 @@ public class SocialAppTest {
 		var source=Social.create(owner);
 		var post=source.user(owner.getAccountKey()).feed().post("incoming");
 		var did=DID.forKey(owner.getAccountKey());
-		var signed=source.cursor().get().get(did);
+		var signed=source.value().get(did);
 		for (boolean whole:new boolean[]{false,true}) {
 			var destination=Social.create(owner);
 			var working=destination.fork();
-			if (whole) working.mergeAt(source.cursor().get());
+			if (whole) working.mergeAt(source.value());
 			else working.mergeAt(signed,did);
 			assertNotNull(working.user(owner.getAccountKey()).feed().getPost(post));
 			assertNull(destination.user(owner.getAccountKey()).feed().getPost(post));
-			var before=working.cursor().get();
+			var before=working.value();
 			working.mergeAt(signed,DID.forKey(other.getAccountKey()));
 			working.mergeAt(Maps.of(DID.forKey(other.getAccountKey()),signed));
 			working.mergeAt(CVMLong.ONE);
 			working.mergeAt(signed.getValue(),did);
 			working.mergeAt(Maps.empty(),did,convex.core.cvm.Keywords.VALUE);
-			assertSame(before,working.cursor().get());
+			assertSame(before,working.value());
 			working.sync();
 			assertNotNull(destination.user(owner.getAccountKey()).feed().getPost(post));
 		}
@@ -70,9 +73,51 @@ public class SocialAppTest {
 		};
 	}
 
+	@Test void keepsTheComponentMergeRules() {
+		var alice=AKeyPair.createSeeded(825);
+		var bob=AKeyPair.createSeeded(826);
+		var aliceDid=DID.forKey(alice.getAccountKey());
+		var bobDid=DID.forKey(bob.getAccountKey());
+		var author=Social.create(wallet(alice,bob),() -> CVMLong.create(100));
+		var relay=Social.create(null,() -> CVMLong.create(100));
+		var first=withPost(alice,1000,"first");
+		var second=withPost(alice,2000,"second");
+		var bobs=withPost(bob,3000,"bob");
+		assertNull(ComponentChecks.checkCommutingDeliveries(author,first,bobs));
+		// The author signs the merge of an owner's divergent values; a relay keeps its own
+		assertNull(ComponentChecks.checkDeliveries(author,first,second));
+		assertNull(ComponentChecks.checkDeliveries(relay,first,second));
+
+		var signed=first.get(aliceDid);
+		ACell[] refused={
+			Maps.of(bobDid,signed),
+			Maps.of(aliceDid,bobs.get(bobDid)),
+			Maps.of(aliceDid,SignedData.create(alice.getAccountKey(),signed.getSignature(),Ref.get(Index.none()))),
+			Maps.of(aliceDid,alice.signData(CVMLong.ONE)),
+			CVMLong.ONE};
+		assertNull(ComponentChecks.checkRefusedDeliveries(author,first,refused));
+		assertNull(ComponentChecks.checkRefusedDeliveries(relay,first,refused));
+	}
+
+	/** The owner map an author holds after putting one post in the owner's feed. */
+	private static AHashMap<ACell,SignedData<Index<Keyword,ACell>>> withPost(AKeyPair owner,long timestamp,String text) {
+		var social=Social.create(wallet(owner),() -> CVMLong.create(100));
+		social.user(owner.getAccountKey()).feed().put(SocialPost.createKey(timestamp,0),SocialPost.createPost(text,timestamp));
+		return social.value();
+	}
+
 	/** An application at the root level over an in-memory root holding the lattice's zero. */
 	private static Regions testRoot(KeyedLattice lattice) {
 		return new Regions(Cursors.root(lattice.zero()));
+	}
+
+	/** Binds the application's social region: a did:key author for the key pair, or a relay without one. */
+	private static Social social(Regions application,AKeyPair kp) {
+		return application.create(Social.KEY_SOCIAL,
+			(AForkableCursor<AHashMap<ACell,SignedData<Index<Keyword,ACell>>>> region) -> (kp==null)
+				?Social.connect(region)
+				:Social.connect(region,DIDKeyAuthorizer.CONVEX,(owner,value) -> kp.signData(value),
+					Utils::getCurrentTimestampCell));
 	}
 
 	@Test
@@ -245,13 +290,13 @@ public class SocialAppTest {
 		});
 		assertEquals(Set.of(dave,bob,carol),follows.getActive());
 		assertEquals(2,signatures.get());
-		var before=social.cursor().get();
+		var before=social.value();
 		assertTrue(before.get(DID.forKey(alice.getAccountKey())).checkSignature());
 		assertThrows(IllegalStateException.class,() -> follows.execute(draft -> {
 			draft.unfollow(bob);
 			throw new IllegalStateException("Abort the edit");
 		}));
-		assertSame(before,social.cursor().get());
+		assertSame(before,social.value());
 		assertEquals(2,signatures.get());
 	}
 
@@ -265,7 +310,7 @@ public class SocialAppTest {
 		follows.follow(bobDid);
 		assertTrue(follows.isFollowing(bobDid));
 
-		SignedData<?> signed=social.cursor().get().get(DID.forKey(alice.getAccountKey()));
+		SignedData<?> signed=social.value().get(DID.forKey(alice.getAccountKey()));
 		SignedData<?> decoded=(SignedData<?>)CVMEncoder.INSTANCE.decodeMultiCell(
 			Format.encodeMultiCell(signed,true));
 		@SuppressWarnings("unchecked")
@@ -360,8 +405,8 @@ public class SocialAppTest {
 
 		assertEquals(1,signatures.get(),"Publication must retain the explicit signer");
 		assertEquals(3,live.user(key.getAccountKey()).feed().count());
-		assertEquals(live.cursor().get(),fork.cursor().get());
-		assertTrue(live.cursor().get().get(DID.forKey(key.getAccountKey())).checkSignature());
+		assertEquals(live.value(),fork.value());
+		assertTrue(live.value().get(DID.forKey(key.getAccountKey())).checkSignature());
 	}
 
 	@Test
@@ -379,7 +424,7 @@ public class SocialAppTest {
 		work.sync();
 
 		SignedData<Index<Keyword,ACell>> signed=
-			(SignedData<Index<Keyword,ACell>>)social.cursor().get().get(
+			(SignedData<Index<Keyword,ACell>>)social.value().get(
 				DID.forKey(alice.getAccountKey()));
 		SignedData<Index<Keyword,ACell>> decoded=
 			(SignedData<Index<Keyword,ACell>>)CVMEncoder.INSTANCE.decodeMultiCell(
@@ -395,11 +440,11 @@ public class SocialAppTest {
 	public void testConnectToRootCursor() {
 		AKeyPair kp = AKeyPair.generate();
 
-		// An application at the root declares :social and hands the region its cursor
+		// An application at the root declares :social and binds the region
 		KeyedLattice root = Lattice.ROOT.addLattice(Social.KEY_SOCIAL, Social.SOCIAL_LATTICE);
 		var application = testRoot(root);
 
-		Social social = Social.connect(application, kp);
+		Social social = social(application, kp);
 
 		Feed feed = social.user(kp.getAccountKey()).feed();
 		Blob key = feed.post("Connected post");
@@ -416,11 +461,11 @@ public class SocialAppTest {
 		KeyedLattice root = Lattice.ROOT.addLattice(Social.KEY_SOCIAL, Social.SOCIAL_LATTICE);
 		var application = testRoot(root);
 
-		Social social = Social.connect(application, kp);
+		Social social = social(application, kp);
 		social.user(kp.getAccountKey()).feed().post("Propagated");
 
 		// The application's root should have the data
-		ACell rootValue = application.cursor().get();
+		ACell rootValue = application.value();
 		assertNotNull(rootValue, "Root cursor should contain data after post");
 	}
 
@@ -429,7 +474,7 @@ public class SocialAppTest {
 		AKeyPair kp=AKeyPair.generate();
 		KeyedLattice lattice=Lattice.ROOT.addLattice(Social.KEY_SOCIAL,Social.SOCIAL_LATTICE);
 		var root=testRoot(lattice);
-		Social social=Social.connect(root);
+		Social social=social(root,null);
 
 		assertThrows(IllegalStateException.class,() -> social.user(kp.getAccountKey()).feed().post("No authority"));
 		assertEquals(0,social.user(kp.getAccountKey()).feed().count());
@@ -440,7 +485,7 @@ public class SocialAppTest {
 		AKeyPair kp=AKeyPair.generate();
 		KeyedLattice lattice=Lattice.ROOT.addLattice(Social.KEY_SOCIAL,Social.SOCIAL_LATTICE);
 		var root=testRoot(lattice);
-		Social social=Social.connect(root,kp);
+		Social social=social(root,kp);
 		Social fork=social.fork();
 		Feed forkFeed=fork.user(kp.getAccountKey()).feed();
 		forkFeed.post("Not yet synced");
@@ -471,18 +516,11 @@ public class SocialAppTest {
 	}
 
 	@Test
-	public void testCursorAccessors() {
+	public void testUserReportsItsOwner() {
 		AKeyPair kp = AKeyPair.generate();
 		Social social = Social.create(kp);
-
-		assertNotNull(social.cursor());
-
 		SocialUser user = social.user(kp.getAccountKey());
-		assertNotNull(user.cursor());
 		assertEquals(kp.getAccountKey(), user.getOwnerKey());
-
-		assertNotNull(user.feed().cursor());
-		assertNotNull(user.follows().cursor());
 	}
 
 	// ===== Adversarial: posting to another user's feed =====
@@ -632,7 +670,7 @@ public class SocialAppTest {
 		assertThrows(IllegalStateException.class,
 			()->social.user(bob.getAccountKey()).feed().post("Forged!"));
 
-		AHashMap<ACell, SignedData<Index<Keyword, ACell>>> ownerMap = social.cursor().get();
+		AHashMap<ACell, SignedData<Index<Keyword, ACell>>> ownerMap = social.value();
 		assertNull(ownerMap.get(DID.forKey(bob.getAccountKey())));
 	}
 }

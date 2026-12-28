@@ -39,9 +39,10 @@ import convex.net.impl.netty.NettyServer;
  * or give different propagators independent listeners. Registration grants
  * only eligibility for the application selector; it does not attach, start or
  * close a propagator. For lattice routing, the application must start the
- * authoritative node and its attached groups before opening this listener, then
- * close the listener before closing those groups. Closing is final: a closed
- * listener cannot be launched again.</p>
+ * authoritative node and its attached groups before opening this listener. At
+ * shutdown, call {@link #stopAccepting()}, close those groups so their final
+ * broadcasts can leave over established inbound sockets, then call {@link #close()}.
+ * Closing is final: a closed listener cannot be launched again.</p>
  *
  * <p>The listener takes no lock. Its owner launches and closes it, one after the
  * other. Network threads assign connections while the owner registers and revokes
@@ -66,6 +67,7 @@ public final class LatticeListener implements Closeable {
 	private boolean launchStarted;
 	private volatile boolean closed;
 	private volatile boolean running;
+	private volatile boolean accepting;
 
 	/**
 	 * Creates a TCP lattice listener. No propagator group is admitted until it
@@ -208,6 +210,7 @@ public final class LatticeListener implements Closeable {
 		requireNotLaunched("launch");
 		launchStarted=true;
 		if (port!=null && port<0) {
+			accepting=true;
 			running=true;
 			return;
 		}
@@ -217,11 +220,13 @@ public final class LatticeListener implements Closeable {
 		netty.setMaxClientConnections(config.getMaxConnections());
 		netty.setMaxMessageLength(config.getMaxMessageSize());
 		server=netty;
+		accepting=true;
 		try {
 			netty.launch();
 			port=netty.getPort();
 			running=true;
 		} catch (IOException | InterruptedException | RuntimeException | Error e) {
+			accepting=false;
 			server=null;
 			try {
 				netty.close();
@@ -241,7 +246,7 @@ public final class LatticeListener implements Closeable {
 
 	private IncomingHandler acceptConnection(AConnection connection) {
 		connections.add(connection);
-		if (closed) return null;
+		if (closed || !accepting) return null;
 		Function<AConnection,IncomingHandler> factory=connectionHandler;
 		return (factory==null) ? new SelectedHandler(connection) : factory.apply(connection);
 	}
@@ -256,6 +261,7 @@ public final class LatticeListener implements Closeable {
 
 		@Override public Predicate<Message> handle(Message message) {
 			if (target==null) {
+				if (!accepting) return reject(message,UNAVAILABLE_GROUP);
 				Selection selection=select(connection);
 				propagator=selection.propagator();
 				if (propagator==null) return reject(message,selection.rejection());
@@ -264,14 +270,14 @@ public final class LatticeListener implements Closeable {
 				} catch (Throwable e) {
 					Utils.checkRequestFailure(e);
 					// A group removed meanwhile turns connections away as it closes: no failure
-					if (!allowedPropagators.contains(propagator)) return reject(message,UNAVAILABLE_GROUP);
+					if (!accepting || !allowedPropagators.contains(propagator)) return reject(message,UNAVAILABLE_GROUP);
 					return containFailure(connection,propagator,e);
 				}
 				// A connection's messages arrive one at a time, so nothing else assigns it.
 				// Revoking the group removes it before collecting its sockets, so checking after
 				// assigning turns the connection away here, or revocation releases it.
 				assignments.put(connection,propagator);
-				if (!allowedPropagators.contains(propagator)) {
+				if (!accepting || !allowedPropagators.contains(propagator)) {
 					target.close();
 					target=null;
 					removeConnection(connection);
@@ -388,10 +394,24 @@ public final class LatticeListener implements Closeable {
 		return running;
 	}
 
+	/**
+	 * Stops accepting new TCP connections and new group assignments while leaving
+	 * established sockets open until {@link #close()}. Allows a closing node to
+	 * write its final broadcasts to peers that connected to it before tearing down
+	 * their sockets. Safe to call before launch, after close, or more than once.
+	 */
+	public void stopAccepting() {
+		accepting=false;
+		running=false;
+		AServer current=server;
+		if (current!=null) current.stopAccepting();
+	}
+
 	/** Closes the listener for good; closing again does nothing. */
 	@Override
 	public void close() {
 		closed=true;
+		accepting=false;
 		AServer current=server;
 		server=null;
 		running=false;

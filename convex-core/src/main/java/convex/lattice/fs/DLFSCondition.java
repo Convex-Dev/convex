@@ -24,11 +24,17 @@ public interface DLFSCondition {
 	 */
 	boolean test(AVector<ACell> entry);
 
-	/** Replaces whatever is there */
+	/** No precondition. Installing over a directory still fails as a filesystem error. */
 	DLFSCondition ANY=entry -> true;
 
 	/** Creates the file only if it does not exist */
 	DLFSCondition ABSENT=entry -> entry==null;
+
+	/** Replace an existing regular file only. */
+	DLFSCondition REGULAR_FILE=DLFSNode::isRegularFile;
+
+	/** Create or replace a regular file. A directory fails the condition. */
+	DLFSCondition ABSENT_OR_REGULAR_FILE=entry -> entry==null || DLFSNode.isRegularFile(entry);
 
 	/**
 	 * Requires the entry to be unchanged since it was read. The entry hash covers

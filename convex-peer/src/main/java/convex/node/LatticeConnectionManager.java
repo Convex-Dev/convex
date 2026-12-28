@@ -36,11 +36,16 @@ import org.slf4j.LoggerFactory;
 import convex.api.AConvexConnected;
 import convex.api.Convex;
 import convex.api.ConvexRemote;
+import convex.core.Result;
 import convex.core.crypto.AKeyPair;
+import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
+import convex.core.data.Keyword;
+import convex.core.data.Maps;
 import convex.core.data.Vectors;
+import convex.core.data.prim.CVMBool;
 import convex.core.store.AStore;
 import convex.core.data.Strings;
 import convex.core.exceptions.BadFormatException;
@@ -51,6 +56,9 @@ import convex.core.message.ChallengeSigner;
 import convex.core.util.Cleanup;
 import convex.core.util.ThreadUtils;
 import convex.core.util.Utils;
+import convex.lattice.ValueComponent;
+import convex.lattice.cursor.Root;
+import convex.lattice.cursor.Transactions;
 import convex.net.PeerConnectionException;
 import convex.net.PeerRefusedException;
 import convex.net.PeerTarget;
@@ -62,7 +70,7 @@ import convex.peer.Config;
  * Maintains connection intent and outbound routes for one
  * {@link LatticePropagator}.
  *
- * <p>This is a transport component. It does not read a lattice cursor or know
+ * <p>This is a transport component. It does not read an application cursor or know
  * the schema of any discovery application. A higher layer may translate its
  * own validated discovery records into {@link #updateDiscoveredPeer} calls.</p>
  *
@@ -88,6 +96,7 @@ import convex.peer.Config;
  * <p>The {@code addPeer} overloads all create or retain desired-peer intent.
  * {@link #addPeer(AccountKey)} waits for later discovery transport metadata,
  * {@link #addPeer(AccountKey, InetSocketAddress)} supplies an operator transport,
+ * the only address that peer is then dialled at,
  * and {@link #addPeer(AccountKey, Convex)} begins admission of an already opened
  * manager-owned client. {@link #connectPeer(AccountKey, InetSocketAddress)} is the
  * deterministic connect-and-wait convenience API. {@link #connectPeer(URI)} reaches a
@@ -194,6 +203,9 @@ public class LatticeConnectionManager extends AConnectionManager {
 	private final ConcurrentHashMap<AccountKey, AConnection> upgradedInboundRoutes =
 		new ConcurrentHashMap<>();
 
+	/** Only allocated when an embedding asks to observe this manager. */
+	private volatile Root<AHashMap<AccountKey,AHashMap<Keyword,CVMBool>>> routeState;
+
 	/** Futures awaiting the next authenticated inbound-to-outbound route upgrade. */
 	private final ConcurrentHashMap<AccountKey, CompletableFuture<AConnection>> upgradedRouteWaiters =
 		new ConcurrentHashMap<>();
@@ -250,6 +262,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 	 * via DATA_REQUEST — this is the security boundary.
 	 */
 	private final AStore store;
+	private volatile LatticePropagator group;
 
 	/**
 	 * Optional signer for challenge/response peer verification, in the lattice
@@ -257,6 +270,9 @@ public class LatticeConnectionManager extends AConnectionManager {
 	 * unverified. Clients this manager dials get the signer, never a key pair.
 	 */
 	private volatile ChallengeSigner challengeSigner;
+
+	/** Resolves the host of an address the operator did not supply, or null to resolve it as usual. */
+	private volatile Transports.HostLookup foundAddressLookup;
 
 	/** Delivery hook for reverse messages arriving on admitted outbound clients. */
 	private volatile BiFunction<Convex, Message, Predicate<Message>> peerMessageDelivery;
@@ -286,6 +302,13 @@ public class LatticeConnectionManager extends AConnectionManager {
 	 */
 	public LatticeConnectionManager(AStore store) {
 		this(store,monotonicClock());
+	}
+
+	/** One group owns both the read and broadcast decisions for these routes. */
+	synchronized void bindGroup(LatticePropagator owner,AStore servingStore) {
+		if (store!=servingStore) throw new IllegalArgumentException("Routes and group must serve the same store");
+		if (group!=null && group!=owner) throw new IllegalStateException("Routes already belong to another group");
+		group=owner;
 	}
 
 	private static LongSupplier monotonicClock() {
@@ -590,6 +613,19 @@ public class LatticeConnectionManager extends AConnectionManager {
 	}
 
 	/**
+	 * Sets how this manager resolves the host of an address its operator did not supply:
+	 * a discovered peer's transport, or an endpoint located for a {@link PeerTarget}. The
+	 * connection is opened to the address the lookup returns, so an application can
+	 * refuse where such a host leads. An address the operator supplied is never looked
+	 * up this way.
+	 *
+	 * @param lookup host lookup, or {@code null} to resolve as the transport does
+	 */
+	public void setFoundAddressLookup(Transports.HostLookup lookup) {
+		this.foundAddressLookup=lookup;
+	}
+
+	/**
 	 * Sets a non-blocking hook invoked after each manager-owned peer is admitted.
 	 * Handler failures are logged and do not undo admission.
 	 *
@@ -703,20 +739,23 @@ public class LatticeConnectionManager extends AConnectionManager {
 	}
 
 	/**
-	 * Closes as {@link #close()} does, once the messages already sent on each
-	 * manager-owned route have been written to its socket. Admission and maintenance
-	 * stop before the wait, so no route is retired or replaced while its last
-	 * messages leave. The wait ends at the timeout, or at once if the caller is
-	 * interrupted. A route that cannot report written messages is not waited for.
-	 * Delivery stays best effort: written is not acknowledged.
+	 * Closes as {@link #close()} does, once the messages already sent on each route
+	 * (manager-owned outbound connections and upgraded inbound routes) have been
+	 * written to its socket. Admission and maintenance stop before the wait, so no
+	 * route is retired or replaced while its last messages leave. The wait ends at
+	 * the timeout, or at once if the caller is interrupted. A route that cannot
+	 * report written messages is not waited for. Delivery stays best effort: written
+	 * is not acknowledged.
 	 *
 	 * @param timeout maximum milliseconds to wait for sent messages to be written;
 	 *        zero or less closes at once
 	 */
 	public void close(long timeout) {
-		stopMaintenance();
-		if (timeout>0) awaitWritten(timeout);
-		close();
+		Cleanup cleanup=new Cleanup();
+		cleanup.run(this::stopMaintenance);
+		if (timeout>0) cleanup.run(() -> awaitWritten(timeout));
+		cleanup.run(this::close);
+		cleanup.finish();
 	}
 
 	/** Stops admission and the maintenance thread, waiting for a pass in progress. */
@@ -737,6 +776,10 @@ public class LatticeConnectionManager extends AConnectionManager {
 		for (Convex peer:connections.values()) {
 			written.add(peer.flushOutbound().exceptionally(e -> null));
 		}
+		for (AConnection route:upgradedInboundRoutes.values()) {
+			written.add(route.flushOutbound().exceptionally(e -> null));
+		}
+		if (written.isEmpty()) return;
 		try {
 			// Failures complete normally above, so only the timeout ends the wait early
 			CompletableFuture.allOf(written.toArray(CompletableFuture[]::new))
@@ -794,6 +837,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		}
 		// An Error closing one connection leaves the rest to close and every waiter to complete
 		Cleanup cleanup=new Cleanup();
+		cleanup.run(this::refreshRoutes);
 		for (Convex connection : active) cleanup.run(() -> closeSilently(connection));
 		for (Convex connection : challenged) cleanup.run(() -> closeSilently(connection));
 		for (PendingConnection pc : pending) {
@@ -842,7 +886,8 @@ public class LatticeConnectionManager extends AConnectionManager {
 	}
 
 	/**
-	 * Declares intent to connect to a peer at a known address.
+	 * Declares intent to connect to a peer at a known address, the only address it
+	 * is dialled at while the intent lasts.
 	 *
 	 * @param peerKey key of the peer
 	 * @param address network address to connect to
@@ -861,7 +906,8 @@ public class LatticeConnectionManager extends AConnectionManager {
 	}
 
 	/**
-	 * Declares a persistent peer at a known address and returns a future for its
+	 * Declares a persistent peer at a known address, the only address it is dialled
+	 * at while the intent lasts, and returns a future for its
 	 * next admitted connection. The maintenance thread is woken immediately; the
 	 * returned future spans retries and completes only after any configured identity
 	 * challenge succeeds.
@@ -888,7 +934,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 	 * key it proves. The maintenance thread dials the endpoint and challenges the node
 	 * without an expected key, then again naming the key it proved, so a node that
 	 * admits challengers can gossip back over this connection (see
-	 * {@link LatticePropagator#setChallengerAdmission}). The key becomes an explicit peer
+	 * {@link LatticeGroupPolicy#shouldAuthenticate}). The key becomes an explicit peer
 	 * at that endpoint, so reconnections challenge for that key. A node that cannot be reached
 	 * or proves no key is retried briefly: after {@value #MAX_ENDPOINT_ATTEMPTS} failed
 	 * attempts the future fails and the intent is dropped.
@@ -1031,12 +1077,9 @@ public class LatticeConnectionManager extends AConnectionManager {
 				}
 				// Desired intent is redialled: a peer admitted from its target becomes so
 				state.held=false;
-				if (replace) {
-					// An operator-supplied address replaces only the dial target. Keep
-					// discovery revision metadata so stale discovery cannot overwrite it.
-					if (existing.discovered) desired=existing.withTransports(desired.transports);
-					desiredPeers.put(peerKey,desired);
-				}
+				// As operator intent, not a discovered entry, so discovery cannot replace the
+				// address; what discovery listed is kept beneath it for when the intent is released
+				if (replace) desiredPeers.put(peerKey,desired.over(existing.discovered ? existing : existing.listed));
 				return true;
 			}
 			desiredPeers.put(peerKey,desired);
@@ -1216,7 +1259,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		if (peerKey == null) return null;
 		AConnection connection = upgradedInboundRoutes.get(peerKey);
 		if (connection == null) return null;
-		if (connection.isClosed() || !peerKey.equals(connection.getTrustedKey())) {
+		if (!authenticatedInbound(peerKey,connection)) {
 			upgradedInboundRoutes.remove(peerKey, connection);
 			return null;
 		}
@@ -1614,11 +1657,21 @@ public class LatticeConnectionManager extends AConnectionManager {
 		}
 	}
 
+	/** Both directions of a connection expose the same serving capability. */
+	Message dataResponse(Message message) throws BadFormatException {
+		LatticePropagator owner=group;
+		if (owner!=null) {
+			Result refusal=owner.readRefusal(message.getConnection());
+			if (refusal!=null) return Message.createResult(refusal.withID(message.getRequestID()));
+		}
+		return message.makeDataResponse(store);
+	}
+
 	private void serveDataRequest(Message message,Semaphore route,Semaphore pool) {
 		try {
 			Message response;
 			try {
-				response = message.makeDataResponse(store);
+				response = dataResponse(message);
 			} finally {
 				// Before the non-blocking send, so a peer holding its reply finds its permits free
 				pool.release();
@@ -1712,6 +1765,11 @@ public class LatticeConnectionManager extends AConnectionManager {
 			PeerActivity state=activity.get(peerKey);
 			if (state==null || !state.explicit) return;
 			DesiredPeer desired=desiredPeers.get(peerKey);
+			// Without the operator's intent, its address goes too, leaving what discovery listed
+			if (desired.listed!=null) {
+				desired=desired.listed;
+				desiredPeers.put(peerKey,desired);
+			}
 			boolean room=candidateCount<maxDesiredPeers;
 			boolean candidate=desired.discovered && hasDialTarget(desired) && room;
 			boolean keep=keepRoute && room && (candidate || connections.containsKey(peerKey));
@@ -1773,7 +1831,8 @@ public class LatticeConnectionManager extends AConnectionManager {
 	 * explicit intent; candidates are bounded by {@link #setMaxDesiredPeers}. A node
 	 * with nothing to dial, such as an outbound-only node behind NAT, is not a
 	 * candidate, and a candidate whose newer record has nothing to dial leaves the
-	 * pool. For explicit intent, only the transport metadata is refreshed. The
+	 * pool. Explicit intent without an address takes its transports from discovery;
+	 * a peer the operator gave an address keeps it and is dialled only there. The
 	 * operation merely wakes maintenance; it never opens a socket on the caller's
 	 * thread.</p>
 	 *
@@ -1798,6 +1857,14 @@ public class LatticeConnectionManager extends AConnectionManager {
 			DesiredPeer existing=desiredPeers.get(peerKey);
 			// A peer held from its target is reached only where its caller resolved it
 			if (existing!=null && activity.get(peerKey).held) return true;
+			if (existing!=null && hasOperatorAddress(existing)) {
+				// Dialled only where the operator said: the listing waits beneath that address
+				if (existing.listed==null || revision>existing.listed.revision) {
+					desiredPeers.put(peerKey,existing.over(
+						dialable ? DesiredPeer.discovered(peerKey,transports,revision) : null));
+				}
+				return true;
+			}
 			if (existing==null) {
 				if (!dialable || candidateCount>=maxDesiredPeers) return false;
 				desiredPeers.put(peerKey,DesiredPeer.discovered(peerKey,transports,revision));
@@ -1890,6 +1957,66 @@ public class LatticeConnectionManager extends AConnectionManager {
 		return keys.size();
 	}
 
+	/** A route on a connection opened by the remote node. */
+	public static final Keyword INBOUND=Keyword.intern("inbound");
+	/** A route on a connection opened by this node. */
+	public static final Keyword OUTBOUND=Keyword.intern("outbound");
+
+	private static final AHashMap<Keyword,CVMBool> IN_ONLY=Maps.of(INBOUND,true,OUTBOUND,false);
+	private static final AHashMap<Keyword,CVMBool> OUT_ONLY=Maps.of(INBOUND,false,OUTBOUND,true);
+	private static final AHashMap<Keyword,CVMBool> BOTH=Maps.of(INBOUND,true,OUTBOUND,true);
+
+	/**
+	 * Experimental. A read-only, in-memory view of authenticated routes by peer key.
+	 * Each entry has both {@link #INBOUND} and {@link #OUTBOUND} flags. Directions
+	 * describe who opened the connections. Either can carry outbound messages.
+	 *
+	 * <p>The first binding samples current routes. Maintenance refreshes the view
+	 * while running and shutdown clears it. Changes between passes can coalesce.
+	 * Keep watch callbacks short. Use {@link #trySendAuthenticated} to check a
+	 * route at send time.</p>
+	 *
+	 * @return Live component independent of the application root and store
+	 */
+	public ValueComponent<AHashMap<AccountKey,AHashMap<Keyword,CVMBool>>> routes() {
+		synchronized (connectionLock) {
+			if (routeState==null) routeState=Root.create(sampleRoutes(Maps.empty()));
+			return new ValueComponent<>(routeState.readOnly());
+		}
+	}
+
+	private static boolean authenticatedOutbound(AccountKey key,Convex peer) {
+		return peer!=null && peer.isConnected() && key.equals(peer.getVerifiedPeer());
+	}
+
+	private static boolean authenticatedInbound(AccountKey key,AConnection route) {
+		return route!=null && !route.isClosed() && key.equals(route.getTrustedKey());
+	}
+
+	// Keep unchanged branches. A peer can have both routes, or an unverified
+	// outbound connection alongside a usable inbound route.
+	private AHashMap<AccountKey,AHashMap<Keyword,CVMBool>> sampleRoutes(
+			AHashMap<AccountKey,AHashMap<Keyword,CVMBool>> previous) {
+		var keys=new HashSet<>(connections.keySet());
+		keys.addAll(upgradedInboundRoutes.keySet());
+		previous.forEach((key,flags) -> keys.add(key)); // include removals
+		var next=previous;
+		for (AccountKey key:keys) {
+			boolean out=authenticatedOutbound(key,connections.get(key));
+			boolean in=authenticatedInbound(key,upgradedInboundRoutes.get(key));
+			if (!out && !in) next=next.dissoc(key);
+			else next=next.assoc(key,in?(out?BOTH:IN_ONLY):OUT_ONLY);
+		}
+		return next;
+	}
+
+	// Serialise a maintenance sample with closeAllConnections on the private
+	// root. No connection lock is held while delivering watch callbacks.
+	private void refreshRoutes() {
+		var state=routeState;
+		if (state!=null) Transactions.executeExclusively(state,draft -> draft.update(this::sampleRoutes));
+	}
+
 	/**
 	 * Returns the node keys currently reachable over routes that have proved the
 	 * remote key by challenge/response. This excludes configured, pending and
@@ -1904,7 +2031,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		for (Map.Entry<AccountKey,Convex> entry:connections.entrySet()) {
 			AccountKey key=entry.getKey();
 			Convex peer=entry.getValue();
-			if (peer!=null && peer.isConnected() && key.equals(peer.getVerifiedPeer())) {
+			if (authenticatedOutbound(key,peer)) {
 				keys.add(key);
 			}
 		}
@@ -1939,12 +2066,24 @@ public class LatticeConnectionManager extends AConnectionManager {
 		return sent;
 	}
 
+	@Override
+	protected boolean allowsBroadcast(Convex peer) {
+		// An unverified client can be registered under a desired peer key.
+		// Only the key it actually proved may grant access.
+		return allowsUpdates(peer.getVerifiedPeer());
+	}
+
+	private boolean allowsUpdates(AccountKey key) {
+		LatticePropagator owner=group;
+		return owner==null || owner.allowsUpdates(key);
+	}
+
 	/** Broadcasts once per remote identity across both physical route forms. */
 	@Override
 	public int broadcast(Message message) {
 		int accepted = super.broadcast(message);
 		for (AConnection route : getSupplementalInboundRoutes()) {
-			if (route.trySendMessage(message)) accepted++;
+			if (allowsUpdates(route.getTrustedKey()) && route.trySendMessage(message)) accepted++;
 		}
 		return accepted;
 	}
@@ -1957,6 +2096,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		Utils.shuffle(routes);
 
 		for (AConnection route : routes) {
+			if (!allowsUpdates(route.getTrustedKey())) continue;
 			boolean sent = true;
 			for (Message message : messages) {
 				if (!route.trySendMessage(message)) {
@@ -2076,6 +2216,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		}
 		for (CompletableFuture<Void> waiter:isolated) waiter.complete(null);
 		for (CompletableFuture<Void> waiter:starved) waiter.complete(null);
+		refreshRoutes();
 	}
 
 	/**
@@ -2150,6 +2291,11 @@ public class LatticeConnectionManager extends AConnectionManager {
 		}
 	}
 
+	/** Whether the peer's dial target is one the operator supplied, which discovery never replaces. */
+	private static boolean hasOperatorAddress(DesiredPeer peer) {
+		return !peer.discovered && peer.transports!=null;
+	}
+
 	/** No DNS or socket work on the maintenance thread. */
 	private static boolean hasDialTarget(DesiredPeer peer) {
 		return resolveTransport(peer)!=null;
@@ -2198,18 +2344,24 @@ public class LatticeConnectionManager extends AConnectionManager {
 			try {
 				URI target=resolveTransport(desired);
 				if (target==null) throw new IllegalArgumentException("No supported transport endpoint");
-				return ConvexRemote.connect(target,Transports.forEndpoint(target,desired.peerKey),untrustedMessageLimit);
+				// Only discovery's address is looked up by the application's rule
+				Transports.HostLookup lookup=desired.discovered ? foundAddressLookup : null;
+				return ConvexRemote.connect(target,Transports.forEndpoint(target,desired.peerKey,lookup),untrustedMessageLimit);
 			} catch (Exception e) {
 				throw new java.util.concurrent.CompletionException(e);
 			}
 		},workers);
 	}
 
-	/** Overridable transport boundary for a node whose key is not yet known. */
-	CompletableFuture<Convex> openEndpoint(URI endpoint) {
+	/**
+	 * Overridable transport boundary for a node whose key is not yet known, at an
+	 * endpoint the operator wrote or one located for it.
+	 */
+	CompletableFuture<Convex> openEndpoint(URI endpoint,boolean located) {
 		return CompletableFuture.supplyAsync(() -> {
 			try {
-				return ConvexRemote.connect(endpoint,Transports.forEndpoint(endpoint),untrustedMessageLimit);
+				Transports.HostLookup lookup=located ? foundAddressLookup : null;
+				return ConvexRemote.connect(endpoint,Transports.forEndpoint(endpoint,null,lookup),untrustedMessageLimit);
 			} catch (Exception e) {
 				throw new java.util.concurrent.CompletionException(e);
 			}
@@ -2221,7 +2373,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		URI endpoint=intent.current;
 		CompletableFuture<Convex> opened;
 		try {
-			opened=openEndpoint(endpoint);
+			opened=openEndpoint(endpoint,intent.target!=null && intent.target.located());
 		} catch (RuntimeException e) {
 			opened=CompletableFuture.failedFuture(e);
 		}
@@ -2592,6 +2744,7 @@ public class LatticeConnectionManager extends AConnectionManager {
 		notifyContact(peerKey);
 		completePeerWaiter(peerKey,pending.connection);
 		notifyPeerAdmitted(peerKey,pending.connection);
+		if (routeState!=null) maintenanceSignal.release();
 		pending.admission.complete(pending.connection);
 		log.debug("Verified and admitted peer {} at {}", peerKey, pending.connection.getHostAddress());
 	}
@@ -2729,6 +2882,8 @@ public class LatticeConnectionManager extends AConnectionManager {
 		final boolean discovered;
 		/** Monotonic discovery revision, or local creation time for operator intent. */
 		public final long revision;
+		/** What discovery lists for a peer dialled at an operator-supplied address, or null. */
+		private final DesiredPeer listed;
 
 		/** Consecutive dial or admission failures used only for reconnect scheduling. */
 		private int failCount = 0;
@@ -2737,10 +2892,23 @@ public class LatticeConnectionManager extends AConnectionManager {
 
 		private DesiredPeer(AccountKey peerKey,AVector<AString> transports,
 				boolean discovered,long revision) {
+			this(peerKey,transports,discovered,revision,null);
+		}
+
+		private DesiredPeer(AccountKey peerKey,AVector<AString> transports,
+				boolean discovered,long revision,DesiredPeer listed) {
 			this.peerKey = peerKey;
 			this.transports = transports;
 			this.discovered=discovered;
 			this.revision=revision;
+			this.listed=listed;
+		}
+
+		/** This operator intent, keeping what discovery lists for the peer beneath it. */
+		private DesiredPeer over(DesiredPeer listed) {
+			DesiredPeer updated=new DesiredPeer(peerKey,transports,discovered,revision,listed);
+			updated.copyRetryState(this);
+			return updated;
 		}
 
 		/** Creates intent translated by an external discovery adapter. */
@@ -2774,13 +2942,6 @@ public class LatticeConnectionManager extends AConnectionManager {
 		 */
 		public static DesiredPeer create(AccountKey peerKey) {
 			return new DesiredPeer(peerKey,null,false,System.currentTimeMillis());
-		}
-
-		/** Replaces only the dial target while preserving discovery revision metadata. */
-		private DesiredPeer withTransports(AVector<AString> transports) {
-			DesiredPeer updated=new DesiredPeer(peerKey,transports,discovered,revision);
-			updated.copyRetryState(this);
-			return updated;
 		}
 
 		/** Copies reconnect scheduling without exposing mutable state as metadata. */

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
 
@@ -337,5 +338,30 @@ public class ANTLRTest {
 	}
 
 
+
+	/**
+	 * Reading nested forms must not make the parser remember each new shape of
+	 * nesting. The grammar should need only a fixed, small amount of prediction
+	 * state however varied the input.
+	 */
+	@Test public void testNestedFormsNeedNoPredictionState() {
+		String[][] brackets={{"(",")"},{"[","]"},{"{1 ","}"},{"#{","}"},{"'(",")"},{"(a/b ",")"}};
+		java.util.Random random=new java.util.Random(1234);
+		for (int i=0; i<200; i++) {
+			StringBuilder open=new StringBuilder();
+			StringBuilder close=new StringBuilder();
+			for (int depth=0; depth<25; depth++) {
+				String[] b=brackets[random.nextInt(brackets.length)];
+				open.append(b[0]);
+				close.insert(0,b[1]);
+			}
+			Reader.read(open+"x"+close);
+		}
+		int states=0;
+		for (org.antlr.v4.runtime.dfa.DFA dfa: new convex.core.lang.reader.antlr.ConvexParser(null).getInterpreter().decisionToDFA) {
+			states+=dfa.states.size();
+		}
+		assertTrue(states<500,"prediction states kept by the parser: "+states);
+	}
 
 }

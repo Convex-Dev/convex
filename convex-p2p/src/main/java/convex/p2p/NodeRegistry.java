@@ -21,13 +21,12 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.lang.RT;
-import convex.core.util.MergeFunction;
-import convex.lattice.ALatticeComponent;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
  * The node registry this node holds at {@code [:p2p :nodes]}, as the component at
- * {@code [:p2p]}: it defines how that region merges.
+ * {@code [:p2p]}: the {@link P2PRegion} of the application that merges the region,
+ * defining how it merges.
  *
  * <p>Its merge is the registry's acceptance boundary: the owner rule, applied only to
  * the records this node wants. Nodes that accept every record converge under the
@@ -52,7 +51,7 @@ import convex.lattice.cursor.AForkableCursor;
  * turned away before, and each costs only a comparison. A dropped record leaves the
  * directory but not the connection manager's candidates.</p>
  */
-final class NodeRegistry extends ALatticeComponent<Index<Keyword,ACell>> {
+final class NodeRegistry extends P2PRegion {
 
 	/** Bound on counted records, the contact-record cap, so each can carry contact history. */
 	static final int DEFAULT_MAX_RECORDS=ContactRecords.MAX_NODES;
@@ -94,6 +93,13 @@ final class NodeRegistry extends ALatticeComponent<Index<Keyword,ACell>> {
 		this.pinned=pinned;
 	}
 
+	/** The node records this registry holds, by node key. */
+	@SuppressWarnings("unchecked")
+	AHashMap<ACell,SignedData<ACell>> records() {
+		ACell nodes=cursor().getOrDefault(null,P2PLattice.KEY_NODES);
+		return (nodes instanceof AHashMap<?,?> map)?(AHashMap<ACell,SignedData<ACell>>)map:Maps.empty();
+	}
+
 	/** Drops a node's record, if this node holds one. */
 	void drop(AccountKey node) {
 		cursor().updateAndGet(held -> {
@@ -102,10 +108,15 @@ final class NodeRegistry extends ALatticeComponent<Index<Keyword,ACell>> {
 		});
 	}
 
-	/** Merges an incoming {@code :p2p} region: the registry by this node's rule, any other entries as the lattice declares. */
+	/**
+	 * Merges an incoming {@code :p2p} region: the registry by this node's rule, any other
+	 * entries as the lattice declares. A value that is not an index changes nothing.
+	 */
+	@SuppressWarnings("unchecked")
 	@Override
-	public Index<Keyword,ACell> merge(Index<Keyword,ACell> incoming) {
-		if (incoming==null) return cursor().getOrDefault(null);
+	public Index<Keyword,ACell> merge(ACell value) {
+		if (!(value instanceof Index<?,?>)) return cursor().getOrDefault(null);
+		Index<Keyword,ACell> incoming=(Index<Keyword,ACell>)value;
 		return cursor().updateAndGet(held -> {
 			Index<Keyword,ACell> base=(held==null)?P2PLattice.P2P_LATTICE.zero():held;
 			Index<Keyword,ACell> updated=P2PLattice.P2P_LATTICE.merge(base,incoming.dissoc(P2PLattice.KEY_NODES));
@@ -221,20 +232,14 @@ final class NodeRegistry extends ALatticeComponent<Index<Keyword,ACell>> {
 	 * Incoming records that differ from those held, keyed by node. The map comparison
 	 * skips branches the two registries share.
 	 */
-	@SuppressWarnings({"unchecked","rawtypes"})
 	private static List<Offer> differences(AHashMap<ACell,SignedData<ACell>> own,AHashMap<ACell,SignedData<ACell>> other) {
 		List<Offer> offers=new ArrayList<>();
-		((AHashMap)own).mergeDifferences(other,new MergeFunction<ACell>() {
-			@Override public ACell merge(ACell a,ACell b) {
-				throw new IllegalStateException("Registry merge requires the entry key");
-			}
-			@Override public ACell merge(Object key,ACell a,ACell b) {
-				if (b instanceof SignedData<?> incoming && !Cells.equals(a,b)) {
-					AccountKey node=(key instanceof ACell cell)?RT.ensureAccountKey(cell):null;
-					if (node!=null) offers.add(new Offer(node,(SignedData<ACell>)a,(SignedData<ACell>)incoming));
-				}
-				return a;
-			}
+		// Selecting incoming keys excludes records held only here.
+		own.visitDifferences(other,other,(held,incoming) -> {
+			ACell value=incoming.getValue();
+			if (!(value instanceof SignedData<?>)) return;
+			AccountKey node=RT.ensureAccountKey(incoming.getKey());
+			if (node!=null) offers.add(new Offer(node,held==null?null:held.getValue(),incoming.getValue()));
 		});
 		return offers;
 	}

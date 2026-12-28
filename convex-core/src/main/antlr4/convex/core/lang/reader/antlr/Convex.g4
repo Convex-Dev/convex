@@ -7,10 +7,12 @@ grammar Convex;
  *  Refers to tokens defined in the lexer at the bottom of this file
  */ 
  
+// A primary followed by /name parts is a path, e.g. foo/bar. Taking the parts
+// after the primary means the parser never has to look past the primary to
+// choose a rule.
 form
 	: quoted
-	| pathSymbol
-	| primary
+	| primary (slashSymbol)*
 	| taggedForm
 	;
 	
@@ -93,10 +95,6 @@ resolve: AT_SYMBOL;
 
 slashSymbol:
   SLASH_SYMBOL;
-
-pathSymbol
-   : primary (slashSymbol)+
-   ;
 
 syntax: META form form;
 

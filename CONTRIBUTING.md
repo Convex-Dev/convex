@@ -45,11 +45,15 @@ Avoid `clean` while iterating; use it for the final verification below.
 
 ## Running Tests
 
-Run the whole test suite:
+Run the everyday suite across all modules:
 
 ```bash
 ./mvnw -B test
 ```
+
+Use `./mvnw -B '-Dconvex.test.extended=true' clean verify` for the extended
+suite used on `qa`, `master` and releases. See
+[everyday and extended tests](BUILD.md#everyday-and-extended-tests) for coverage.
 
 Run the tests for a single module (much faster while iterating):
 
@@ -71,6 +75,7 @@ external services.
 ## Branch Strategy
 
 - **`develop`** — active development; the default branch and the target for pull requests.
+- **`qa`** — release candidates promoted from `develop` for extended tests and [QA checks](BUILD.md#ci-workflows).
 - **`master`** — release branch; updated as part of the release process only.
 - **Feature branches** — branch from `develop` and open your PR back against `develop`.
 
@@ -79,6 +84,8 @@ external services.
 - **British English** spelling throughout (e.g. *decentralised*, *behaviour*).
 - **Immutable data** — work with the immutable lattice data structures (the `ACell`
   hierarchy). Avoid introducing mutable shared state.
+- **Lattice applications** — use the [design principles](convex-core/docs/LATTICE_APPLICATIONS.md#design-principles)
+  to review who controls state, what works offline and what peers can learn or change.
 - **Security mindset** — peer and REST API surfaces are public by default and must be
   robust against malicious input.
 - **Terminology** — use the canonical Convex vocabulary. Don't substitute blockchain

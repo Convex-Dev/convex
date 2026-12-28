@@ -1,6 +1,7 @@
 package convex.auth.did;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -48,6 +49,24 @@ public class DIDKeyAuthorizerTest {
 
 		assertTrue(authorizer.safeAuthorises(web,current.getAccountKey()));
 		assertFalse(authorizer.safeAuthorises(web,AKeyPair.generate().getAccountKey()));
+
+		// A failing alias lookup is no alias, but a failure of the JVM itself propagates
+		DIDKeyAuthorizer failing=DIDKeyAuthorizer.fromAlsoKnownAs(did -> { throw new IllegalStateException("lookup failed"); });
+		assertFalse(failing.authorises(web,current.getAccountKey()));
+		DIDKeyAuthorizer broken=DIDKeyAuthorizer.fromAlsoKnownAs(did -> { throw new InternalError("JVM failure"); });
+		assertThrows(InternalError.class,() -> broken.authorises(web,current.getAccountKey()));
+	}
+
+	@Test
+	void testFailingCheckIsNotAuthorisedButJvmFailurePropagates() {
+		AKeyPair owner=AKeyPair.generate();
+		AString did=DID.forKey(owner.getAccountKey());
+
+		DIDKeyAuthorizer failing=(d,k) -> { throw new IllegalStateException("resolver unavailable"); };
+		assertFalse(failing.safeAuthorises(did,owner.getAccountKey()));
+
+		DIDKeyAuthorizer broken=(d,k) -> { throw new InternalError("JVM failure"); };
+		assertThrows(InternalError.class,() -> broken.safeAuthorises(did,owner.getAccountKey()));
 	}
 
 	@Test

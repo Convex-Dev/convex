@@ -15,6 +15,9 @@ serve, so one dependency gives you a complete node.
 > over TCP. On-chain bootstrap, direct hole punching, region-aware connection selection
 > and additional transports remain to be built.
 
+See [Discovery and interaction](docs/DISCOVERY.md) for reading peer data, observing
+routes and fetching a publisher's signed application data through a hub.
+
 ## Lattice structure
 
 `P2PLattice.ROOT` declares only what the P2P system itself needs to know and merge —
@@ -24,21 +27,27 @@ none of the application regions from `Lattice.ROOT`:
 P2PLattice.ROOT (KeyedLattice)
 ├── :p2p → KeyedLattice                        shared node registry
 │     └── :nodes → OwnerLattice(LWWLattice)      node key → Signed(NodeInfo)
-├── :id  → OwnerLattice(LWWLattice)            user key → Signed(IdentityInfo)
+├── :id  → OwnerLattice(TimestampOrder)        principal key → Signed(IdentityInfo)
 └── :kad → ReservedLattice                     reserved, nothing merges yet
 ```
 
 **`:p2p`** — the shared node registry. Each node publishes a signed, LWW `NodeInfo`
 (transports, PoPs, relay willingness, regions of interest, software version, timestamp)
 under its node `AccountKey` at `[:p2p :nodes <nodeKey>]`. The record format belongs to
-this module: `NodeDirectory` publishes and validates this application-owned path while
-the generic propagation layer transports it without interpreting its schema. Each
+this module. `P2PRegion.nodes()` and the routing index use the same validation
+rules. The propagation layer carries the records without interpreting them. Each
 node keeps only the records it wants: its `NodeRegistry` component defines the
 registry's merge, keeping the records of nodes it routes to or was told to connect to,
 plus a bounded sample of others ([retention](../convex-peer/docs/P2P_DESIGN.md#retention)).
+An omitted `:pops` means no declared Point of Presence. When supplied, the vector
+holds up to 16 distinct remote node keys. Advertised regions exclude `:local`.
 
-**`:id`** — P2P user identity, separate from transport details, so one identity can
-advertise several nodes and change its claims without republishing node records.
+**`:id`** — each principal, such as a person, organisation or agent, can
+publish a signed record about itself. A principal may name zero or more
+nodes. Its identity can remain the same when it changes nodes or goes offline.
+`P2PIdentities.publications()` returns validated publications keyed by principal.
+See [reading and observing peers](docs/DISCOVERY.md#reading-and-observing-peers)
+for a consistent snapshot of both regions.
 
 **`:kad`** — reserved for Kademlia routing. Each node will keep its own signed routing
 view under its node key, shareable with others (`P2P_DESIGN.md` §4.3). The view's
@@ -59,6 +68,31 @@ A node running `Lattice.ROOT` therefore merges `:p2p` normally and discards `:id
 Regions can be added, adopted and retired independently. Both directions are covered by
 tests.
 
+### Nodes and identities
+
+A [lattice node](https://docs.convex.world/docs/cad/lattice_node) stewards one
+root. Its applications can serve many principals, and a principal may use
+several nodes. The roles below can use the same key, but each has its own
+authority check.
+
+| Role | How the current implementation uses it |
+| --- | --- |
+| Transport identity | A propagation group answers challenges. A [DID](https://docs.convex.world/docs/cad/did) may name a node and help locate its endpoints. |
+| Node record owner | A public key identifies a signed NodeInfo in the registry. Point messages also use node keys. |
+| P2P identity owner | A public key identifies a signed `:id` record. Its list of node keys is the owner's claim. |
+| Application owner | Each application chooses its owner rule. For example, `:social` checks the signing key against the owner's DID. |
+
+`P2PNode.create` accepts a null node key. Such a node can host and sign for
+application owners with their own signers. It publishes no NodeInfo and cannot
+use the standard outbound bootstrap or send point messages. An outbound-only
+node with a key can do both without advertising a listening endpoint.
+
+Registering local social DIDs creates no P2P identity records. Publishing
+social data can still reveal those DIDs. Omitting a node DID alone gives no
+guarantee of anonymity. See [P2PNodeTest](src/test/java/convex/p2p/P2PNodeTest.java)
+for two local authors and a third owner whose data the node retains without
+authority to edit it.
+
 ### Owner binding
 
 Both populated regions use `OwnerMapLattice` with direct-key verification bound
@@ -74,10 +108,10 @@ state. Signer output must cover the requested value, have a valid signature and
 pass the same owner rule as incoming delivery.
 
 `P2PApplication.connect(root, host, ownKey, signer, clock, didAuthoriser)` supplies
-the node's public identity independently of signing capability. `NodeDirectory`
-uses that public key and the supplied `Supplier<CVMLong>` to publish node records.
-`P2PUser.create(application, owner, signer)` opens explicit authoring views;
-the two-argument overload is a read view. `P2PApplication.p2p(owner)` uses the
+the optional node key independently of signing capability. `NodeDirectory`
+uses that key, the signer and the supplied clock to publish a node record.
+`P2PApplication.p2p(owner, signer)` opens authoring views with an explicit signer,
+and a null signer opens a read view. `P2PApplication.p2p(owner)` uses the
 application's configured signer.
 
 The application binds the same DID authoriser to social delivery and local social
@@ -146,15 +180,18 @@ interoperate on everything they share — which is what makes switching a region
 safe local decision, and lets an application be rolled out to part of a network without
 a coordinated upgrade.
 
-A region outside the rollup composes the same way `NODE_ROOT` composes social:
+Register application-specific state under `[:app <name>]` as specified by
+[CAD045](https://docs.convex.world/docs/cad/lattice_apps). This example serves
+one application alongside the default regions.
 
 ```java
-KeyedLattice root = P2PLattice.NODE_ROOT.addLattice(MyApp.KEY, MyApp.LATTICE);
+KeyedLattice apps = KeyedLattice.create(MyApp.KEY, MyApp.LATTICE);
+KeyedLattice root = P2PLattice.NODE_ROOT.addLattice(Keywords.APP, apps);
 ```
 
-A region that should ship with every node instead becomes part of the rollup: add the
-dependency to this module's POM and the region to `NODE_ROOT`, and every node picks it
-up with the option to switch it off.
+Put all applications served by this root in the same `apps` lattice. The root
+keys themselves are reserved for ecosystem regions allocated in
+[CAD053](https://docs.convex.world/docs/cad/lattice_regions).
 
 ## Installation
 
@@ -178,6 +215,7 @@ implementation 'world.convex:convex-p2p:0.8.20'
 
 ```java
 import convex.p2p.P2PNode;
+import convex.core.data.Strings;
 import convex.core.crypto.AKeyPair;
 import convex.etch.EtchStore;
 import convex.node.NodeConfig;
@@ -185,16 +223,13 @@ import convex.node.NodeConfig;
 AKeyPair keyPair = AKeyPair.generate();
 EtchStore store = EtchStore.createTemp("p2p");
 
-try (P2PNode node = P2PNode.create(store, NodeConfig.port(18888), keyPair)) {
+P2PNode node = P2PNode.create(store, NodeConfig.port(18888), keyPair);
+try (store; var host = node.getNodeServer().getHost(); node) {
     node.serveAllInbound();   // intentionally public single-view node
     node.launch();
 
-    P2PApplication app = node.getApplication();
-
-    // Modify this user's identity component, then publish the application root
-    P2PUser me = node.p2p(keyPair.getAccountKey());   // or node.p2p()
-    me.identity().setIdentity(Strings.create("alice"), null, ts);
-    app.sync();
+    node.p2p().setIdentity(Strings.create("alice"), null, System.currentTimeMillis());
+    host.sync();
 }
 ```
 
@@ -217,8 +252,8 @@ alice.connect(bobKey.getAccountKey(), bob.getHostAddress()).join();
 // from an inbound connection to an outbound propagation route.
 bob.whenInboundConnectionUpgraded(aliceKey.getAccountKey()).join();
 
-// Subsequent application changes gossip in both directions.
-alice.getApplication().sync();
+// Publish subsequent application changes for gossip.
+alice.getNodeServer().getHost().sync();
 ```
 
 Before launch, `onInitialisationFailure((peer, failure) -> ...)` can replace default
@@ -227,12 +262,48 @@ unwrapped exception and must not throw; it may run on a connection worker.
 Shutdown cancellation is ignored. Failed connection futures retain their causes
 regardless of the reporting handler.
 
+Also before launch, `didResolver(resolver)` replaces the resolver for peers named by a
+DID, which by default resolves `did:key` and `did:web`. A name with another DID method
+is given to `connect` as a `PeerName`; names in the configuration are limited to
+`did:key` and `did:web`.
+
 `connect` completes after the bootstrap endpoint is authenticated and has
 acknowledged the path-scoped `[:p2p :nodes]` update, and after the connecting
 node has pulled and merged the bootstrap node's infrastructure regions and current
 desired social-owner slots. It never bootstraps from an unrestricted full root.
 A node joining an established network therefore obtains its follow-filtered view
 without waiting for another publication or periodic root announcement.
+
+#### Convex DID peers
+
+An embedding can opt into [account and CNS resolution](../convex-core/docs/CNS.md#computed-did-records).
+Here `state` supplies a locally available, authenticated CVM snapshot for the
+chosen network on each lookup. The resolver is installed before launch.
+
+```java
+node.didResolver(DIDResolver.byMethod(Map.of(
+    "key", DIDResolver.KEY,
+    "web", new DIDWebResolver(),
+    "convex", DIDConvex.resolver(state::get))));
+node.launch();
+var connection = node.connect(new PeerName(URI.create("did:convex:id.2"), null));
+```
+
+The peer proves one of the resolved authentication keys. Supply an expected
+key in place of `null` to narrow the choice. Publish a `ConvexLatticeNode`
+service in the registry document or supply a known transport for the key.
+Refreshing state affects subsequent lookups. It does not close an existing
+connection or erase previously accepted data.
+
+Application ownership is a separate decision. Pass a
+`DIDKeyAuthorizer.forState(snapshot, trustedNames)` policy to `P2PNode.create`
+for social owners. In a long-running node, supply a forwarding authoriser
+and replace its snapshot atomically outside merges when authority changes.
+The [two-node test](src/test/java/convex/p2p/P2PConvexDIDTest.java) discovers
+a node by a registry document, receives a post signed by a separate account
+and checks that a new connection fails after the node DID is deactivated.
+
+#### Outbound-only nodes
 
 For a node behind NAT, give `P2PNode` a local-only transport configuration. Its
 `NodeDirectory` signs and publishes NodeInfo with an empty `:transports` vector, so
@@ -256,8 +327,19 @@ valid signed NodeInfo that connection delivered. A NAT leaf does not need
 `serveAllInbound()` merely to receive reverse traffic from a peer it connected to and
 authenticated; arbitrary incoming sockets remain denied by default.
 
-For routed point-to-point messages, the leaf declares that same peer as a PoP and the
-public node opts into relay service:
+A node dials an address it was not given by its operator only where that address is
+publicly routable. `dave` above reaches `bob` at the loopback address it was given,
+but does not go on to dial other local nodes it discovers. For that on a development
+network, set `allowPrivateURL`:
+
+```java
+NodeConfig local = NodeConfig.create(Maps.of(
+    NodeConfig.PORT, CVMLong.create(-1),
+    NodeConfig.ALLOW_PRIVATE_URL, CVMBool.TRUE));
+```
+
+In this example the leaf advertises the peer as an optional routing hint
+and the public node independently opts into relay service.
 
 ```java
 P2PNode dave = P2PNode.create(daveStore, NodeConfig.port(-1), daveKey)
@@ -292,23 +374,24 @@ the node sends the final checkpoint to peers as it closes; see
 
 ### The user area API
 
-One user has data in two independent regions. `P2PIdentity` represents
+For a given public key, either or both records may exist. `P2PIdentity` represents
 `[:id <userKey> :value]`; `P2PNodeRecord` represents
 `[:p2p :nodes <userKey> :value]`. Both are path-specific components already through
-the signing boundary. `P2PUser` is a convenience facade that contains them rather
-than pretending the two paths are one component:
+the signing boundary. `P2PUser` groups records by matching owner key. It does
+not follow the node keys listed in an identity record or enumerate the
+principals a node serves.
 
 ```java
 P2PUser me = node.p2p();              // own area, using the node's key pair
 me.identity().setIdentity(identityMap); // signed on write
 me.identity().sync();                 // merge this working path
 
-me.node().cursor()                    // independent node-record component
+me.node().setNodeInfo(nodeInfo);      // independent node-record component
 
 P2PUser draft = me.fork();            // identity edits, isolated
-draft.cursor().set(...);
+draft.setIdentity(...);
 draft.sync();                         // merged back; refused if the record changed too
-node.getApplication().sync();         // publish the complete root
+node.getNodeServer().getHost().sync(); // publish the host root
 ```
 
 Each component cursor is scoped to one user and one region; no other user's data is
@@ -316,6 +399,20 @@ reachable through it. `node.p2p(someoneElse)` is a readable facade over their
 published components. Writes require an authorised signer for that owner
 (see [Owner binding](#owner-binding) above). A facade fork isolates identity edits;
 use `me.node().fork()` to stage the independent node-record component.
+
+On a host shared with other applications, the P2P application merges `:id` and `:p2p`,
+and the others normally use its `p2p(owner, signer)`. An application that needs a
+user's P2P components inside its own forks or transactions views the two regions from
+its region container, with the components the P2P application uses itself:
+
+```java
+P2PIdentities identities = view(P2PLattice.KEY_ID, P2PIdentities::new);
+P2PRegion p2p = view(P2PLattice.KEY_P2P, P2PRegion::new);
+P2PUser user = P2PUser.create(identities.identity(owner, signer), p2p.node(owner, signer));
+```
+
+Both reconcile a region changed on both sides user by user, so such an application's
+edits never bring back a record the P2P application dropped.
 
 ## Running a node
 

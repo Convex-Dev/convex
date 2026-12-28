@@ -54,6 +54,7 @@ public final class AutoSync implements Closeable {
 	 * close the store.
 	 *
 	 * @throws IOException if the final checkpoint fails
+	 * @throws IllegalStateException if called by the worker or from a host publication callback
 	 */
 	@Override
 	public void close() throws IOException {
@@ -112,6 +113,7 @@ public final class AutoSync implements Closeable {
 
 	private void stop(HostWorker.Step last) throws IOException {
 		if (closed) return;
+		host.checkNotPublishing();
 		try {
 			worker.stop(last);
 		} finally {

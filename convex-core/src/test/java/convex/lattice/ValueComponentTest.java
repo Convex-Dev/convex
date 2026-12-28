@@ -25,9 +25,11 @@ import convex.core.lang.RT;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.MissingValueException;
 import convex.lattice.cursor.ProjectionCursor;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
 import convex.lattice.cursor.Transactions;
 import convex.lattice.cursor.PathCursor;
+import convex.test.lattice.ComponentChecks;
 
 class ValueComponentTest {
 	private static final AString DATA=Strings.create("data");
@@ -47,6 +49,12 @@ class ValueComponentTest {
 			if (RAW.equals(segments[start])) return new ValueComponent<>(cursor().path(DATA)).resolve(segments,start+1,end);
 			return super.resolve(segments,start,end);
 		}
+	}
+
+	@Test void keepsTheComponentReconcileRules() {
+		var component=new ValueComponent<ACell>(new Root<>());
+		assertNull(ComponentChecks.checkConcurrentEdits(component,CVMLong.create(1000),
+			value -> value.cursor().set(Strings.create("a")),value -> value.cursor().set(Strings.create("b"))));
 	}
 
 	@Test void baseHasValuesButNoImplicitNamespaceOrMerge() {
@@ -129,7 +137,7 @@ class ValueComponentTest {
 		var component=new ValueComponent<ACell>(root) {
 			private final AForkableCursor<ACell> exposed=ProjectionCursor.create(root,
 				stored -> RT.getIn(stored,DATA),(stored,value) -> PathCursor.assocExisting(stored,value,DATA));
-			@Override public AForkableCursor<ACell> cursor() { return exposed; }
+			@Override protected AForkableCursor<ACell> cursor() { return exposed; }
 		};
 		assertEquals(Maps.of(NAME,CVMLong.ONE),component.value());
 		component.resolve(NAME).cursor().set(CVMLong.TWO);
@@ -225,6 +233,20 @@ class ValueComponentTest {
 		assertFalse(json.resolve(twelve).exists());
 	}
 
+	@Test void JSONPositionIsCheckedAgainAfterAConflict() {
+		ACell initial=Vectors.of(CVMLong.ONE);
+		ACell changed=Maps.of(CVMLong.ZERO,CVMLong.ONE);
+		var root=new Root<ACell>(initial) {
+			@Override protected boolean install(ACell held,ACell next) {
+				if (held==initial) assertTrue(super.install(held,changed));
+				return super.install(held,next);
+			}
+		};
+		var position=new JSONValueComponent<>(root).resolve(ZERO);
+		assertThrows(PathWriteException.class,() -> position.cursor().set(CVMLong.TWO));
+		assertSame(changed,root.get());
+	}
+
 	@Test void JSONIntegerMapKeysNeverBecomePositions() {
 		var root=Root.<ACell>create(Maps.of(CVMLong.ZERO,CVMLong.ONE));
 		var key=new JSONValueComponent<>(root).resolve(ZERO);
@@ -308,5 +330,20 @@ class ValueComponentTest {
 		conflicting.cursor().set(CVMLong.ONE);
 		live.cursor().set(CVMLong.TWO);
 		assertThrows(MergeConflictException.class,conflicting::sync);
+	}
+
+	@Test void valueComponentsOverTheViewAreReadOnlyThroughout() {
+		AString a=Strings.create("a");
+		AString zero=Strings.create("0");
+		var root=new Root<ACell>(Maps.of(a,Vectors.of(CVMLong.ONE)));
+		var json=new JSONValueComponent<>(root.readOnly()).resolve(a,zero);
+		assertEquals(CVMLong.ONE,json.value());
+		assertThrows(ReadOnlyCursorException.class,() -> json.cursor().set(CVMLong.TWO));
+		var component=new ValueComponent<>(root.readOnly());
+		var literal=component.resolve(a);
+		assertThrows(ReadOnlyCursorException.class,() -> literal.cursor().set(Vectors.empty()));
+		assertThrows(ReadOnlyCursorException.class,component::sync);
+		assertEquals(Vectors.of(CVMLong.ONE),literal.sync());
+		assertEquals(Vectors.of(CVMLong.ONE),RT.getIn(root.get(),a));
 	}
 }

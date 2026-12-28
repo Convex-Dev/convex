@@ -22,8 +22,10 @@ import convex.lattice.LatticeHost;
 import convex.lattice.OwnedIndex;
 import convex.lattice.SingleRegion;
 import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.Root;
 import convex.lattice.generic.MaxLattice;
 import convex.lattice.generic.SignedLattice;
+import convex.test.lattice.ComponentChecks;
 
 /**
  * An owner identity can author through several public keys. The host stores
@@ -90,6 +92,15 @@ class OwnedScoresApplicationTest {
 	}
 
 	/** Different authorised signers update one owner slot; a replica verifies and keeps the winner's envelope. */
+	@Test void scoresKeepTheComponentMergeRules() {
+		var authority=new Authority();
+		authority.authorise(TEAM,ALICE.getAccountKey(),BOB.getAccountKey());
+		var scores=new Scores(new Root<>(),authority);
+		Index<AString,SignedData<AInteger>> alice=Index.of(TEAM,ALICE.signData(CVMLong.create(10)));
+		assertNull(ComponentChecks.checkCommutingDeliveries(scores,alice,Index.of(TEAM,BOB.signData(CVMLong.create(20)))));
+		assertNull(ComponentChecks.checkRefusedDeliveries(scores,alice,Index.of(TEAM,STRANGER.signData(CVMLong.create(30)))));
+	}
+
 	@Test void twoAuthorisedUsersShareAnIdentityAndAReplicaNeedsNoSigningKey() {
 		var authority=new Authority();
 		authority.authorise(TEAM,ALICE.getAccountKey(),BOB.getAccountKey());
@@ -99,7 +110,7 @@ class OwnedScoresApplicationTest {
 		var bob=app.component().score(TEAM,BOB);
 		alice.record(10);
 		bob.record(20);
-		assertEquals(CVMLong.create(20),alice.cursor().get());
+		assertEquals(CVMLong.create(20),alice.value());
 		assertTrue(host.cursor().get().isEmpty());
 		app.sync();
 

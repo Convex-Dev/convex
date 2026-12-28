@@ -16,8 +16,6 @@ import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.prim.CVMLong;
 import convex.core.util.Utils;
-import convex.lattice.ALatticeComponent;
-import convex.lattice.IndexComponent;
 import convex.lattice.OwnedMap;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
@@ -47,8 +45,8 @@ import convex.lattice.generic.OwnerMapLattice;
  * AString myDid = DID.forKey(myKeyPair.getAccountKey());
  * social.user(myDid).feed().post("Hello!");
  *
- * // Connected beneath a hosted application component
- * Social social = Social.connect(application, myKeyPair);
+ * // Bound by the application that holds the :social region
+ * Social social = Social.connect(region, DIDKeyAuthorizer.CONVEX, signer, clock);
  *
  * // Fork for batch operations
  * Social forked = social.fork();
@@ -106,7 +104,7 @@ public class Social extends OwnedMap<ACell,Index<Keyword,ACell>> implements Tran
 			AOwnerLattice<ACell,Index<Keyword,ACell>,AHashMap<ACell,SignedData<Index<Keyword,ACell>>>> owners,
 			BiFunction<ACell,Index<Keyword,ACell>,SignedData<Index<Keyword,ACell>>> signer,
 			Supplier<CVMLong> clock) {
-		super(owners,cursor);
+		super(owners,cursor,SocialUser.RECONCILE);
 		this.signer=signer;
 		this.clock=Objects.requireNonNull(clock);
 	}
@@ -145,17 +143,6 @@ public class Social extends OwnedMap<ACell,Index<Keyword,ACell>> implements Tran
 			BiFunction<ACell,Index<Keyword,ACell>,SignedData<Index<Keyword,ACell>>> signer,
 			Supplier<CVMLong> clock) {
 		return new Social(cursor,ownerLattice(authoriser),signer,clock);
-	}
-
-	/** Opens a relay view of an application's standard social region. */
-	public static Social connect(ALatticeComponent<Index<Keyword,ACell>> application) {
-		return connect(new IndexComponent<>(application.cursor()).path(KEY_SOCIAL));
-	}
-
-	/** Opens a did:key author view of an application's standard social region. */
-	public static Social connect(ALatticeComponent<Index<Keyword,ACell>> application,AKeyPair keyPair) {
-		return connect(new IndexComponent<>(application.cursor()).path(KEY_SOCIAL),
-			DIDKeyAuthorizer.CONVEX,(owner,value) -> keyPair.signData(value),Utils::getCurrentTimestampCell);
 	}
 
 	/**
@@ -200,11 +187,8 @@ public class Social extends OwnedMap<ACell,Index<Keyword,ACell>> implements Tran
 		return new Social(cursor,getLattice(),signer,clock);
 	}
 
-	/** Explicit authoring policy shared by delivery and fork reconciliation. */
 	@Override
-	protected AHashMap<ACell, SignedData<Index<Keyword, ACell>>> mergeValues(
-			AHashMap<ACell, SignedData<Index<Keyword, ACell>>> own,
-			AHashMap<ACell, SignedData<Index<Keyword, ACell>>> other) {
-		return signer==null?super.mergeValues(own,other):getLattice().mergeAndSign(own,other,signer);
+	protected BiFunction<ACell,Index<Keyword,ACell>,SignedData<Index<Keyword,ACell>>> signer() {
+		return signer;
 	}
 }

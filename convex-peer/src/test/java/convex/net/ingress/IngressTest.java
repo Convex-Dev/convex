@@ -370,15 +370,21 @@ public class IngressTest {
 		AConnection conn = connection(replies);
 		Message bad = query(conn, 9);
 		List<Message> routed = new CopyOnWriteArrayList<>();
+		Gate gate = new Gate();
 		IngressChannel c = ingress.register(conn, m -> {
-			if (m == bad) throw new IllegalStateException("Test failure");
+			if (m == bad) {
+				gate.pass();
+				throw new IllegalStateException("Test failure");
+			}
 			routed.add(m);
 			return null;
 		}, () -> {});
-		CompletableFuture<Void> idle = idle(ingress, c);
 		c.admit(bad);
+		gate.awaitEntered();
 		Message good = raw(conn, 10);
-		c.admit(good);
+		CompletableFuture<Void> idle = idle(ingress, c);
+		c.admit(good); // before the bad message finishes, so the channel is idle only after both
+		gate.open();
 		idle.get(WAIT, TimeUnit.SECONDS);
 		assertEquals(List.of(good), routed);
 		assertEquals(ErrorCodes.PEER, replies.get(0).toResult().getErrorCode());

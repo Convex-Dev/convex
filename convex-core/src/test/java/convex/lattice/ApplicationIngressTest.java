@@ -38,13 +38,14 @@ class ApplicationIngressTest {
 		int preparations;
 		boolean ignore;
 		App(KeyedLattice rule,LatticeHost<Index<Keyword,ACell>> host) {
-			super(host.cursor().fork(),host::persist);
+			super(host.cursor().fork());
 			this.rule=rule;
 		}
-		@Override public Index<Keyword,ACell> merge(Index<Keyword,ACell> incoming) {
+		@SuppressWarnings("unchecked")
+		@Override public Index<Keyword,ACell> merge(ACell incoming) {
 			merges++;
 			if (ignore) return cursor().get();
-			return cursor().updateAndGet(own -> rule.merge(own,incoming));
+			return cursor().updateAndGet(own -> rule.merge(own,(Index<Keyword,ACell>)incoming));
 		}
 		@Override public Index<Keyword,ACell> mergeAt(ACell value,ACell... path) {
 			if (path.length>0) {
@@ -61,8 +62,9 @@ class ApplicationIngressTest {
 		@Override protected Index<Keyword,ACell> reconcile(Index<Keyword,ACell> own,Index<Keyword,ACell> other) {
 			return LatticeComponent.reconcile(rule,LatticeContext.EMPTY,own,other);
 		}
-		<T extends ACell> AForkableCursor<T> resolve(ACell... path) {
-			return LatticeComponent.resolve(cursor(),rule,path);
+		/** A region of this application's root index, created on its first changed write. */
+		<T extends ACell> AForkableCursor<T> region(Keyword key) {
+			return new IndexComponent<Keyword,ACell>(cursor()).entry(key);
 		}
 		@Override protected void beforeSync() { preparations++; }
 	}
@@ -111,8 +113,9 @@ class ApplicationIngressTest {
 		var root=LatticeHost.create(LATTICE.zero(),null);
 		List<Index<Keyword,ACell>> delivered=new ArrayList<>();
 		var app=new App(LATTICE,root) {
-			@Override public Index<Keyword,ACell> merge(Index<Keyword,ACell> incoming) {
-				delivered.add(incoming);
+			@SuppressWarnings("unchecked")
+			@Override public Index<Keyword,ACell> merge(ACell incoming) {
+				delivered.add((Index<Keyword,ACell>)incoming);
 				return super.merge(incoming);
 			}
 		};
@@ -137,9 +140,10 @@ class ApplicationIngressTest {
 	private static final class Board extends LatticeComponent<Index<Keyword,ACell>> {
 		int merges;
 		Board(AForkableCursor<Index<Keyword,ACell>> cursor) { super(BOARD_LATTICE,cursor); }
-		@Override public Index<Keyword,ACell> merge(Index<Keyword,ACell> incoming) {
+		@SuppressWarnings("unchecked")
+		@Override public Index<Keyword,ACell> merge(ACell incoming) {
 			merges++;
-			return cursor().updateAndGet(own -> BOARD_LATTICE.merge(getContext(),own,incoming));
+			return cursor().updateAndGet(own -> BOARD_LATTICE.merge(getContext(),own,(Index<Keyword,ACell>)incoming));
 		}
 	}
 
@@ -153,7 +157,7 @@ class ApplicationIngressTest {
 				return BOARD.equals(key)?(ALatticeComponent<T>)board[0]:super.child(key);
 			}
 		};
-		board[0]=new Board(app.resolve(BOARD));
+		board[0]=new Board(app.region(BOARD));
 		root.addApplication(app);
 
 		root.mergeAt(Sets.of(CVMLong.ONE),BOARD,PLANNED);
@@ -189,7 +193,8 @@ class ApplicationIngressTest {
 			final SignedComponent<ASet<ACell>> owned;
 			OwnerApp() {
 				super(lattice,root);
-				owned=new SignedComponent<>(owners.signingFor(owner.getAccountKey()),resolve(ITEMS,owner.getAccountKey()),owner::signData);
+				owned=new SignedComponent<>(owners.signingFor(owner.getAccountKey()),
+					ComponentTestSupport.entry(region(ITEMS),owner.getAccountKey(),owners.zero()),owner::signData);
 			}
 			@Override public Index<Keyword,ACell> mergeAt(ACell value,ACell... path) {
 				if (path.length==2 && ITEMS.equals(path[0]) && owner.getAccountKey().equals(path[1])) {
@@ -243,7 +248,9 @@ class ApplicationIngressTest {
 			super(FOUR,host);
 			this.interests=List.of(interests);
 		}
-		@Override public Index<Keyword,ACell> merge(Index<Keyword,ACell> incoming) {
+		@SuppressWarnings("unchecked")
+		@Override public Index<Keyword,ACell> merge(ACell root) {
+			Index<Keyword,ACell> incoming=(Index<Keyword,ACell>)root;
 			Index<Keyword,ACell> wanted=FOUR.zero();
 			for (Keyword region:interests) {
 				ACell value=incoming.get(region);

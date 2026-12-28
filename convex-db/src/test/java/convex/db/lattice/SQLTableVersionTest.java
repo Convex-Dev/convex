@@ -1,7 +1,11 @@
 package convex.db.lattice;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -46,6 +50,21 @@ public class SQLTableVersionTest {
 	}
 
 	@Test
+	public void testMissingCountExcludesTombstones() {
+		var tables = schemaWith("t", SQLTable.createState(SCHEMA, CVMLong.ONE));
+		tables.insert("t", 1L, "one");
+		tables.insert("t", 2L, "two");
+		tables.deleteByKey("t", CVMLong.ONE);
+		var legacy = tables.getTable("t").getState().slice(0, SQLTable.POS_LIVE_COUNT);
+		var restored = schemaWith("t", legacy);
+		assertEquals(1, restored.getTable("t").getRowCount());
+		assertEquals(1, restored.getTableView("t").getRowCount());
+		assertEquals(CVMLong.ONE, RowLWW.mergeTable(legacy, legacy).get(SQLTable.POS_LIVE_COUNT));
+		restored.insert("t", 3L, "three");
+		assertEquals(2, restored.getTable("t").getRowCount());
+	}
+
+	@Test
 	public void testMergeTakesSchemaWinnersVersion() {
 		AVector<ACell> earlier0 = SQLTable.createState(SCHEMA, CVMLong.create(1));
 		AVector<ACell> version1 = withVersion(SQLTable.createState(SCHEMA, CVMLong.create(2)), 1);
@@ -83,11 +102,30 @@ public class SQLTableVersionTest {
 	}
 
 	@Test
+	public void standardViewsKeepDefinitionAndRowsTogether() {
+		var db = SQLSchema.create();
+		db.createTable("T", new String[] {"ID", "LABEL"});
+		db.insert("T", 1L, "one");
+		db.insert("T", 2L, "two");
+		db.deleteByKey("T", CVMLong.ONE);
+		TableView.Keyed snapshot = (TableView.Keyed) db.getTableView("T");
+		db.dropTable("T");
+		assertNull(db.getTableView("T"));
+		assertEquals(1, snapshot.getRowCount());
+		assertNull(snapshot.selectByKey(CVMLong.ONE));
+		List<AVector<ACell>> rows = new ArrayList<>();
+		snapshot.forEachRow(rows::add);
+		assertEquals(List.of(Vectors.of(2L, "two")), rows);
+		assertEquals(rows.get(0), snapshot.selectByKey(CVMLong.create(2)));
+	}
+
+	@Test
 	public void testUnsupportedVersionRefused() {
 		AVector<ACell> state = withVersion(SQLTable.createState(SCHEMA, CVMLong.create(1)), 1);
 		SQLSchema tables = schemaWith("t", state);
 
 		assertThrows(IllegalStateException.class, () -> tables.getLiveTable("t"));
+		assertThrows(IllegalStateException.class, () -> tables.getTableView("t"));
 		assertThrows(IllegalStateException.class, () -> tables.selectByKey("t", CVMLong.create(1)));
 		assertThrows(IllegalStateException.class, () -> tables.insert("t", 1L, "one"));
 		assertThrows(IllegalStateException.class, () -> tables.getTable("t").insertRow(

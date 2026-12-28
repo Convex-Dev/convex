@@ -39,7 +39,6 @@ import convex.core.store.AStore;
 import convex.core.store.MemoryStore;
 import convex.core.util.JSON;
 import convex.net.PeerConnectionException;
-import convex.net.PeerName;
 import convex.net.PeerResolver;
 import convex.net.PeerTarget;
 

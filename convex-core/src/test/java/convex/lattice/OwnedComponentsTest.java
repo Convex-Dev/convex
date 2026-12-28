@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -34,6 +36,7 @@ import convex.lattice.cursor.Root;
 import convex.lattice.generic.MaxLattice;
 import convex.lattice.generic.SetLattice;
 import convex.lattice.generic.SignedLattice;
+import convex.test.lattice.ComponentChecks;
 
 /** The same owner rule applies to complete maps, owner paths and local authoring. */
 class OwnedComponentsTest {
@@ -105,8 +108,9 @@ class OwnedComponentsTest {
 		assertNull(owners.get(A));
 		assertFalse(slot.exists());
 		assertFalse(edits.exists());
-		slot.set(null);
-		draft.sync();
+		// Where the map cannot be created, a write is refused whatever its value
+		assertThrows(UnsupportedOperationException.class,() -> slot.set(null));
+		assertThrows(UnsupportedOperationException.class,draft::sync);
 		assertNull(root.get());
 		assertThrows(UnsupportedOperationException.class,() -> slot.set(ALICE.signData(CVMLong.ONE)));
 		assertThrows(UnsupportedOperationException.class,() -> edits.set(CVMLong.ONE));
@@ -266,6 +270,34 @@ class OwnedComponentsTest {
 		}
 	}
 
+	@Test void ownedCollectionsKeepTheComponentMergeRules() {
+		var alice=ALICE.signData(CVMLong.ONE);
+		var bob=BOB.signData(CVMLong.TWO);
+		var higher=DELEGATE.signData(CVMLong.create(3));
+		// Another authorised signer with the same payload ties with Alice's envelope
+		var tied=DELEGATE.signData(CVMLong.ONE);
+		var wrongSigner=BOB.signData(CVMLong.create(9));
+		var unknownOwner=ALICE.signData(CVMLong.create(9));
+		var wrongPayload=ALICE.signData(Strings.create("wrong payload"));
+
+		var index=new OwnedIndex<AString,AInteger>(new Root<>(),MaxLattice.INSTANCE,VERIFIER);
+		assertNull(ComponentChecks.checkCommutingDeliveries(index,Index.of(A,alice,B,bob),Index.of(A,higher)));
+		assertNull(ComponentChecks.checkDeliveries(index,Index.of(A,alice),Index.of(A,tied)));
+		assertNull(ComponentChecks.checkRefusedDeliveries(index,Index.of(A,alice),
+			Index.of(A,wrongSigner),Index.of(UNKNOWN,unknownOwner),Index.of(A,wrongPayload),Index.of(A,CVMLong.create(9))));
+
+		var map=new OwnedMap<AString,AInteger>(new Root<>(),MaxLattice.INSTANCE,VERIFIER);
+		assertNull(ComponentChecks.checkCommutingDeliveries(map,Maps.of(A,alice,B,bob),Maps.of(A,higher)));
+		assertNull(ComponentChecks.checkDeliveries(map,Maps.of(A,alice),Maps.of(A,tied)));
+		assertNull(ComponentChecks.checkRefusedDeliveries(map,Maps.of(A,alice),
+			Maps.of(A,wrongSigner),Maps.of(UNKNOWN,unknownOwner),Maps.of(A,wrongPayload),Maps.of(A,CVMLong.create(9))));
+
+		var keyed=new KeyOwnedIndex<AInteger>(new Root<>(),MaxLattice.INSTANCE);
+		AccountKey aliceKey=ALICE.getAccountKey();
+		assertNull(ComponentChecks.checkCommutingDeliveries(keyed,Index.of(aliceKey,alice,BOB.getAccountKey(),bob),Index.of(aliceKey,ALICE.signData(CVMLong.create(3)))));
+		assertNull(ComponentChecks.checkRefusedDeliveries(keyed,Index.of(aliceKey,alice),Index.of(aliceKey,wrongSigner)));
+	}
+
 	@Test void independentOwnersCommuteAndRepeatedDeliveryIsIdempotent() {
 		for (boolean indexed:new boolean[] {false,true}) {
 			var forward=collection(indexed);
@@ -317,6 +349,65 @@ class OwnedComponentsTest {
 		var unknown=new Count(map.path(UNKNOWN),map.signingFor(UNKNOWN),ALICE::signData);
 		assertThrows(IllegalStateException.class,() -> unknown.set(3));
 		assertNull(map.get(UNKNOWN));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans={true,false})
+	void aSiblingWriteRetriesTheMapUpdateWithoutSigningTwice(boolean indexed) {
+		var map=collection(indexed);
+		var calls=new AtomicInteger();
+		var cursor=map.authoringCursor(A,value -> {
+			// Install another owner's entry just before the first CAS.
+			if (calls.incrementAndGet()==1) map.mergeAt(BOB.signData(CVMLong.TWO),B);
+			return ALICE.signData(value);
+		});
+		cursor.set(CVMLong.ONE);
+		assertEquals(1,calls.get());
+		assertTrue(map.signingFor(A).checkForeign(map.get(A)));
+		assertEquals(CVMLong.ONE,map.get(A).getValue());
+		assertEquals(CVMLong.TWO,map.get(B).getValue());
+	}
+
+	@Test void forkRetainingALiveViewsSignerCanPublishItsSnapshot() {
+		var map=collection(true);
+		var calls=new AtomicInteger();
+		var live=new Count(map.path(A),map.signingFor(A),value -> {
+			calls.incrementAndGet();
+			return ALICE.signData(value);
+		});
+		var draft=new ASignedComponent<AInteger>(live,live.cursor().fork()) {};
+		draft.cursor().set(CVMLong.ONE);
+		var signed=draft.signedValue();
+		assertNull(map.get(A));
+		draft.sync();
+		assertSame(signed,map.get(A));
+		assertEquals(1,calls.get());
+	}
+
+	@Test void reusingASignatureRequiresCurrentAuthorityButNotThePrivateKey() {
+		var authorised=new AtomicReference<>(ALICE.getAccountKey());
+		var key=new AtomicReference<>(ALICE);
+		var map=new OwnedMap<AString,AInteger>(new Root<>(),MaxLattice.INSTANCE,
+			(owner,signer) -> owner.equals(A) && signer.equals(authorised.get()));
+		var draft=map.draft(A,value -> key.get()==null?null:key.get().signData(value));
+		draft.cursor().set(CVMLong.ONE);
+		var first=draft.signedValue();
+		key.set(null);
+		assertSame(first,draft.signedValue());
+		draft.sync();
+		assertSame(first,map.get(A));
+
+		key.set(ALICE);
+		draft.cursor().set(CVMLong.TWO);
+		assertEquals(ALICE.getAccountKey(),draft.signedValue().getAccountKey());
+		authorised.set(DELEGATE.getAccountKey());
+		assertThrows(IllegalStateException.class,draft::signedValue);
+		assertThrows(IllegalStateException.class,draft::sync);
+		assertSame(first,map.get(A));
+		key.set(DELEGATE);
+		draft.sync();
+		assertEquals(DELEGATE.getAccountKey(),map.get(A).getAccountKey());
+		assertEquals(CVMLong.TWO,map.get(A).getValue());
 	}
 
 	@Test void independentDraftsPublishOnlyAtTheirOwnBoundaryAndReconcile() {
@@ -394,8 +485,69 @@ class OwnedComponentsTest {
 		map.mergeAt(newer,owner);
 		assertSame(newer,map.get(owner),"an already signed superset can be adopted");
 		destination.set((M)map.getLattice().zero().assoc(owner,second));
-		map.sync(); // Both the working copy and destination changed since publication.
-		assertSame(newer,destination.get().get(owner),"publication conflicts cannot invoke signing either");
+		var before=destination.get();
+		var working=map.value();
+		assertThrows(MergeConflictException.class,map::sync);
+		assertSame(before,destination.get());
+		assertSame(working,map.value());
+		var union=ALICE.signData(Sets.<CVMLong>of(1,2,3));
+		destination.set((M)before.assoc(owner,union));
+		map.sync();
+		assertSame(union,map.get(owner),"retry can adopt an existing signed union");
+	}
+
+	@Test void publicationPreservesOneSidedRemovalsAndEditsEvenWhenDeliveryWouldKeepTheOldValue() {
+		var live=new OwnedMap<AString,AInteger>(new Root<>(),MaxLattice.INSTANCE,VERIFIER);
+		live.mergeAt(ALICE.signData(CVMLong.TWO),A);
+		live.mergeAt(BOB.signData(CVMLong.TWO),B);
+		var fork=live.fork();
+		var lower=ALICE.<AInteger>signData(CVMLong.ONE);
+		fork.path(A).set(lower);
+		live.cursor().updateAndGet(m -> m.dissoc(B));
+		fork.sync();
+		assertSame(lower,live.get(A));
+		assertNull(live.get(B));
+		assertEquals(live.value(),fork.value());
+	}
+
+	@Test void ownerPolicySeesIndependentEqualEditsAndSignsOnlyTheFinalPayload() {
+		var live=new OwnedMap<AString,AInteger>(new Root<>(),MaxLattice.INSTANCE,VERIFIER);
+		live.mergeAt(ALICE.signData(CVMLong.ONE),A);
+		var signatures=new AtomicInteger();
+		var key=new AtomicReference<>(BOB);
+		var fork=new OwnedMap<AString,AInteger>(live.getLattice(),live.cursor().fork()) {
+			@Override protected AInteger reconcilePayload(AString owner,AInteger base,AInteger own,AInteger other) {
+				assertEquals(A,owner);
+				assertEquals(CVMLong.ONE,base);
+				assertEquals(CVMLong.TWO,own);
+				assertEquals(CVMLong.TWO,other);
+				return CVMLong.create(own.longValue()+other.longValue()-base.longValue());
+			}
+			@Override protected BiFunction<AString,AInteger,SignedData<AInteger>> signer() {
+				return (owner,value) -> {
+					assertEquals(A,owner);
+					assertEquals(CVMLong.create(3),value);
+					signatures.incrementAndGet();
+					return key.get().signData(value);
+				};
+			}
+		};
+		var next=ALICE.signData(CVMLong.TWO);
+		fork.mergeAt(next,A);
+		fork.mergeAt(BOB.signData(CVMLong.ONE),B);
+		live.mergeAt(next,A);
+		var before=live.value();
+		var working=fork.value();
+		assertEquals(0,signatures.get());
+		assertThrows(MergeConflictException.class,fork::sync,"Bob cannot sign for Alice");
+		assertSame(before,live.value(),"Bob's independent edit cannot leak through");
+		assertSame(working,fork.value());
+		key.set(DELEGATE);
+		fork.sync();
+		assertEquals(2,signatures.get(),"one failed attempt and one successful retry");
+		assertEquals(CVMLong.create(3),live.get(A).getValue());
+		assertEquals(DELEGATE.getAccountKey(),live.get(A).getAccountKey());
+		assertSame(working.get(B),live.get(B));
 	}
 
 	@Test @SuppressWarnings({"rawtypes","unchecked"})
@@ -428,7 +580,7 @@ class OwnedComponentsTest {
 		var root=new Root<AHashMap<AString,SignedData<AInteger>>>();
 		var owners=new OwnedMap<AString,AInteger>(root,MaxLattice.INSTANCE,VERIFIER) {
 			private final AForkableCursor<AHashMap<AString,SignedData<AInteger>>> editing=super.cursor().readOnly();
-			@Override public AForkableCursor<AHashMap<AString,SignedData<AInteger>>> cursor() { return editing; }
+			@Override protected AForkableCursor<AHashMap<AString,SignedData<AInteger>>> cursor() { return editing; }
 		};
 		assertThrows(ReadOnlyCursorException.class,() -> owners.path(A).set(ALICE.signData(CVMLong.ONE)));
 		assertThrows(ReadOnlyCursorException.class,() -> owners.authoringCursor(A,ALICE::signData).set(CVMLong.ONE));

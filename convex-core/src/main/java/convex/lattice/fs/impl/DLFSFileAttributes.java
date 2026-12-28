@@ -7,14 +7,26 @@ import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.Cells;
+import convex.lattice.fs.DLFSSnapshot;
 import convex.lattice.fs.DLFSNode;
 
 public class DLFSFileAttributes implements BasicFileAttributes {
 
 	private final AVector<ACell> node;
+	private final DLFSSnapshot entry;
 
 	public DLFSFileAttributes(AVector<ACell> node) {
 		this.node=node;
+		this.entry=null;
+	}
+
+	private DLFSFileAttributes(DLFSSnapshot entry) {
+		this.entry=entry;
+		this.node=null;
+	}
+
+	public static DLFSFileAttributes fromEntry(DLFSSnapshot entry) {
+		return new DLFSFileAttributes(entry);
 	}
 
 	public static DLFSFileAttributes create(AVector<ACell> node) {
@@ -27,7 +39,7 @@ public class DLFSFileAttributes implements BasicFileAttributes {
 	}
 
 	protected FileTime getFileTime() {
-		return FileTime.fromMillis(DLFSNode.getMTime(node).longValue());
+		return FileTime.fromMillis((entry==null?DLFSNode.getMTime(node):entry.modified()).longValue());
 	}
 
 	@Override
@@ -42,12 +54,12 @@ public class DLFSFileAttributes implements BasicFileAttributes {
 
 	@Override
 	public boolean isRegularFile() {
-		return DLFSNode.isRegularFile(node);
+		return entry==null?DLFSNode.isRegularFile(node):!entry.isDirectory();
 	}
 
 	@Override
 	public boolean isDirectory() {
-		return DLFSNode.isDirectory(node);
+		return entry==null?DLFSNode.isDirectory(node):entry.isDirectory();
 	}
 
 	@Override
@@ -62,6 +74,7 @@ public class DLFSFileAttributes implements BasicFileAttributes {
 
 	@Override
 	public long size() {
+		if (entry!=null) return entry.size();
 		ABlob blob=DLFSNode.getData(node);
 		if (blob!=null) return blob.count();
 		return 0;
@@ -69,7 +82,8 @@ public class DLFSFileAttributes implements BasicFileAttributes {
 
 	@Override
 	public Object fileKey() {
-		return Cells.getHash(node);
+		// The legacy native file key identifies a version, not an inode.
+		return entry==null?Cells.getHash(node):entry.identity();
 	}
 
 }

@@ -1,7 +1,9 @@
 package convex.core.lang.reader;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PushbackReader;
 import java.util.ArrayList;
 import java.util.NoSuchElementException;
 
@@ -10,6 +12,7 @@ import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.Lexer;
 import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.atn.PredictionMode;
@@ -60,7 +63,6 @@ import convex.core.lang.reader.antlr.ConvexParser.ListContext;
 import convex.core.lang.reader.antlr.ConvexParser.LongValueContext;
 import convex.core.lang.reader.antlr.ConvexParser.MapContext;
 import convex.core.lang.reader.antlr.ConvexParser.NilContext;
-import convex.core.lang.reader.antlr.ConvexParser.PathSymbolContext;
 import convex.core.lang.reader.antlr.ConvexParser.QuotedContext;
 import convex.core.lang.reader.antlr.ConvexParser.ResolveContext;
 import convex.core.lang.reader.antlr.ConvexParser.SetContext;
@@ -363,7 +365,11 @@ public class AntlrReader {
 			s=s.substring(1); // skip leading /
 			Symbol sym=Symbol.create(s);
 			if (sym==null) throw parseError(ctx,"invalid path symbol: /"+s);
-			push(sym);
+			// The value before this /name is the head of the path, which may itself be
+			// a path. Replacing it with the lookup nests a longer path from the left.
+			ACell head=pop();
+			if (head==null) throw parseError(ctx.getParent(),"path must start with address or symbol");
+			push(List.create(Symbols.LOOKUP,head,sym));
 		}
 
 		@Override
@@ -396,30 +402,6 @@ public class AntlrReader {
 		}
 
 		@Override
-		public void enterPathSymbol(PathSymbolContext ctx) {
-			// Add a list to accumulate values
-			pushList();
-		}
-
-		@Override
-		public void exitPathSymbol(PathSymbolContext ctx) {
-			ArrayList<ACell> elements=popList();
-			int n=elements.size();
-			
-			ACell lookup=elements.get(0);
-			if (lookup==null) throw parseError(ctx,"path must start with address or symbol");
-			
-			for (int i=1; i<n; i++) {
-				ACell sym=elements.get(i);
-				
-				if (!(sym instanceof Symbol)) throw parseError(ctx,"expected path element to be a symbol but got: "+ RT.getType(sym));
-				// System.out.println(elements);
-				lookup=List.create(Symbols.LOOKUP,lookup,sym);
-			}
-			push(lookup);
-		}
-
-		@Override
 		public void enterAllForms(AllFormsContext ctx) {
 			// Add a new list to stack to capture all forms. readAll() will pop this
 			pushList(); 
@@ -442,6 +424,29 @@ public class AntlrReader {
 	
 	private static final ConvexErrorListener ERROR_LISTENER=new ConvexErrorListener();
 	
+	/**
+	 * A token stream that records when the lexer has reported an error. The
+	 * error leaves the parser through whatever rules are open, and those rules
+	 * must not reach the listener.
+	 */
+	static class GuardedTokenStream extends CommonTokenStream {
+		boolean failed=false;
+
+		GuardedTokenStream(Lexer lexer) {
+			super(lexer);
+		}
+
+		@Override
+		protected int fetch(int n) {
+			try {
+				return super.fetch(n);
+			} catch (ParseException e) {
+				failed=true;
+				throw e;
+			}
+		}
+	}
+
 	// Recommended in https://github.com/antlr/antlr4/blob/dev/doc/listeners.md
 	static class CatchingParser extends ConvexParser {
 		protected boolean listenerExceptionOccurred = false;
@@ -450,8 +455,17 @@ public class AntlrReader {
 		}
 		
 		@Override
+		public void notifyErrorListeners(Token offendingToken, String msg, RecognitionException e) {
+			// The error listener throws, and the parser then leaves each open rule.
+			// Those rules are incomplete, so they must not reach the listener.
+			listenerExceptionOccurred = true;
+			super.notifyErrorListeners(offendingToken, msg, e);
+		}
+
+		@Override
 		protected void triggerExitRuleEvent() {
 			if ( listenerExceptionOccurred ) return;
+			if ((_input instanceof GuardedTokenStream tokens)&&tokens.failed) return;
 			try {
 				// reverse order walk of listeners
 				for (int i = _parseListeners.size() - 1; i >= 0; i--) {
@@ -499,7 +513,7 @@ public class AntlrReader {
 		ConvexLexer lexer=new ConvexLexer(cs);
 		lexer.removeErrorListeners();
 		lexer.addErrorListener(ERROR_LISTENER);
-		CommonTokenStream tokens = new CommonTokenStream(lexer);
+		CommonTokenStream tokens = new GuardedTokenStream(lexer);
 		ConvexParser parser = new CatchingParser(tokens);
 		
 		// We don't need a parse tree, just want to visit everything in our listener
@@ -538,6 +552,17 @@ public class AntlrReader {
 		
 		ArrayList<ACell> top=listener.popList();
 		return Lists.create(top);
+	}
+
+	/**
+	 * Reads one form and leaves the rest of the source unread.
+	 * See {@link convex.core.lang.Reader#readOne(PushbackReader)}.
+	 */
+	public static ACell readOne(PushbackReader source) throws IOException {
+		AList<ACell> forms=readAll(FormScanner.scan(source));
+		if (forms.isEmpty()) throw new EOFException("No more forms to read");
+		if (forms.count()>1) throw new ParseException("Expected whitespace or a delimiter after form: "+truncate(RT.toString(forms.get(0))));
+		return forms.get(0);
 	}
 
 	static ParseTree getParseTree(String input) {

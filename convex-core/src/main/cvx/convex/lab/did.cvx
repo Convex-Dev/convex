@@ -8,6 +8,7 @@
 ;; - IDs are sequentially allocated integers, internal to this registry. Human readable
 ;;   naming is provided by CNS: a named DID (e.g. `did:convex:id.foo`) holds a scoped
 ;;   reference to a registry record (e.g. [~*address* 101]) as its CNS record value.
+;;   The scoped node [@convex.did :ids] also computes these values directly.
 ;; - The required operations Create, Read, Update and Deactivate are implemented on-chain
 ;; - We regard a nil DDO as deactivated. Deactivation is terminal (per CAD043): a
 ;;   deactivated DID cannot be updated, re-authorised or transferred.
@@ -73,6 +74,25 @@
   ([id]
     (get dids id)))
 
+;; A namespace owner can mount this node at any CNS path. Only the DID
+;; operations below edit records. Keep a link to deactivated records so the
+;; resolver can distinguish them from IDs that have never been allocated.
+(defn ^:callable cns-read [segment]
+  (when (and (= :ids *scope*) (str? segment) (<= 1 (count segment) 19))
+    (let [id (loop [i 0 n 0]
+               (if (= i (count segment))
+                 n
+                 (let [d (- (long (nth segment i)) 48)]
+                   (when (<= 0 d 9)
+                     (recur (inc i) (+ (* 10 n) d))))))]
+      (when (and id (= segment (str id)))
+        (if-let [rec (get dids id)]
+          [[*address* id] (nth rec 1) nil nil])))))
+
+(defn ^:callable cns-write [segment record] (fail :TRUST "Read-only DID namespace"))
+(defn ^:callable cns-create-node [segment owner] (fail :TRUST "Read-only DID namespace"))
+(defn ^:callable cns-delete-node [segment & args] (fail :TRUST "Read-only DID namespace"))
+
 (defn
   ^{:callable true
     :doc       {:description "Updates a DDO for a DID. DDO can be a String, or nil to deactivate (terminal)."
@@ -103,6 +123,7 @@
     (let [rec (-active-record id)
           cont (get rec 1)
           _ (or (trust/trusted? cont *caller* :update id) (fail :TRUST "Unauthorised"))
+          _ (reduce (fn [_ a] (or (account? a) (fail :ARGUMENT "Expected an existing account"))) nil auth-set)
           rec (assoc rec 4 auth-set)    ;; update Authorised account set
           rec (assoc rec 3 *timestamp*) ;; update timestamp
           ]
@@ -115,7 +136,7 @@
                 :signature   [{:params [id controller]}]}}
   change-control
   ([controller]
-    (if (nil? *scope*)
+    (if (or (nil? *scope*) (= :ids *scope*))
       (fail :TRUST "Changing controller of DID registry not supported")
       (recur *scope* controller)))
   ([id controller]

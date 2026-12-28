@@ -33,6 +33,8 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Vectors;
+import convex.core.data.prim.CVMBool;
+import convex.core.data.prim.CVMLong;
 import convex.core.message.AConnection;
 import convex.core.message.Message;
 import convex.core.message.MessageTag;
@@ -201,7 +203,9 @@ public class P2PSocialSyncTest {
 
 		// Dave is outbound-only, is told only about Bob, and follows Carol.
 		daveStore=new MemoryStore();
-		NodeConfig daveHost=NodeConfig.port(-1);
+		// A leaf on a local network dials the loopback addresses its peers advertise
+		NodeConfig daveHost=NodeConfig.create(Maps.of(
+			NodeConfig.PORT,CVMLong.create(-1),NodeConfig.ALLOW_PRIVATE_URL,CVMBool.TRUE));
 		daveNode=P2PNode.create(daveStore,daveHost,
 			LatticePropagatorConfig.create(),daveNodeKey);
 		Social dave=daveNode.social(daveDid,daveUserKey);
@@ -271,7 +275,7 @@ public class P2PSocialSyncTest {
 
 	private void assertMaterialised(Social social,Set<AString> expected) {
 		for (AString did:Set.of(aliceDid,bobDid,carolDid,daveDid)) {
-			boolean present=social.cursor().get()!=null && social.cursor().get().get(did)!=null;
+			boolean present=social.value()!=null && social.value().get(did)!=null;
 			assertEquals(expected.contains(did),present,"Unexpected materialisation for "+did);
 		}
 	}

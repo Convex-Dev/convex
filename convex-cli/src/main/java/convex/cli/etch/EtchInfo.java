@@ -18,7 +18,7 @@ description="Outputs summary data about the Etch database.")
 public class EtchInfo extends AEtchCommand{
 	
 	@Option(names={"-o", "--output-file"},
-			description="Output file for the the Etch info.")
+			description="Output file for the Etch info.")
 		private String outputFilename;
 
 	@Override

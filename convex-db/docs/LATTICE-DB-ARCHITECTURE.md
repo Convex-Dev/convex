@@ -2,24 +2,24 @@
 
 ## Cursor Chain
 
-A SQL database is a tree of lattice cursors. Each component is bound to its
-section of the tree through its parent's entry view (`MapComponent.path(key)` or
-`IndexComponent.path(key)`), which creates the entry on the first changed write.
+A SQL database is a tree of lattice cursors. Each component makes its children
+over entries of its own value, through its own domain operation, and the first
+changed write creates the entry.
 
 ```
-LatticeHost                     ← persistence and publication policy
+LatticeHost                         ← persistence and publication policy
   │
-  └── ConvexDB                  ← registered application: database name → database
+  └── ConvexDB                      ← registered application: database name → database
         │
-        └── path("mydb")        ← SQLDatabase: :tables → table store, optional :config → settings
+        └── database("mydb")        ← SQLDatabase: :tables → table store, optional :config → settings
               │
-              └── path(:tables) ← SQLSchema: table name → table entry
+              └── tables()          ← SQLSchema: table name → table entry
                     │
-                    └── path("users") ← SQLTable: schema, rows, ctime, live count, version
+                    └── getTable("users") ← SQLTable: schema, rows, ctime, live count, version
 ```
 
-Each `path()` call creates a lightweight descended cursor that reads/writes through
-its parent. A `set()` or `updateAndGet()` at any level atomically propagates
+Each child's cursor is a lightweight view that reads and writes through its
+parent's. A `set()` or `updateAndGet()` at any level atomically propagates
 up the chain to the root `AtomicReference`. No copies, no extra work — just
 `assocIn` on the immutable tree and a `compareAndSet` at the root.
 
@@ -33,24 +33,72 @@ registers, as the [API summary](#api-summary) shows.
 
 ## Component ↔ Cursor Mapping
 
-Each component extends `ALatticeComponent<V>`, wrapping one cursor in the chain:
+Each component wraps one cursor in the chain. `ConvexDB`, `SQLDatabase` and
+`SQLSchema` hold maps, so they extend `AMapComponent`; `SQLTable` extends
+`ALatticeComponent`:
 
 ```
 LatticeHost   cursor: AHashMap<AString, Index>    hosted root
   └── ConvexDB  cursor: AHashMap<AString, Index>    database map (here the same cursor)
-        └── SQLDatabase cursor: Index<Keyword, ACell>   path(database-name)
-              └── SQLSchema cursor: Index<AString, AVector> path(:tables)
-                    └── SQLTable cursor: AVector<ACell>      path(table-name)
+        └── SQLDatabase cursor: Index<Keyword, ACell>   entry for the database name
+              └── SQLSchema cursor: Index<AString, AVector> entry for :tables
+                    └── SQLTable cursor: AVector<ACell>      entry for the table name
 ```
 
 `database()`, `tables()` and `table()` each construct the child component over
-its entry view, one level down, passing on the merge policy and clock. This is the same pattern as
-`SocialUser.feed()` and `SocialUser.follows()` in convex-social.
+the parent's own entry view, one level down, passing on the merge policy and
+clock. The entry views stay inside their components: an application reaches a
+database or a table only through these operations.
 
 Components hold no link to their parent. Constructing one reads and writes nothing:
 connecting to a database that does not exist, or reading it, creates no state. The
 first changed write creates the database, and the table store within it, through
-the cursor defaults.
+the parents' entry views.
+
+## Reading a database component
+
+`DatabaseView` and `TableView` in `convex.db.lattice` are the read interfaces
+shared by direct clients and Calcite. The standard `SQLSchema` implements
+`DatabaseView`. An application can implement it on another lattice component,
+or adapt a component it already owns. The component retains its own cursor,
+state format, merge policy and transaction scope.
+
+* `getTableNames()` lists visible tables. `getTableView(name)` opens a live
+  table by its stored name, returning null for absence. Each returned view
+  presents the definition and rows from one consistent state.
+* `TableView.Binding` describes the columns in row order using
+  `TableView.ColumnType` and optionally declares the primary key by column ordinal.
+  A column supplies a logical type name and optional precision and scale.
+  The Calcite adapter maps these to `ConvexColumnType`. Providers already
+  returning `ConvexColumnType[]` can keep that return type when recompiled.
+  Its equality determines when a prepared plan can be reused. Include every
+  change that affects how a plan interprets rows. The standard binding uses
+  schema and format version as specified by [CAD 039](https://docs.convex.world/docs/cad/convex_sql).
+* `forEachRow` visits visible rows as vectors of cells. A table can omit
+  the row count and point lookup. Implement `TableView.Keyed` to offer direct
+  lookup by logical key. The current optimizer uses it for equality on a
+  complete single-column key at position zero. Other cases use a scan.
+
+Calcite resolves the table again on execution and checks the binding before
+reading it. Keep caller visibility and transaction state out of the plan.
+Scans, lookups and counts must agree for the same view. For a standard database
+Calcite uses `SQLDatabase.snapshot()` to capture the mounted database once per
+query execution. This shares the immutable database value without copying rows
+or taking a writer claim. The snapshot is read-only and holds no signing key.
+An application mounting a custom view controls its own read scope and supplies
+views over one snapshot when it needs consistency across multiple tables.
+See [custom JDBC views](JDBC.md#custom-database-views) for mounting examples.
+
+The standard database implements `TransactionalComponent`. Both transaction
+forms read an absent database as empty and create it only on a changed commit.
+`db.transact(action)` can repeat the entire decision once if the database changed
+under a write. Keep external effects out of that callback. The exclusive form
+(`db.exclusive().transact(action)` or `db.transactExclusively(action)`)
+runs a callback once on a private draft. Use that draft for every read and
+write in the decision. An exception discards the draft. An operation on a
+database fork publishes only to that fork. The local claim covers writes
+through the same boundary. A conflicting edit through a parent or reentrant
+writer can still cause `SQLDatabase.Conflict` at publication.
 
 ## Clock
 
@@ -68,6 +116,12 @@ millisecond tie, and a tie keeps the value already held. Under `RowLWW`, a row
 stamped before its table's `ctime` belongs to an earlier table and is dropped on
 merge, so a clock that reads behind a table's creation loses the rows it stamps.
 
+For a single writer, `ConvexDB.create(RowLWW::merge, RowLWW.increasingClock(0))`
+orders writes even within one millisecond. Share the supplier across all of
+that writer's bindings. It can advance ahead of wall time. On restart, seed
+it with the highest stamp previously issued. The application is responsible
+for retaining that bound across restarts. Independent writers can still tie.
+
 ## Cursor Descent
 
 Each child component retains its descended cursor rather than repeatedly reading
@@ -77,7 +131,7 @@ navigation without adding another copy of the application state.
 
 ## Transaction Forks
 
-`ConvexDB.database()` returns a live path beneath the hosted database map. A
+`ConvexDB.database()` returns a live view beneath the hosted database map. A
 transaction forks that `SQLDatabase`; this gives atomic commit and cheap rollback:
 
 ```
@@ -190,11 +244,18 @@ An entry's `ctime` is the time the table was created, or dropped for a tombstone
 writes leave it unchanged. A row written before a table was created belongs to an
 earlier table of that name, so when one side holds a row the other lacks, the row
 survives only if it was written at or after the other side's `ctime`. Rows written
-before a `DROP TABLE` therefore never return, whether a copy missed the drop or the
-table was created again, and every copy of a single writer's tables converges to the
-writer's own while its clock stamps each write at or after the table's `ctime`. `DROP TABLE`
+before a `DROP TABLE` therefore never return when the writer supplies strictly
+increasing stamps, even if a copy missed the drop and the table was created again. `DROP TABLE`
 writes only the tombstone: a dropped table holds just the rows written after it was
 dropped, which no reader sees.
+
+When two whole tables merge, `RowLWW` adjusts each stored live count for rows
+that became live or stopped being live relative to that table. If the results
+disagree or either count is missing, it recounts the merged rows, excluding
+tombstones. This repairs a single stale count while skipping shared branches
+when counts agree. Two counts with the same error can still agree. A delivery
+of individual rows adjusts only the held count. Readers count live rows when
+the count is absent, as required by [CAD039](https://docs.convex.world/docs/cad/convex_sql).
 
 A table entry without a `ctime` carries only rows, from a delivery below the entry: its
 rows merge into a table that exists, live or dropped, as those of a whole entry would,

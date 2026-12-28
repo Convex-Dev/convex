@@ -1,6 +1,5 @@
 package convex.core.data;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -18,6 +17,7 @@ import convex.core.exceptions.TODOException;
 import convex.core.lang.RT;
 import convex.core.util.Bits;
 import convex.core.util.MergeFunction;
+import convex.core.util.ThreeWayMerge;
 import convex.core.util.Utils;
 
 /**
@@ -582,6 +582,18 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 	}
 
 	@Override
+	protected int copyKeys(ACell[] keys, int offset) {
+		Walk<Void> progress=new Walk<>();
+		walk(entry -> {
+			// walk advances done only after this completes, so overflow recovery
+			// retries the same output position if loading a key overflows the stack.
+			keys[offset+(int)progress.done]=entry.getKey();
+			return true;
+		},progress);
+		return offset+(int)count;
+	}
+
+	@Override
 	public void forEach(BiConsumer<? super K, ? super V> action) {
 		walk(me -> {
 			action.accept(me.getKey(), me.getValue());
@@ -675,7 +687,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 				// just add entry at this position
 				return new Index<K, V>(getDepth(), e, (Ref[]) children, mask, count + 1);
 			}
-			if (entry == e) return this;
+			if (sameEntry(entry, e)) return this;
 
 			// swap entry, no need to change count
 			return new Index<K, V>(getDepth(), e, (Ref[]) children, mask, count);
@@ -757,7 +769,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 			if (newKeyLength==node.getDepth()) {
 				if (node.entry==null) {
 					result=new Index<K,V>(node.getDepth(),e,(Ref[])node.children,node.mask,node.count+1);
-				} else if (node.entry==e) {
+				} else if (sameEntry(node.entry,e)) {
 					result=node;
 				} else {
 					result=new Index<K,V>(node.getDepth(),e,(Ref[])node.children,node.mask,node.count);
@@ -984,6 +996,24 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 	@Override
 	protected MapEntry<K, V> getEntryByHash(Hash hash) {
 		throw new UnsupportedOperationException();
+	}
+
+	/** Whether an entry given to assoc has the identical key and the identical value as the entry held. */
+	private static <K extends ACell, V extends ACell> boolean sameEntry(MapEntry<K, V> held, MapEntry<K, V> e) {
+		if (held == e) return true;
+		return identical(held.getKeyRef(), e.getKeyRef()) && identical(held.getValueRef(), e.getValueRef());
+	}
+
+	/** Whether two references are known, without a store read, to hold the identical object. */
+	private static <T extends ACell> boolean identical(Ref<T> held, Ref<T> given) {
+		if (held == given) return true;
+		// Not read back: an unloaded reference counts as a change, though a read might find the identical object
+		if (unloaded(held) || unloaded(given)) return false;
+		return held.getValue() == given.getValue();
+	}
+
+	private static boolean unloaded(Ref<?> ref) {
+		return (ref instanceof RefSoft<?> soft) && !soft.hasReference();
 	}
 
 	private static long effectiveLength(ABlobLike<?> prefix) {
@@ -1497,6 +1527,218 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 		return hm;
 	}
 
+	/** Internal ordinary-merge mode: keep both single sides, replace whole matching entries. */
+	private static final MergeFunction<ACell> OVERWRITE = (a, b) -> b;
+
+	/**
+	 * Ordinary right-biased merge. Index operands share unchanged radix branches;
+	 * other maps retain the entry-insertion conversion path. Unlike callback
+	 * merges, an incoming nil is a stored value, and the incoming key is retained.
+	 */
+	@SuppressWarnings("unchecked")
+	@Override
+	public Index<K, V> merge(AMap<K, V> b) {
+		if (b == this || b.count() == 0) return this;
+		if (!(b instanceof Index)) return (Index<K, V>) super.merge(b);
+		Index<K, V> other = (Index<K, V>) b;
+		if (count == 0) return other;
+		if (other.count == 1) return assocEntry(other.entry);
+		MergeFunction<V> mode = (MergeFunction<V>) OVERWRITE;
+		try {
+			return mergeNode(this, other, mode);
+		} catch (StackOverflowError e) {
+			return mergeIntoDeep(this, other, mode);
+		}
+	}
+
+	@Override
+	public void visitDifferences(AMap<K,V> after,AMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		if (!(after instanceof Index<K,V> next) || (selection!=null && !(selection instanceof Index))) {
+			throw new IllegalArgumentException("Expected indexes");
+		}
+		Objects.requireNonNull(visitor);
+		if ((selection!=null && selection.isEmpty()) || sameRoot(next)) return;
+		visitChanges(this,next,(Index<?,?>)selection,visitor,0,0);
+	}
+
+	/** Only needed below the recursive depth limit. Keep child refs lazy until their turn. */
+	private record Pending<K extends ABlobLike<?>,V extends ACell>(Ref<Index<K,V>> before,Ref<Index<K,V>> after,
+			Ref<? extends Index<?,?>> selection,long split,Pending<K,V> rest) {}
+
+	private static <K extends ABlobLike<?>,V extends ACell> void visitChanges(Index<K,V> before,Index<K,V> after,
+			Index<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,long prefix,int level) {
+		Pending<K,V> pending=null;
+		for (;;) {
+			long split=Math.min(before.branchDepth(),after.branchDepth());
+			if (selection!=null) split=Math.min(split,selection.branchDepth());
+			if (split<prefix) throw new IllegalArgumentException("Non-increasing Index depth");
+			MapEntry<K,V> a=before.getDepth()==split?before.entry:null;
+			MapEntry<K,V> b=after.getDepth()==split?after.entry:null;
+			if (selection==null || (selection.getDepth()==split && selection.entry!=null)) {
+				visitSlot(a,b,selection==null?null:selection.entry,visitor);
+			}
+			int sm=selection==null?0xffff:selection.maskAt(split);
+			int am=sm==0?0:before.maskAt(split);
+			int bm=sm==0?0:after.maskAt(split);
+			if (selection!=null && split>prefix) {
+				if ((am&sm)!=0 && !before.matchesPrefix(selection,prefix,split)) am=0;
+				if ((bm&sm)!=0 && !after.matchesPrefix(selection,prefix,split)) bm=0;
+			}
+			for (int bits=sm & (am|bm);bits!=0;bits&=bits-1) {
+				int digit=Integer.numberOfTrailingZeros(bits);
+				var left=before.part(split,am,digit);
+				var right=after.part(split,bm,digit);
+				if (sameBranch(left,right)) continue;
+				var keys=selection==null?null:selection.part(split,sm,digit);
+				if (level<64) {
+					visitChanges(left==null?none():left.getValue(),right==null?none():right.getValue(),
+							keys==null?null:keys.getValue(),visitor,split+1,level+1);
+				} else {
+					pending=new Pending<>(left,right,keys,split,pending);
+				}
+			}
+			if (pending==null) return;
+			before=pending.before==null?none():pending.before.getValue();
+			after=pending.after==null?none():pending.after.getValue();
+			selection=pending.selection==null?null:pending.selection.getValue();
+			prefix=pending.split+1;
+			pending=pending.rest;
+		}
+	}
+
+	/** A shared entry key or child proves the common prefix without a read. */
+	private boolean matchesPrefix(Index<?,?> keys,long start,long split) {
+		return sameBranch(getRef(0),keys.getRef(0))
+				|| getPrefix().hexMatch(keys.getPrefix(),start,split-start)==split-start;
+	}
+
+	/** Equal depths can hide different compressed prefixes. Check complete logical keys here. */
+	private static <K extends ABlobLike<?>,V extends ACell> void visitSlot(MapEntry<K,V> a,MapEntry<K,V> b,
+			MapEntry<?,?> selected,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		if (a==b) return;
+		if (selected!=null) {
+			ABlobLike<?> key=(ABlobLike<?>)selected.getKey();
+			if (!entryKeyMatch(key,a)) a=null;
+			if (!entryKeyMatch(key,b)) b=null;
+		} else if (a!=null && b!=null && !a.keyEquals(b) && !keyMatch(a.getKey(),b.getKey())) {
+			visitor.accept(a,null);
+			visitor.accept(null,b);
+			return;
+		}
+		if (!Utils.equals(a,b)) visitor.accept(a,b);
+	}
+
+	@Override
+	public Index<K,V> mergeThreeWay(AMap<K,V> base,AMap<K,V> own,ThreeWayMerge<MapEntry<K,V>> merge) {
+		if (!(base instanceof Index<K,V> b) || !(own instanceof Index<K,V> o)) {
+			throw new IllegalArgumentException("Expected two indexes");
+		}
+		Objects.requireNonNull(merge);
+		if (Cells.equals(b,o)) return this;
+		if (Cells.equals(b,this)) return o;
+		return mergeThree(b,o,this,merge,0,0);
+	}
+
+	/** Align the compressed prefixes. A node below the split contributes one whole child. */
+	@SuppressWarnings({"unchecked","rawtypes"})
+	private static <K extends ABlobLike<?>,V extends ACell> Index<K,V> mergeThree(Index<K,V> base,
+			Index<K,V> own,Index<K,V> dest,ThreeWayMerge<MapEntry<K,V>> merge,long prefix,int level) {
+		// Switch before exhausting the stack. Never replay completed callbacks or catch a callback's error.
+		if (level==64) return mergeThreeDeep(base,own,dest,merge);
+		long split=Math.min(base.branchDepth(),Math.min(own.branchDepth(),dest.branchDepth()));
+		if (split<prefix) throw new IllegalArgumentException("Non-increasing Index depth");
+		if (split>prefix && !sharedPrefix(base,own,dest)) {
+			ABlob first=(base.isEmpty()?own:base).getPrefix();
+			if (!own.isEmpty()) split=prefix+first.hexMatch(own.getPrefix(),prefix,split-prefix);
+			if (!dest.isEmpty()) split=prefix+first.hexMatch(dest.getPrefix(),prefix,split-prefix);
+		}
+		MapEntry<K,V> prior=dest.getDepth()==split?dest.entry:null;
+		MapEntry<K,V> entry=dest.mergeSlot(base.getDepth()==split?base.entry:null,
+				own.getDepth()==split?own.entry:null,prior,merge);
+		long size=dest.count+(entry==null?0:1)-(prior==null?0:1);
+		int bm=base.maskAt(split),om=own.maskAt(split),dm=dest.maskAt(split);
+		int mask=0;
+		Ref<Index<K,V>>[] out=null;
+		for (int bits=bm|om|dm;bits!=0;bits&=bits-1) {
+			int digit=Integer.numberOfTrailingZeros(bits);
+			Ref<Index<K,V>> b=base.part(split,bm,digit);
+			Ref<Index<K,V>> o=own.part(split,om,digit);
+			Ref<Index<K,V>> d=dest.part(split,dm,digit);
+			Ref<Index<K,V>> kept=d;
+			if (!Objects.equals(b,o)) {
+				if (Objects.equals(b,d)) {
+					kept=o;
+				} else {
+					Index<K,V> old=(d==null)?none():d.getValue();
+					Index<K,V> next=mergeThree(b==null?none():b.getValue(),o==null?none():o.getValue(),
+							old,merge,split+1,level+1);
+					if (next!=old) kept=next.isEmpty()?null:next.getRef();
+				}
+			}
+			if (kept!=d) {
+				if (d!=null) size-=d.getValue().count;
+				if (kept!=null) size+=kept.getValue().count;
+				if (out==null) {
+					out=new Ref[Integer.bitCount(bm|om|dm)];
+					if (mask!=0) {
+						if (dest.getDepth()==split) System.arraycopy(dest.children,0,out,0,Integer.bitCount(mask));
+						else out[0]=dest.getRef();
+					}
+				}
+			}
+			if (kept!=null) {
+				if (out!=null) out[Integer.bitCount(mask)]=kept;
+				mask|=1<<digit;
+			}
+		}
+		if (out==null && entry==prior) return dest;
+		if (size==0) return none();
+		if (out==null) {
+			if (dest.isEmpty() || dest.getDepth()==split) out=dest.children;
+			else out=new Ref[]{dest.getRef()};
+		}
+		int n=Integer.bitCount(mask);
+		if (entry==null && n==1) return out[0].getValue();
+		if (out.length!=n) out=Arrays.copyOf(out,n);
+		return new Index<>(split,entry,(Ref[])out,(short)mask,size);
+	}
+
+	private long branchDepth() {
+		return isEmpty()?MAX_DEPTH:getDepth();
+	}
+
+	private int maskAt(long split) {
+		if (isEmpty()) return 0;
+		return getDepth()==split?(mask&0xffff):1<<getPrefix().getHexDigit(split);
+	}
+
+	private Ref<Index<K,V>> part(long split,int digits,int digit) {
+		if ((digits & (1<<digit))==0) return null;
+		return getDepth()==split?getChildRef(digit):getRef();
+	}
+
+	/** Ordered walk of just the deep sub-trie, using stack-safe point operations. */
+	private static <K extends ABlobLike<?>,V extends ACell> Index<K,V> mergeThreeDeep(Index<K,V> base,
+			Index<K,V> own,Index<K,V> dest,ThreeWayMerge<MapEntry<K,V>> merge) {
+		Index<K,V> result=dest;
+		long bi=0,oi=0;
+		while (bi<base.count || oi<own.count) {
+			MapEntry<K,V> b=bi<base.count?base.entryAt(bi):null;
+			MapEntry<K,V> o=oi<own.count?own.entryAt(oi):null;
+			if (b!=null && o!=null && !keyMatch(b.getKey(),o.getKey())) {
+				if (b.getKey().compareTo(o.getKey())<0) o=null; else b=null;
+			}
+			if (b!=null) bi++;
+			if (o!=null) oi++;
+			if (Utils.equals(b,o)) continue;
+			K key=(b==null?o:b).getKey();
+			MapEntry<K,V> d=dest.getEntry(key);
+			MapEntry<K,V> kept=dest.mergeSlot(b,o,d,merge);
+			if (kept!=d) result=kept==null?result.dissocDeep(key):result.assocEntryDeep(kept,0);
+		}
+		return result;
+	}
+
 	@Override
 	public Index<K, V> mergeDifferences(AMap<K, V> b, MergeFunction<V> func) {
 		if (b instanceof Index) {
@@ -1600,14 +1842,39 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 		return children[i];
 	}
 
+	/** Corresponding ref in the held radix tree, for Maps.preferRepresentation. */
+	Ref<?> matchingRef(Index<?,?> held,int i) {
+		int child=(entry==null)?i:i-2;
+		if (child>=0 && depth==held.depth && mask==held.mask) return held.children[child];
+		if (child<0 && entry==held.entry) return entry.getRef(i);
+		// An equal key identifies the entry even when its depth is still unresolved.
+		if (child<0 && held.entry!=null && (entry.getKeyRef()==held.entry.getKeyRef()
+				|| entry.getKeyRef().equals(held.entry.getKeyRef()))) {
+			return held.entry.getRef(i);
+		}
+		long d=getDepth();
+		while (held.getDepth()<d) {
+			// The target was promoted past a split in the held tree.
+			long at=held.getDepth();
+			held=held.getChild(getPrefix().getHexDigit(at));
+			if (held==null || held.getDepth()<=at) return null;
+		}
+		if (child<0) {
+			if (held.entry==null || held.getDepth()!=d) return null;
+			// A slot can keep its value while the exact key changes.
+			if (i==0) return held.entry.getKeyRef();
+			return entryKeyMatch(entry.getKey(),held.entry) ? held.entry.getValueRef() : null;
+		}
+		int digit=Integer.numberOfTrailingZeros(Integer.expand(1<<child,mask & 0xffff));
+		if (held.getDepth()==d) return held.getChildRef(digit);
+		return held.getPrefix().getHexDigit(d)==digit ? held.getRef() : null;
+	}
+
 	/**
 	 * Structural recursive merge of two Index nodes. See {@link #mergeDifferences(Index, MergeFunction)}.
 	 */
 	static <K extends ABlobLike<?>, V extends ACell> Index<K, V> mergeNode(Index<K, V> a, Index<K, V> b, MergeFunction<V> func) {
-		if (a == b) return a;                                // shared structure: O(1), no alloc, no hashing
-		Hash ah=a.cachedHash();
-		Hash bh=b.cachedHash();
-		if (ah!=null&&bh!=null&&ah.equals(bh)) return a;      // equal known structure: no child resolution
+		if (a.sameRoot(b)) return a;
 		if (a.count == 0) return applySide(b, func, false);  // a empty: all of b is right-side
 		if (b.count == 0) return applySide(a, func, true);   // b empty: all of a is left-side
 
@@ -1645,7 +1912,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 			if (aref == null) {
 				nc = applySide(bref.getValue(), func, false);      // b-only child
 			} else if (bref == null) {
-				if (func instanceof KeepOwn) continue;              // a-only child kept, without traversing it
+				if (func == OVERWRITE || func instanceof KeepOwn) continue; // a-only child kept without traversal
 				ac = aref.getValue();
 				nc = applySide(ac, func, true);                    // a-only child
 			} else if (aref.equals(bref)) {
@@ -1680,7 +1947,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 		Index<K, V>[] kids = null; // built lazily on first change
 		boolean changed = (ne != shallow.entry);
 		// The shallow node's other children are single-side; an own side that is kept is not traversed
-		int sm = (shallowIsLeft && func instanceof KeepOwn) ? 0 : shallow.mask & 0xFFFF;
+		int sm = (func == OVERWRITE || (shallowIsLeft && func instanceof KeepOwn)) ? 0 : shallow.mask & 0xFFFF;
 		for (int d = 0; d < 16; d++) {
 			if (d == dig) continue;
 			if (((sm >> d) & 1) == 0) continue;
@@ -1729,6 +1996,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 	 * same node if unchanged, and at once for an own side that a {@link KeepOwn} merge keeps.
 	 */
 	private static <K extends ABlobLike<?>, V extends ACell> Index<K, V> applySide(Index<K, V> node, MergeFunction<V> func, boolean left) {
+		if (func == OVERWRITE) return node;
 		if (node.count == 0) return node;
 		if (left && func instanceof KeepOwn) return node;
 		MapEntry<K, V> ne = singleEntry(node.entry, func, left);
@@ -1810,6 +2078,10 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 		long n=b.count;
 		for (long i=0; i<n; i++) {
 			MapEntry<K,V> be=b.entryAt(i);
+			if (func == OVERWRITE) {
+				result = result.assocEntryDeep(be, 0);
+				continue;
+			}
 			MapEntry<K,V> ae=a.getEntry(be.getKey());
 			K key=(ae==null) ? be.getKey() : ae.getKey();
 			V av=(ae==null) ? null : ae.getValue();
@@ -1871,6 +2143,9 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 	private static <K extends ABlobLike<?>, V extends ACell> MapEntry<K, V> mergeEntries(MapEntry<K, V> ea, MapEntry<K, V> eb, MergeFunction<V> func) {
 		if (eb == null) return singleEntry(ea, func, true);
 		if (ea == null) return singleEntry(eb, func, false);
+		// Ordinary assocEntry replaces the stored key as well as the value, even
+		// when different key types (or bytes beyond the key limit) identify one slot.
+		if (func == OVERWRITE) return ea.equals(eb) ? ea : eb;
 		V va = ea.getValue(), vb = eb.getValue();
 		if (Utils.equals(va, vb)) return ea;                  // equal values: keep a's, no func call
 		V nv = func.merge(ea.getKey(), va, vb);
@@ -1882,6 +2157,7 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 	/** Apply {@code func} to a single-side entry (other side null). Returns the entry, or null if removed. */
 	private static <K extends ABlobLike<?>, V extends ACell> MapEntry<K, V> singleEntry(MapEntry<K, V> e, MergeFunction<V> func, boolean left) {
 		if (e == null) return null;
+		if (func == OVERWRITE) return e;
 		if (left && func instanceof KeepOwn) return e;
 		V v = e.getValue();
 		V nv = left ? func.merge(e.getKey(), v, null) : func.merge(e.getKey(), null, v);

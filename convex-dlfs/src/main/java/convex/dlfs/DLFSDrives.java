@@ -13,13 +13,14 @@ import convex.core.data.AVector;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
-import convex.lattice.ALatticeComponent;
-import convex.lattice.MapComponent;
+import convex.lattice.AMapComponent;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.ThreeWayMerge;
 import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFSLocation;
 import convex.lattice.fs.DLFSNode;
@@ -31,7 +32,7 @@ import convex.lattice.generic.MapLattice;
  * <p>The optional persister is handed to each drive for incremental blob checkpoints
  * during streamed writes; it is not used for anything else.</p>
  */
-public final class DLFSDrives extends ALatticeComponent<AHashMap<AString, AVector<ACell>>> implements TransactionalComponent<AHashMap<AString, AVector<ACell>>,DLFSDrives> {
+public final class DLFSDrives extends AMapComponent<AString, AVector<ACell>, AHashMap<AString, AVector<ACell>>> implements TransactionalComponent<AHashMap<AString, AVector<ACell>>,DLFSDrives> {
 	/** State of a drive registry entry. */
 	public enum DriveStatus { LIVE, DELETED, UNTRACKED }
 
@@ -39,21 +40,31 @@ public final class DLFSDrives extends ALatticeComponent<AHashMap<AString, AVecto
 	public static final MapLattice<AString, AVector<ACell>> LATTICE=
 		MapLattice.create(DLFSLattice.INSTANCE);
 
+	private final AString owner;
 	private final Persister persister;
 	private final Supplier<CVMLong> clock;
 	private final DLFSLattice files;
-	private final MapLattice<AString,AVector<ACell>> values;
+	private final ThreeWayMerge<AHashMap<AString,AVector<ACell>>> registryReconciler;
 	private final DLFSLocation location;
+	// Cached views by name. Each change for a name runs in its compute and reads the
+	// registry there, so a view is cached only while its name is live and closed only
+	// once it is not; a deletion and a creation of the same name cannot split that.
 	private final ConcurrentHashMap<AString,DLFSDrive> drives=new ConcurrentHashMap<>();
 
-	DLFSDrives(AForkableCursor<AHashMap<AString, AVector<ACell>>> cursor,Persister persister,DLFSLocation location,
-			Supplier<CVMLong> clock,DLFSLattice files) {
+	/** One registry policy for drive drafts and the enclosing region's owner slots. */
+	static ThreeWayMerge<AHashMap<AString,AVector<ACell>>> reconciliation(DLFSLattice files) {
+		return MapLattice.create(files);
+	}
+
+	DLFSDrives(AForkableCursor<AHashMap<AString, AVector<ACell>>> cursor,Persister persister,DLFSLocation location,AString owner,
+			Supplier<CVMLong> clock,DLFSLattice files,ThreeWayMerge<AHashMap<AString,AVector<ACell>>> registryReconciler) {
 		super(cursor);
+		this.owner=owner;
 		this.persister=persister;
 		this.location=location;
 		this.clock=clock;
 		this.files=files;
-		this.values=MapLattice.create(files);
+		this.registryReconciler=registryReconciler;
 	}
 
 	/** Creates a standalone, in-memory set of drives for one owner. */
@@ -94,9 +105,12 @@ public final class DLFSDrives extends ALatticeComponent<AHashMap<AString, AVecto
 	public static DLFSDrives connect(AForkableCursor<AHashMap<AString, AVector<ACell>>> cursor,
 			Persister persister,Supplier<CVMLong> clock) {
 		if (cursor==null) throw new IllegalArgumentException("Drives cursor must not be null");
-		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,
-			DLFSLattice.withClock(clock,DLFSLattice.DEFAULT_MAX_FUTURE_TIMESTAMP_SKEW));
+		var files=DLFSLattice.withClock(clock,DLFSLattice.DEFAULT_MAX_FUTURE_TIMESTAMP_SKEW);
+		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),null,clock,files,reconciliation(files));
 	}
+
+	/** Capture one owner's entire drive map from one read. */
+	@Override public DLFSDrives snapshot() { return rebind(storage.snapshot()); }
 
 	/** Creates an isolated temporary multi-drive working component. */
 	public DLFSDrives fork() {
@@ -107,12 +121,35 @@ public final class DLFSDrives extends ALatticeComponent<AHashMap<AString, AVecto
 	public DLFSDrive drive(String driveName) {
 		if (!DLFSPathValidator.isValidDriveName(driveName)) return null;
 		AString name=Strings.create(driveName);
-		AHashMap<AString,AVector<ACell>> registry=cursor().getOrDefault(null);
-		if (registry==null || status(registry.get(name))!=DriveStatus.LIVE) return null;
+		if (!isLive(name)) return null;
 		return drives.compute(name,(key,existing)->{
+			if (!isLive(key)) {
+				// Deleted since the check above, before its eviction ran
+				if (existing!=null) closeView(existing);
+				return null;
+			}
 			if (existing!=null && existing.isOpen()) return existing;
-			return new DLFSDrive(key,new MapComponent<>(cursor()).path(key),persister,location.child(key),clock,files);
+			return new DLFSDrive(new RegistryDriveCursor(entry(key),owner,key),persister,location.child(key),clock,files);
 		});
+	}
+
+	/** Whether the registry holds a live drive under a name. */
+	private boolean isLive(AString name) {
+		AHashMap<AString,AVector<ACell>> registry=cursor().getOrDefault(null);
+		return registry!=null && status(registry.get(name))==DriveStatus.LIVE;
+	}
+
+	@Override
+	protected AHashMap<AString,AVector<ACell>> requireMap(ACell value) {
+		if (value==null) return null;
+		AHashMap<AString,AVector<ACell>> registry=RT.ensureHashMap(value);
+		if (registry==null) throw new IllegalStateException("Drive map must be a hash map");
+		return registry;
+	}
+
+	@Override
+	protected AHashMap<AString,AVector<ACell>> createContainer() {
+		return Maps.empty();
 	}
 
 	/** Creates a drive subject to an atomic owner-specific count limit. */
@@ -182,7 +219,7 @@ public final class DLFSDrives extends ALatticeComponent<AHashMap<AString, AVecto
 		return createDrive(driveName,Long.MAX_VALUE);
 	}
 
-	/** Deletes a drive and closes its cached local NIO view. */
+	/** Deletes a drive and closes its cached local NIO view, unless the drive has been created again meanwhile. */
 	public boolean deleteDrive(String driveName) {
 		if (!DLFSPathValidator.isValidDriveName(driveName)) return false;
 		AString name=Strings.create(driveName);
@@ -222,7 +259,6 @@ public final class DLFSDrives extends ALatticeComponent<AHashMap<AString, AVecto
 		DriveStatus targetStatus=status(oldTarget);
 		if (targetStatus==DriveStatus.LIVE || (oldTarget!=null && targetStatus!=DriveStatus.DELETED)) return false;
 		closeCached(oldKey);
-		closeCached(newKey);
 		return true;
 	}
 
@@ -272,9 +308,16 @@ public final class DLFSDrives extends ALatticeComponent<AHashMap<AString, AVecto
 		return clock.get();
 	}
 
+	/** Closes the cached view of a name a deletion or rename took away, unless the name is live again. */
 	private void closeCached(AString name) {
-		DLFSDrive drive=drives.remove(name);
-		if (drive==null) return;
+		drives.computeIfPresent(name,(key,drive)->{
+			if (isLive(key)) return drive;
+			closeView(drive);
+			return null;
+		});
+	}
+
+	private static void closeView(DLFSDrive drive) {
 		try {
 			drive.close();
 		} catch (IOException e) {
@@ -283,14 +326,15 @@ public final class DLFSDrives extends ALatticeComponent<AHashMap<AString, AVecto
 	}
 	@Override
 	public DLFSDrives rebind(AForkableCursor<AHashMap<AString, AVector<ACell>>> cursor) {
-		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),clock,files);
+		return new DLFSDrives(cursor,persister,DLFSLocation.at(cursor),owner,clock,files,registryReconciler);
 	}
 
 	/** Reconciles this component's draft using its domain merge rule. */
 	@Override
 	protected AHashMap<AString, AVector<ACell>> reconcile(
+			AHashMap<AString, AVector<ACell>> base,
 			AHashMap<AString, AVector<ACell>> own,
 			AHashMap<AString, AVector<ACell>> other) {
-		return values.merge(own,other);
+		return registryReconciler.merge(base,own,other);
 	}
 }

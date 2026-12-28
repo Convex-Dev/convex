@@ -12,11 +12,14 @@ import io.netty.handler.ssl.SslHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.*;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.net.ssl.SSLContext;
@@ -39,6 +42,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private static final long TLS_HANDSHAKE_TIMEOUT_MILLIS = 10_000;
 
 	private final Supplier<Connection> connectionSupplier;
+	private final String requiredUser;
 	private final String requiredPassword;
 	private final SSLContext sslContext;
 	private final boolean allowPlaintext;
@@ -57,7 +61,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	 * @param requiredPassword Password required for authentication, or null for trust auth
 	 */
 	public PgProtocolHandler(Supplier<Connection> connectionSupplier, String requiredPassword) {
-		this(connectionSupplier, requiredPassword, null, true);
+		this(connectionSupplier, null, requiredPassword, null, true);
 	}
 
 	/**
@@ -71,7 +75,23 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	 */
 	public PgProtocolHandler(Supplier<Connection> connectionSupplier, String requiredPassword,
 			SSLContext sslContext, boolean allowPlaintext) {
+		this(connectionSupplier, null, requiredPassword, sslContext, allowPlaintext);
+	}
+
+	/**
+	 * Creates a handler with optional username/password authentication and TLS.
+	 * The channel's decoder must be created with TLS offered when a context is given.
+	 *
+	 * @param connectionSupplier Supplies JDBC connections for query execution
+	 * @param requiredUser Username required for authentication, or null/empty to accept any username
+	 * @param requiredPassword Password required for authentication, or null/empty for trust auth
+	 * @param sslContext Context presenting the server's TLS identity, or null not to offer TLS
+	 * @param allowPlaintext True to admit clients that do not request TLS when it is offered
+	 */
+	public PgProtocolHandler(Supplier<Connection> connectionSupplier, String requiredUser, String requiredPassword,
+			SSLContext sslContext, boolean allowPlaintext) {
 		this.connectionSupplier = connectionSupplier;
+		this.requiredUser = (requiredUser == null || requiredUser.isEmpty()) ? null : requiredUser;
 		this.requiredPassword = requiredPassword;
 		this.sslContext = sslContext;
 		this.allowPlaintext = allowPlaintext;
@@ -171,9 +191,13 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		this.database = startup.params().get("database");
 
 		if (requiredPassword != null && !requiredPassword.isEmpty()) {
-			// Request password authentication
+			// Request password authentication (always ask before rejecting a wrong user)
 			write(ctx, AuthenticationCleartextPassword.INSTANCE);
 			ctx.flush();
+		} else if (requiredUser != null && !constantTimeEquals(requiredUser, this.user)) {
+			write(ctx, ErrorResponse.authenticationFailed(user));
+			ctx.flush();
+			ctx.close();
 		} else {
 			// Trust authentication
 			completeAuthentication(ctx);
@@ -181,13 +205,29 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	}
 
 	private void handlePassword(ChannelHandlerContext ctx, PgMessageDecoder.PasswordMessage pwd) {
-		if (requiredPassword != null && requiredPassword.equals(pwd.password())) {
+		boolean passwordMatches = constantTimeEquals(requiredPassword, pwd.password());
+		boolean userMatches = (requiredUser == null) || constantTimeEquals(requiredUser, this.user);
+		if (passwordMatches && userMatches) {
 			completeAuthentication(ctx);
 		} else {
 			write(ctx, ErrorResponse.authenticationFailed(user));
 			ctx.flush();
 			ctx.close();
 		}
+	}
+
+	/** Compares two credential strings in constant time over their UTF-8 encodings. */
+	static boolean constantTimeEquals(String expected, String actual) {
+		if (expected == null || actual == null) return false;
+		return MessageDigest.isEqual(
+			expected.getBytes(StandardCharsets.UTF_8),
+			actual.getBytes(StandardCharsets.UTF_8));
+	}
+
+	/** Formats a string as a single-quoted SQL string literal, doubling any embedded quotes. */
+	static String sqlStringLiteral(String value) {
+		String s = (value == null) ? "" : value;
+		return "'" + s.replace("'", "''") + "'";
 	}
 
 	private void completeAuthentication(ChannelHandlerContext ctx) {
@@ -452,7 +492,8 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		// TODO: Remove hack needed to handle CURRENT_DATABASE function
 		// Proper fix: Register CURRENT_DATABASE as a Calcite ScalarFunction that
 		// returns the database name from session context
-		sql = sql.replaceAll("(?i)CURRENT_DATABASE\\s*\\(\\s*\\)", "'" + database + "'");
+		sql = sql.replaceAll("(?i)CURRENT_DATABASE\\s*\\(\\s*\\)",
+			Matcher.quoteReplacement(sqlStringLiteral(database)));
 
 		// TODO: Remove hack needed to handle CURRENT_USER keyword
 		// Proper fix: Register CURRENT_USER as a Calcite ScalarFunction that

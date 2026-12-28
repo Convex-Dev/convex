@@ -12,6 +12,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublisher;
 import java.net.http.HttpResponse;
@@ -20,6 +21,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
 
@@ -44,12 +46,40 @@ public class RequestBodyLimitTest extends ARESTTest {
 		assertEquals(413, postBytes("/mcp", ContentTypes.JSON, oversized, false).statusCode());
 	}
 
+	/**
+	 * A client offering {@code Expect: 100-continue} is rejected on Content-Length alone. On
+	 * HTTP/1.1 it never sends the body. On HTTP/2 the server reads the body first, since
+	 * responding with the body unfinished cancels the stream and can lose the 413.
+	 */
 	@Test
 	public void testFixedLengthBoundaryWithExpectContinue() throws IOException, InterruptedException {
-		// A client offering Expect: 100-continue is rejected on Content-Length alone and never
-		// sends the body, so there is nothing to drain and no reset to race.
 		byte[] oversized = validMcpBody((int) RESTServer.MAX_REQUEST_BODY_BYTES+1);
-		assertEquals(413, postBytes("/mcp", ContentTypes.JSON, oversized, false, true).statusCode());
+		for (HttpClient.Version version : new HttpClient.Version[] {HttpClient.Version.HTTP_1_1, HttpClient.Version.HTTP_2}) {
+			try (HttpClient client = HttpClient.newBuilder().version(version).build()) {
+				// Only a request without a body upgrades a cleartext connection to HTTP/2
+				HttpRequest status = HttpRequest.newBuilder(URI.create(HOST_PATH+"/api/v1/status")).build();
+				assertEquals(version, client.send(status, HttpResponse.BodyHandlers.ofString()).version());
+
+				AtomicBoolean bodyRead = new AtomicBoolean();
+				InputStream body = new ByteArrayInputStream(oversized) {
+					@Override public synchronized int read(byte[] b, int off, int len) {
+						int n = super.read(b, off, len);
+						if (available()==0) bodyRead.set(true);
+						return n;
+					}
+				};
+				HttpRequest request = HttpRequest.newBuilder(URI.create(HOST_PATH+"/mcp"))
+						.header("Content-Type", ContentTypes.JSON)
+						.expectContinue(true)
+						.POST(HttpRequest.BodyPublishers.fromPublisher(
+								HttpRequest.BodyPublishers.ofInputStream(() -> body), oversized.length))
+						.build();
+				HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+				assertEquals(413, response.statusCode());
+				assertEquals(version, response.version());
+				assertEquals(version==HttpClient.Version.HTTP_2, bodyRead.get());
+			}
+		}
 	}
 
 	@Test
@@ -142,18 +172,12 @@ public class RequestBodyLimitTest extends ARESTTest {
 
 	private static HttpResponse<String> postBytes(String path, String contentType, byte[] body,
 			boolean chunked) throws IOException, InterruptedException {
-		return postBytes(path, contentType, body, chunked, false);
-	}
-
-	private static HttpResponse<String> postBytes(String path, String contentType, byte[] body,
-			boolean chunked, boolean expectContinue) throws IOException, InterruptedException {
 		BodyPublisher publisher = chunked
 				? HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(body))
 				: HttpRequest.BodyPublishers.ofByteArray(body);
 		HttpRequest request = HttpRequest.newBuilder()
 				.uri(URI.create(HOST_PATH+path))
 				.header("Content-Type", contentType)
-				.expectContinue(expectContinue)
 				.POST(publisher)
 				.build();
 		return httpClient.send(request, HttpResponse.BodyHandlers.ofString());

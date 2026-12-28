@@ -12,7 +12,6 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.prim.CVMLong;
-import convex.core.store.Persister;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -35,13 +34,11 @@ import convex.lattice.cursor.AForkableCursor;
  * into the private copy, for the next sync to publish. Where records come from is the
  * application's decision: {@code :local} is not exchanged with other nodes.</p>
  *
- * <p>Given a persistence function, such as the host's, {@link #sync()} also writes the
- * private copy to the application's store, and {@link #persist()} does so without
- * signing or touching the slot.</p>
+ * <p>An explicit {@link #persist(convex.core.store.Persister)}, through a function
+ * such as the host's, writes the private copy to the application's store without
+ * signing or touching the slot. Sync does not persist this working copy.</p>
  */
-public abstract class ALocalComponent extends ALatticeComponent<AHashMap<Keyword,ACell>> {
-
-	private final Timestamped<AHashMap<Keyword,ACell>> record;
+public abstract class ALocalComponent extends ATimestampedComponent<AHashMap<Keyword,ACell>> {
 
 	/**
 	 * Binds a private copy of {@code [:local owner service]} under the supplied root.
@@ -53,41 +50,31 @@ public abstract class ALocalComponent extends ALatticeComponent<AHashMap<Keyword
 	 * @param owner Key that owns, and signs, the slot
 	 * @param signer Signs the owner's slot when the record is synced
 	 * @param clock Supplies the record's {@code :timestamp} for each edit
-	 * @param persister Persists the private copy, such as {@code host::persist}, or null if it is never persisted
 	 */
 	protected ALocalComponent(AForkableCursor<Index<Keyword,ACell>> root,Keyword service,AccountKey owner,
-			Function<AHashMap<Keyword,ACell>,SignedData<AHashMap<Keyword,ACell>>> signer,Supplier<CVMLong> clock,
-			Persister persister) {
-		super(recordPath(root,service,owner,signer).fork(),persister);
-		record=Timestamped.create(storage.withDefault(Maps.empty()),clock);
+			Function<AHashMap<Keyword,ACell>,SignedData<AHashMap<Keyword,ACell>>> signer,Supplier<CVMLong> clock) {
+		this(recordPath(root,service,owner,signer).fork(),clock);
+	}
+
+	/**
+	 * Binds supplied working storage for a {@link #rebind}, reinstating the record's
+	 * timestamp policy without creating a fork or signing boundary. The supplied
+	 * cursor determines publication: a transaction draft commits into its source,
+	 * and a nested fork syncs only into its immediate destination.
+	 *
+	 * @param cursor Working storage to bind directly
+	 * @param clock Supplies the record's timestamp for each changed local edit
+	 */
+	protected ALocalComponent(AForkableCursor<AHashMap<Keyword,ACell>> cursor,Supplier<CVMLong> clock) {
+		super(cursor,Maps.empty(),clock);
 	}
 
 	private static AForkableCursor<AHashMap<Keyword,ACell>> recordPath(AForkableCursor<Index<Keyword,ACell>> root,
 			Keyword service,AccountKey owner,
 			Function<AHashMap<Keyword,ACell>,SignedData<AHashMap<Keyword,ACell>>> signer) {
 		var slots=new OwnedMap<ACell,AHashMap<Keyword,ACell>>(LocalLattice.LATTICE,
-			new IndexComponent<Keyword,ACell>(root).<AHashMap<ACell,SignedData<AHashMap<Keyword,ACell>>>>path(LocalLattice.KEY_LOCAL));
+			new IndexComponent<Keyword,ACell>(root).<AHashMap<ACell,SignedData<AHashMap<Keyword,ACell>>>>entry(LocalLattice.KEY_LOCAL));
 		var slot=new MapComponent<Keyword,ACell>(slots.authoringCursor(Objects.requireNonNull(owner),signer));
-		return slot.<AHashMap<Keyword,ACell>>path(Objects.requireNonNull(service));
-	}
-
-	/** The stamped editing view of the private record; an absent record reads as an empty map. */
-	@Override
-	public AForkableCursor<AHashMap<Keyword,ACell>> cursor() {
-		return record.cursor();
-	}
-
-	/** Takes a complete record into the private copy if it is newer. Nothing is re-stamped or signed. */
-	@Override
-	public AHashMap<Keyword,ACell> merge(AHashMap<Keyword,ACell> incoming) {
-		return record.merge(incoming);
-	}
-
-	/** Accepts only a complete record at this level; any other value or path changes nothing. */
-	@SuppressWarnings("unchecked")
-	@Override
-	public AHashMap<Keyword,ACell> mergeAt(ACell incoming,ACell... path) {
-		if (path.length!=0 || !(incoming instanceof AHashMap<?,?> map)) return cursor().getOrDefault(null);
-		return merge((AHashMap<Keyword,ACell>)map);
+		return slot.<AHashMap<Keyword,ACell>>entry(Objects.requireNonNull(service));
 	}
 }

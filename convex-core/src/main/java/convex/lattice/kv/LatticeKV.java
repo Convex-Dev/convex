@@ -48,7 +48,8 @@ public class LatticeKV extends ALatticeComponent<Index<AString, AVector<ACell>>>
 	}
 
 	/**
-	 * Creates a new empty KV store
+	 * Creates a new empty KV store. For multi-writer counters, supply a distinct
+	 * replica ID per writer with {@link #create(AString)}.
 	 */
 	public static LatticeKV create() {
 		return create(DEFAULT_REPLICA);
@@ -110,6 +111,14 @@ public class LatticeKV extends ALatticeComponent<Index<AString, AVector<ACell>>>
 	@Override
 	public LatticeKV rebind(AForkableCursor<Index<AString,AVector<ACell>>> cursor) {
 		return new LatticeKV(cursor,replicaID,clock);
+	}
+
+	/** Captures both the read-only store and the time used for expiry and remaining TTL. */
+	@Override
+	public LatticeKV snapshot() {
+		var state = storage.snapshot();
+		CVMLong asOf = now();
+		return new LatticeKV(state, replicaID, () -> asOf);
 	}
 
 	// ========== Internal Helpers ==========
@@ -207,7 +216,7 @@ public class LatticeKV extends ALatticeComponent<Index<AString, AVector<ACell>>>
 	public void set(String key, ACell value, long ttlMillis) {
 		long nowMs = nowMs();
 		CVMLong timestamp = CVMLong.create(nowMs);
-		CVMLong expire = CVMLong.create(nowMs + ttlMillis);
+		CVMLong expire = CVMLong.create(Math.addExact(nowMs, ttlMillis));
 		putEntry(key, KVEntry.createValue(value, timestamp, expire));
 	}
 
@@ -248,20 +257,25 @@ public class LatticeKV extends ALatticeComponent<Index<AString, AVector<ACell>>>
 	 * Sets expiry on an existing key. Returns 1 if set, 0 if key not found.
 	 */
 	public long expire(String key, long ttlMillis) {
-		return edit(key,-1,"EXPIRE",(entry,ts) -> new Edit<>(entry==null?null:
-			KVEntry.withExpiry(entry,CVMLong.create(ts.longValue()+ttlMillis)),entry==null?0L:1L));
+		return edit(key,-1,"EXPIRE",(entry,ts) -> {
+			if (entry == null) return new Edit<>(null, 0L);
+			CVMLong expiry = CVMLong.create(Math.addExact(ts.longValue(), ttlMillis));
+			// An expiry change is a write. Otherwise a replica holding the old value
+			// sees a timestamp tie and can keep it alive indefinitely.
+			return new Edit<>(KVEntry.withExpiry(entry, expiry).assoc(KVEntry.POS_UTIME, ts), 1L);
+		});
 	}
 
 	/**
 	 * Returns remaining TTL in millis, -1 if no expiry, -2 if key not found
 	 */
 	public long ttl(String key) {
-		AVector<ACell> entry = getLiveEntry(key);
-		if (entry == null) return -2;
+		AVector<ACell> entry = getEntry(key);
+		long now = nowMs();
+		if (!KVEntry.isLive(entry, now)) return -2;
 		CVMLong expire = KVEntry.getExpire(entry);
 		if (expire == null) return -1;
-		long remaining = expire.longValue() - nowMs();
-		return Math.max(0, remaining);
+		return Math.subtractExact(expire.longValue(), now);
 	}
 
 	/**
@@ -498,7 +512,16 @@ public class LatticeKV extends ALatticeComponent<Index<AString, AVector<ACell>>>
 	}
 
 	public long decrby(String key, long amount) {
-		return incrby(key, -amount);
+		return incrby(key, Math.negateExact(amount));
+	}
+
+	/** Merges an incoming store into this one with the KV store lattice; a value that is not an index changes nothing. */
+	@SuppressWarnings("unchecked")
+	@Override
+	public Index<AString, AVector<ACell>> merge(ACell incoming) {
+		if (incoming != null && !(incoming instanceof Index)) return cursor().getOrDefault(null);
+		Index<AString, AVector<ACell>> other = (Index<AString, AVector<ACell>>) incoming;
+		return cursor().updateAndGet(own -> KVStoreLattice.INSTANCE.merge(own,other));
 	}
 
 	/** Reconciles this component's draft using its domain merge rule. */

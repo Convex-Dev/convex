@@ -27,7 +27,7 @@ class LatticeHostForkTest {
 	}
 
 	private static void add(LatticeComponent<Index<Keyword,ACell>> app,long item) {
-		LatticeComponent.<ASet<ACell>>resolve(app.cursor(),LATTICE,ITEMS).updateAndGet(items ->
+		new IndexComponent<Keyword,ACell>(app.cursor()).<ASet<ACell>>entry(ITEMS).updateAndGet(items ->
 			(items==null?Sets.<ACell>empty():items).include(CVMLong.create(item)));
 	}
 
@@ -80,9 +80,12 @@ class LatticeHostForkTest {
 			var retained=store.getRootData();
 
 			var persistent=origin.fork(forkStore);
+			var saved=persistent.retained();
+			assertFalse(saved.exists());
 			add(live(persistent),2);
 			add(originApp,1);
 			persistent.sync();
+			assertEquals(Sets.of(2),items(saved.value()));
 			assertEquals(Sets.of(2),items(forkStore.getRootData()),"a fork's store holds what the fork published, before the exchange");
 			assertEquals(Sets.of(1,2),items(origin),"the fork's root was delivered to the origin");
 			assertEquals(Sets.of(1,2),items(persistent),"the exchange brought the origin's root back");
@@ -116,8 +119,8 @@ class LatticeHostForkTest {
 			var forkApp=live(fork);
 			Blob forkBlob=Blobs.createRandom(400);
 			Blob originBlob=Blobs.createRandom(400);
-			LatticeComponent.<ASet<ACell>>resolve(forkApp.cursor(),LATTICE,ITEMS).updateAndGet(items -> Sets.of(forkBlob));
-			LatticeComponent.<ASet<ACell>>resolve(originApp.cursor(),LATTICE,ITEMS).updateAndGet(items -> Sets.of(originBlob));
+			new IndexComponent<Keyword,ACell>(forkApp.cursor()).<ASet<ACell>>entry(ITEMS).updateAndGet(items -> Sets.of(forkBlob));
+			new IndexComponent<Keyword,ACell>(originApp.cursor()).<ASet<ACell>>entry(ITEMS).updateAndGet(items -> Sets.of(originBlob));
 			assertNull(store.refForHash(forkBlob.getHash()));
 			assertNull(scratch.refForHash(originBlob.getHash()));
 

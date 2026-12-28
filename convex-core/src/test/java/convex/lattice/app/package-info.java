@@ -12,7 +12,7 @@
  * verifier or {@link convex.lattice.KeyOwnedIndex} for public-key owners.
  *
  * <p>Start with {@link convex.lattice.app.FavouritesExample} for a complete small
- * domain model: an owner index, signed records, {@link convex.lattice.Timestamped}
+ * domain model: an owner index, signed records, {@link convex.lattice.ATimestampedComponent}
  * ordering and an embedded {@link convex.lattice.SetComponent}. The root application
  * extends {@link convex.lattice.SingleRegion} over a standard owned index, hiding
  * region assembly behind its domain API. The tests supply the clock. Its application
@@ -39,7 +39,8 @@
  *       {@link convex.lattice.app.ShopApplicationTest}: an application in its
  *       {@code :app} region, making its parts on its own cursor when they are
  *       needed; its operations are transactions over them, and its merge keeps
- *       concurrent changes to a fork or under an exclusive transaction's claim.</li>
+ *       concurrent changes to a fork or under an exclusive transaction's claim,
+ *       except those that together oversell.</li>
  * </ul>
  *
  * <p>Network delivery and propagation scenarios belong in {@code convex.node.app}

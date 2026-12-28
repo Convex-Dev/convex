@@ -10,13 +10,19 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
 import convex.core.data.ACell;
+import convex.core.data.AVector;
 import convex.core.data.Cells;
+import convex.core.data.Hash;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
+import convex.core.data.Vectors;
+import convex.core.data.prim.CVMLong;
 import convex.core.exceptions.StoreException;
 import convex.core.store.AStore;
+import convex.core.store.NullStore;
 import convex.core.store.Persister;
 import convex.core.util.Cleanup;
+import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.Root;
 
@@ -55,7 +61,11 @@ import convex.lattice.cursor.Root;
  * owns it.</p>
  *
  * <p><b>Threading.</b> Syncs, flushes, checkpoints and incoming deliveries may run
- * on any thread; publication is serialised. The service adds applications at
+ * on any thread. Publication is serialised. A publisher or store-root watch
+ * can read this host, but calling its sync, flush, checkpoint or close methods
+ * or closing either automatic worker from the callback throws
+ * {@link IllegalStateException}. Never wait for another thread to do so
+ * while the callback holds the publication lock. The service adds applications at
  * setup and closes the host at shutdown, one call after another.</p>
  *
  * @param <V> Root lattice value type
@@ -65,6 +75,8 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	private final AStore store;
 	private final LatticeHost<V> origin;
 	private final ReentrantLock syncLock=new ReentrantLock();
+	private volatile StoreRoot<V> retained;
+	private volatile StoreRoot<V> durable;
 	private Function<V,V> publisher;
 	private volatile AutoSync autoSync;
 	private volatile AutoFlush autoFlush;
@@ -168,6 +180,85 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 		return store;
 	}
 
+	/**
+	 * A live read-only view of the root retained by this host's store. Initially
+	 * absent on an empty store, always absent without a store or with a
+	 * {@link NullStore}. An explicitly stored nil is present. The host must be
+	 * the sole writer of the store root.
+	 *
+	 * <p>Watches see a changed root when the store accepts it, before the
+	 * publisher runs or a checkpoint flushes. Failure of either later step
+	 * leaves the retained root in place. Callbacks run synchronously under
+	 * the host's publication lock and must not initiate or wait for publication.
+	 * Use {@link #watch} for working edits and {@link #durable()} for
+	 * confirmation of a persistent-store flush.</p>
+	 *
+	 * @return The retained root component, shared by all callers
+	 */
+	public ValueComponent<V> retained() {
+		var view=retained;
+		if (view!=null) return view;
+		syncLock.lock();
+		try {
+			return retainedView();
+		} catch (IOException e) {
+			throw new StoreException("Lattice host could not read the retained root",e);
+		} finally {
+			syncLock.unlock();
+		}
+	}
+
+	// Under syncLock. A host can flush an existing root before its first sync.
+	private StoreRoot<V> retainedView() throws IOException {
+		if (retained==null) {
+			V value=store==null?null:store.getRootData();
+			boolean present=value!=null || (store!=null && Objects.equals(store.getRootHash(),Hash.NULL_HASH));
+			retained=new StoreRoot<>(present?Vectors.create(value):Vectors.empty());
+		}
+		return retained;
+	}
+
+	/**
+	 * A live read-only view of the last root confirmed by a successful
+	 * {@link #flush()} on this host's persistent store. Initially absent even
+	 * on open, and always absent without a persistent store. Sync alone and
+	 * failed flushes leave this view unchanged.
+	 *
+	 * <p>Watches see only changes between confirmed roots. As for
+	 * {@link #retained()}, callbacks run synchronously under the publication
+	 * lock and must not initiate or wait for publication. A superseded root
+	 * has no protection against store garbage collection.</p>
+	 *
+	 * @return The durable root component, shared by all callers
+	 */
+	public ValueComponent<V> durable() {
+		var view=durable;
+		if (view!=null) return view;
+		syncLock.lock();
+		try {
+			if (durable==null) durable=new StoreRoot<>(Vectors.empty());
+			return durable;
+		} finally {
+			syncLock.unlock();
+		}
+	}
+
+	// [] means unset and [nil] means nil. The private slot lets ordinary path
+	// watches see creation and keeps the store-backed cell's ref. The wrapper
+	// never goes to the store.
+	private static final class StoreRoot<T extends ACell> extends ValueComponent<T> {
+		private final Root<AVector<T>> slot;
+
+		StoreRoot(AVector<T> initial) {
+			this(Root.create(initial));
+		}
+
+		private StoreRoot(Root<AVector<T>> slot) {
+			super(slot.<T>path(CVMLong.ZERO).readOnly());
+			this.slot=slot;
+		}
+	}
+
 	/** Returns the host this fork was taken from, or null for a host that is not a fork. */
 	public LatticeHost<V> origin() {
 		return origin;
@@ -212,10 +303,11 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 * Delivery is not atomic across applications: earlier successful merges remain
 	 * if a later application fails. Retry is safe for lattice merges.
 	 *
-	 * @param other Incoming root value
+	 * @param other Incoming root value, which each application judges
 	 * @return Current published root, which may not yet include the incoming state
 	 */
-	public V merge(V other) {
+	@Override
+	public V merge(ACell other) {
 		List<ALatticeComponent<V>> configured=applications;
 		for (ALatticeComponent<V> application:configured) application.merge(other);
 		return cursor().get();
@@ -235,6 +327,15 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 		List<ALatticeComponent<V>> configured=applications;
 		for (ALatticeComponent<V> application:configured) application.mergeAt(value,path);
 		return cursor().get();
+	}
+
+	/**
+	 * Returns the root cursor, the destination of hosted applications. Writes through
+	 * it change this host's working state; they do not persist or replicate it.
+	 */
+	@Override
+	public AForkableCursor<V> cursor() {
+		return super.cursor();
 	}
 
 	/**
@@ -269,16 +370,18 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	}
 
 	/**
-	 * Persists the current root value without changing the cursor or publishing.
-	 * Unlike a component's working state, the root stays on its current cells until
-	 * {@link #sync()} switches it to persisted ones.
+	 * Persists the root through the host store, as {@link #persist(Persister)} does
+	 * through a function given: the root switches to the persisted cells, so they need
+	 * not stay in memory. Publishes nothing and retains no root. Without a store the
+	 * root is left as it is.
 	 *
-	 * @return Persisted current root value
+	 * @return Root value now held
 	 * @throws IOException If persistence fails
 	 */
-	@Override
 	public V persist() throws IOException {
-		return persist(cursor().get());
+		// Named as a Persister: a bare method reference also fits persist(value)
+		Persister own=this::persist;
+		return persist(own);
 	}
 
 	/**
@@ -292,6 +395,7 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 * exchange.
 	 *
 	 * @return The fork's current root after the exchange, or the published snapshot
+	 * @throws IllegalStateException if closed or called during publication on this host by this thread
 	 */
 	@Override
 	public V sync() {
@@ -319,19 +423,25 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 * This is a host integration point, not a component-to-parent link.
 	 * The publisher must preserve the snapshot's value; only its storage references
 	 * may change, as with {@link #attachPublisher(Function)}.
+	 *
+	 * @throws IllegalStateException if closed or called during publication on this host by this thread
 	 */
 	public V sync(Function<V,V> publish) {
 		Objects.requireNonNull(publish);
-		syncLock.lock();
+		lockPublication();
 		try {
 			ensureOpen();
-			V snapshot=cursor().get();
-			V published=publish.apply(storeRoot(snapshot));
-			switchRoot(snapshot,published);
-			return published;
+			return syncLocked(publish);
 		} finally {
 			syncLock.unlock();
 		}
+	}
+
+	private V syncLocked(Function<V,V> publish) {
+		V snapshot=cursor().get();
+		V published=publish.apply(storeRoot(snapshot));
+		switchRoot(snapshot,published);
+		return published;
 	}
 
 	/**
@@ -392,17 +502,30 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	}
 
 	/**
-	 * Flushes the underlying store using its own durability semantics; no-op without a store.
+	 * Flushes the underlying store using its own durability semantics. On a
+	 * persistent store, confirms the retained root to {@link #durable()}.
+	 * Does not sync working changes. No-op without a store.
 	 *
 	 * @throws IOException If the store flush fails
+	 * @throws IllegalStateException if closed or called during publication on this host by this thread
 	 */
 	public void flush() throws IOException {
-		syncLock.lock();
+		lockPublication();
 		try {
 			ensureOpen();
-			if (store!=null) store.flush();
+			flushLocked();
 		} finally {
 			syncLock.unlock();
+		}
+	}
+
+	private void flushLocked() throws IOException {
+		if (store==null) return;
+		AVector<V> snapshot=store.isPersistent()?retainedView().slot.get():null;
+		store.flush();
+		if (snapshot!=null) {
+			if (durable==null) durable=new StoreRoot<>(snapshot);
+			else durable.slot.set(snapshot);
 		}
 	}
 
@@ -415,18 +538,26 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 *
 	 * @return the snapshot retained and flushed, not any concurrent working edits
 	 * @throws IOException if retaining the root or flushing fails
+	 * @throws IllegalStateException if closed or called during publication on this host by this thread
 	 */
 	public V checkpoint() throws IOException {
-		syncLock.lock();
+		lockPublication();
 		try {
-			V published=sync(this::publishRoot);
-			flush();
+			ensureOpen();
+			return checkpointLocked();
+		} finally {
+			syncLock.unlock();
+		}
+	}
+
+	private V checkpointLocked() throws IOException {
+		try {
+			V published=syncLocked(this::publishRoot);
+			flushLocked();
 			return published;
 		} catch (StoreException e) {
 			if (e.getCause() instanceof IOException cause) throw cause;
 			throw e;
-		} finally {
-			syncLock.unlock();
 		}
 	}
 
@@ -529,14 +660,14 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	 *
 	 * @throws IOException if the final checkpoint fails; the host stays open and a
 	 *         later close retries, without the automatic workers, which have stopped
-	 * @throws IllegalStateException if called from an automatic worker's thread, such
-	 *         as its failure callback, which closing must wait for
+	 * @throws IllegalStateException if called during publication on this thread
+	 *         or from an automatic worker's thread, which closing must wait for
 	 */
 	@Override
 	public void close() throws IOException {
 		AutoSync syncer;
 		AutoFlush flusher;
-		syncLock.lock();
+		lockPublication();
 		try {
 			syncer=autoSync;
 			flusher=autoFlush;
@@ -559,10 +690,23 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 		syncLock.lock();
 		try {
 			if (closed) return;
-			if (store!=null) checkpoint();
+			if (store!=null) checkpointLocked();
 			closed=true;
 		} finally {
 			syncLock.unlock();
+		}
+	}
+
+	private void lockPublication() {
+		checkNotPublishing();
+		syncLock.lock();
+	}
+
+	// A nested sync can overtake the outer publisher. Stopping a worker can
+	// wait forever for that worker to take the lock still held by its caller.
+	void checkNotPublishing() {
+		if (syncLock.isHeldByCurrentThread()) {
+			throw new IllegalStateException("Cannot publish or close during publication on the same lattice host");
 		}
 	}
 
@@ -601,7 +745,15 @@ public final class LatticeHost<V extends ACell> extends ALatticeComponent<V> imp
 	private V storeRoot(V value) {
 		if (store==null) return value;
 		try {
-			return store().setRootData(value).getValue();
+			V stored=store.setRootData(value).getValue();
+			var view=retained;
+			if (view!=null && store!=NullStore.INSTANCE) {
+				view.slot.set(Vectors.create(stored));
+			} else if (store.isPersistent()) {
+				// Keep the store-backed snapshot for flush even before the first watch.
+				retained=new StoreRoot<>(Vectors.create(stored));
+			}
+			return stored;
 		} catch (IOException e) {
 			throw new StoreException("Lattice host sync failed: persistence error",e);
 		}

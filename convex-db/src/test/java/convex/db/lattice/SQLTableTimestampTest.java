@@ -36,7 +36,7 @@ public class SQLTableTimestampTest {
 	private static final CVMLong CHANGED = CVMLong.create(2);
 	private static final CVMLong WRITTEN = CVMLong.create(3);
 
-	private static final ABlob PK = Strings.create("k").toBlob();
+	private static final ABlob PK = SQLSchema.toKey(CVMLong.ONE);
 
 	@Test
 	public void testRowWritesKeepCtime() {

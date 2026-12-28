@@ -13,13 +13,14 @@ import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.core.util.Utils;
 import convex.db.calcite.ConvexColumnType;
 import convex.db.calcite.ConvexType;
-import convex.lattice.ALatticeComponent;
-import convex.lattice.IndexComponent;
+import convex.lattice.AMapComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.fs.DLFSView;
 
 /**
  * A SQL-like table store built on Convex lattice technology.
@@ -55,7 +56,7 @@ import convex.lattice.cursor.Cursors;
  * the tables. The application supplies the clock; how it orders a writer's writes, for
  * example strictly increasing stamps, is the application's policy.
  */
-public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>> {
+public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AString, AVector<ACell>>> implements DatabaseView {
 
 	private final Supplier<CVMLong> clock;
 
@@ -101,28 +102,49 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 		return clock;
 	}
 
+	/** Live read-only filesystem with one directory per table and one CVX file per live row. */
+	public DLFSView<Index<AString,AVector<ACell>>> asDrive() {
+		return new DLFSView<>(storage,SQLFiles::directory);
+	}
+
 	// ========== Tables ==========
 
-	/**
-	 * Returns the cursor of a named table's entry, for constructing table components.
-	 * A missing table store is created only by a changed write.
-	 *
-	 * @param name Table name
-	 * @return Cursor of the table's entry, which may be absent
-	 */
-	public AForkableCursor<AVector<ACell>> path(AString name) {
-		return new IndexComponent<>(cursor()).path(name);
+	@Override
+	protected Index<AString, AVector<ACell>> requireMap(ACell value) {
+		if (value == null) return null;
+		Index<AString, AVector<ACell>> store = RT.ensureIndex(value);
+		if (store == null) throw new IllegalStateException("Table store must be an index");
+		return store;
+	}
+
+	@Override
+	protected Index<AString, AVector<ACell>> createContainer() {
+		return Index.none();
+	}
+
+	/** Table names are strings; nil is not a table name. */
+	@Override
+	protected <T extends AVector<ACell>> AForkableCursor<T> entry(AString name) {
+		if (name == null) throw new IllegalArgumentException("Table name must not be nil");
+		return super.entry(name);
 	}
 
 	/**
 	 * Returns the component for a named table, which may be absent. Construction reads
-	 * and writes nothing; table operations use this component.
+	 * and writes nothing; a missing table store is created only by a changed write.
+	 * Table operations use this component.
 	 *
 	 * @param name Table name
-	 * @return Table component bound to {@link #path(AString)}, with this store's clock
+	 * @return Table component bound to the named entry, with this store's clock
 	 */
 	protected SQLTable table(AString name) {
-		return new SQLTable(path(name), clock);
+		return new SQLTable(entry(name), clock);
+	}
+
+	@Override
+	public TableView getTableView(String name) {
+		AString key = Strings.create(name);
+		return table(key).view(key);
 	}
 
 	// ========== Internal Helpers ==========
@@ -150,12 +172,15 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 		SQLTable table = getTable(name);
 		if (table == null || !table.isLive()) return null;
 		// Never read or write a table of an unknown format version as if it were another
-		long version = table.getVersion();
+		checkVersion(name, table.getVersion());
+		return table;
+	}
+
+	static void checkVersion(AString name, long version) {
 		if (!SQLTable.isSupportedVersion(version)) {
 			throw new IllegalStateException("Table '" + name + "' uses format version " + version
 				+ ", which this version of Convex DB cannot read or write");
 		}
-		return table;
 	}
 
 	/** Convenience overload. */
@@ -171,7 +196,7 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 	 * @param key The key to convert
 	 * @return ABlob representation, or null if the value has no key encoding
 	 */
-	private static ABlob toKey(ACell key) {
+	static ABlob toKey(ACell key) {
 		if (key instanceof ABlob blob) return blob;
 		if (key instanceof AInteger n && n.isLong()) {
 			// Encode as 8-byte big-endian
@@ -194,11 +219,13 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 	 *
 	 * @throws IllegalArgumentException if the value has no key encoding
 	 */
-	private static ABlob toWriteKey(ACell key) {
+	private static ABlob toWriteKey(AVector<ACell> row) {
+		if (row == null || row.isEmpty()) throw new InvalidRowException("Missing primary key column");
+		ACell key = row.get(0);
 		ABlob blob = toKey(key);
 		if (blob == null) {
 			String type = (key == null) ? "null" : (key instanceof AInteger) ? "integer beyond 64 bits" : key.getClass().getSimpleName();
-			throw new IllegalArgumentException("Unsupported primary key type: " + type);
+			throw new InvalidRowException("Unsupported primary key type: " + type, key instanceof AInteger);
 		}
 		return blob;
 	}
@@ -245,20 +272,19 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 			throw new IllegalArgumentException("Columns and types must have same length");
 		}
 
-		if (getLiveTable(name) != null) return false;
-
 		// Build schema: [[name, typeName, precision, scale], ...]
 		AVector schema = Vectors.empty();
 		for (int i = 0; i < columns.length; i++) {
 			ConvexColumnType ct = types[i];
-			AString typeName = (ct.getBaseType() == ConvexType.ANY) ? null : Strings.create(ct.getBaseType().name());
+			AString typeName = ct.getBaseType().storedName();
 			CVMLong precision = ct.hasPrecision() ? CVMLong.create(ct.getPrecision()) : null;
 			CVMLong scale = ct.hasScale() ? CVMLong.create(ct.getScale()) : null;
 			schema = schema.append(Vectors.of(Strings.create(columns[i]), typeName, precision, scale));
 		}
 
-		// Set state on the table's cursor path
-		path(name).set(SQLTable.createState((AVector<AVector<ACell>>) schema, clock.get()));
+		// Validate the requested storage types even for CREATE OR REPLACE.
+		if (getLiveTable(name) != null) return false;
+		entry(name).set(SQLTable.createState((AVector<AVector<ACell>>) schema, clock.get()));
 		return true;
 	}
 
@@ -269,7 +295,7 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 
 	public boolean dropTable(AString name) {
 		if (getLiveTable(name) == null) return false;
-		path(name).set(SQLTable.createTombstoneState(clock.get()));
+		entry(name).set(SQLTable.createTombstoneState(clock.get()));
 		return true;
 	}
 
@@ -310,7 +336,7 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 
 	public ConvexColumnType[] getColumnTypes(AString name) {
 		SQLTable.Binding binding = getBinding(name);
-		return (binding == null) ? null : binding.columnTypes();
+		return (binding == null) ? null : ConvexColumnType.forBinding(binding);
 	}
 
 	/** Gets the binding (schema and format version) of a live table, or null if it is absent or dropped. */
@@ -348,7 +374,7 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 	public boolean insert(AString tableName, AVector<ACell> row) {
 		SQLTable table = getLiveTable(tableName);
 		if (table == null) return false;
-		ABlob pk = toWriteKey(row.get(0));
+		ABlob pk = toWriteKey(row);
 		return table.insertRow(pk, row);
 	}
 
@@ -389,7 +415,7 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 	/** Rows with their primary keys encoded. */
 	private static java.util.List<SQLTable.Row> keyed(Iterable<AVector<ACell>> rows) {
 		java.util.List<SQLTable.Row> keyed = new java.util.ArrayList<>();
-		for (AVector<ACell> row : rows) keyed.add(new SQLTable.Row(toWriteKey(row.get(0)), row));
+		for (AVector<ACell> row : rows) keyed.add(new SQLTable.Row(toWriteKey(row), row));
 		return keyed;
 	}
 
@@ -408,9 +434,19 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 		SQLTable table = getLiveTable(tableName);
 		if (table == null) return null;
 
-		Index<ABlob, AVector<ACell>> rows = table.getRows();
-		if (rows == null) return null;
+		var values = lookup(table.getRows(), primaryKey);
+		return values != null && primaryKey.equals(values.get(0)) ? values : null;
+	}
 
+	/** Whether the encoded slot is occupied, including by a different logical key. */
+	public boolean isKeyOccupied(AString tableName, ACell primaryKey) {
+		SQLTable table = getLiveTable(tableName);
+		return table != null && lookup(table.getRows(), primaryKey) != null;
+	}
+
+	/** A candidate only. Different logical keys can have the same CAD039 byte encoding. */
+	static AVector<ACell> lookup(Index<ABlob, AVector<ACell>> rows, ACell primaryKey) {
+		if (rows == null) return null;
 		ABlob key = toKey(primaryKey);
 		if (key == null) return null;
 		AVector<ACell> row = rows.get(key);
@@ -428,7 +464,7 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 		if (table == null) return false;
 		ABlob key = toKey(primaryKey);
 		if (key == null) return false;
-		return table.deleteRow(key);
+		return table.deleteByKey(key, primaryKey);
 	}
 
 	/** Returns all live rows in a table. */
@@ -459,6 +495,7 @@ public class SQLSchema extends ALatticeComponent<Index<AString, AVector<ACell>>>
 	 *
 	 * @return Array of table names
 	 */
+	@Override
 	public String[] getTableNames() {
 		Index<AString, AVector<ACell>> store = cursor().getOrDefault(null);
 		if (store == null) return new String[0];

@@ -8,7 +8,7 @@ import convex.core.data.AccountKey;
  * A lattice peer as an operator names it: a peer URI and, optionally, the key it is
  * expected to prove. {@link PeerResolver#parse(String)} reads one without network access.
  *
- * @param uri {@code tcp://}, {@code tls://}, {@code did:web} or {@code did:key} URI
+ * @param uri {@code tcp://} or {@code tls://} URI, or a DID
  * @param key expected key, or null if any key the URI allows is accepted
  */
 public record PeerName(URI uri,AccountKey key) {

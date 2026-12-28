@@ -34,6 +34,7 @@ import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Blob;
 import convex.core.data.Hash;
+import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
@@ -42,6 +43,7 @@ import convex.core.message.AConnection;
 import convex.core.message.Message;
 import convex.core.store.AStore;
 import convex.core.store.MemoryStore;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.net.PeerConnectionException;
 import convex.net.PeerRefusedException;
 import convex.net.PeerTarget;
@@ -103,6 +105,45 @@ public class LatticeConnectionManagerTest {
 		assertEquals(16,manager.getConnectionCount());
 	}
 
+	@Test public void testGroupPolicyFiltersBroadcastsByProvenKey() throws Exception {
+		var group=new LatticePropagator(manager.getStore(),manager);
+		var sender=AKeyPair.generate().getAccountKey();
+		var reader=AKeyPair.generate().getAccountKey();
+		var unverified=AKeyPair.generate().getAccountKey();
+		var received=new ArrayList<Message>();
+		var outbound=new StubPeer(sender) {
+			@Override public boolean trySend(Message m) { received.add(m); return true; }
+		};
+		manager.addPeer(sender,outbound).get(5,TimeUnit.SECONDS);
+		manager.addPeer(unverified,new StubPeer(null)).get(5,TimeUnit.SECONDS);
+		var incoming=new ArrayList<Message>();
+		var inbound=new StubInbound() {
+			@Override public boolean trySendMessage(Message m) { incoming.add(m); return true; }
+		};
+		inbound.setTrustedKey(reader);
+		manager.upgradeInboundConnection(inbound).get(5,TimeUnit.SECONDS);
+		var messages=java.util.List.of(Message.createPing(1),Message.createPing(2));
+		var policy=LatticeGroupPolicy.members(k -> !reader.equals(k));
+		assertFalse(policy.allowsUpdates(null));
+		group.setPolicy(policy);
+		assertEquals(1,manager.broadcastSequence(messages));
+		assertEquals(messages,received);
+		assertTrue(incoming.isEmpty());
+		var failure=new IllegalStateException("policy lookup");
+		group.setPolicy(policy.withUpdates(key -> {
+			if (sender.equals(key)) throw failure;
+			return reader.equals(key);
+		}));
+		assertEquals(1,manager.broadcast(messages.get(0)));
+		assertEquals(1,manager.broadcastSequence(messages));
+		assertSame(failure,group.getStatus().lastFailure().cause());
+		assertEquals(3,incoming.size());
+		assertEquals(messages,received);
+		group.setPolicy(LatticeGroupPolicy.CLOSED);
+		assertEquals(0,manager.broadcast(messages.get(0)));
+		assertEquals(0,manager.broadcastSequence(messages));
+	}
+
 	@Test public void testDirectedActivityAddsSlotsButBroadcastDoesNot() {
 		manager.setPeerTargets(2,1);
 		for (int i=0;i<10;i++) candidate(i);
@@ -143,6 +184,48 @@ public class LatticeConnectionManagerTest {
 		fill(5);
 		manager.maintainConnections();
 		assertEquals(5,manager.getConnectionCount());
+	}
+
+	/** A peer the operator named at an address is dialled only there, whatever discovery lists and in either order. */
+	@Test public void testDiscoveryNeverReplacesAnOperatorAddress() {
+		manager.setPeerTargets(0,0);
+		AVector<AString> given=Vectors.of(Strings.create("tcp://localhost:9"));
+		AVector<AString> listed=Vectors.of(Strings.create("tcp://localhost:2"));
+
+		AccountKey first=AKeyPair.createSeeded(100).getAccountKey();
+		manager.connectPeer(first,new InetSocketAddress("localhost",9));
+		assertTrue(manager.updateDiscoveredPeer(first,listed,5));
+		assertEquals(given,manager.getDesiredPeers().get(first).transports,"address, then record");
+		assertTrue(manager.updateDiscoveredPeer(first,Vectors.empty(),6));
+		assertEquals(given,manager.getDesiredPeers().get(first).transports,"a record with nothing to dial");
+
+		AccountKey second=candidate(101);
+		manager.connectPeer(second,new InetSocketAddress("localhost",9));
+		assertTrue(manager.updateDiscoveredPeer(second,listed,7));
+		assertEquals(given,manager.getDesiredPeers().get(second).transports,"record, address, then a newer record");
+
+		// Each is dialled where the operator said, and again there once its route goes
+		fill(2);
+		assertEquals(URI.create("tcp://localhost:9"),manager.dialled.get(first));
+		assertEquals(URI.create("tcp://localhost:9"),manager.dialled.get(second));
+		manager.dialled.clear();
+		((StubPeer)manager.getConnection(first)).connected=false;
+		assertTrue(manager.updateDiscoveredPeer(first,listed,8));
+		// The lost route is noticed and backs off before the peer is dialled again
+		manager.maintainConnections();
+		now.addAndGet(LatticeConnectionManager.MAX_BACKOFF_MS);
+		fill(2);
+		assertEquals(URI.create("tcp://localhost:9"),manager.dialled.get(first));
+
+		// Released, the peer is a candidate where discovery lists it
+		manager.releasePeer(first);
+		assertEquals(listed,manager.getDesiredPeers().get(first).transports);
+
+		// A peer named by key alone still takes its address from discovery
+		AccountKey unaddressed=AKeyPair.createSeeded(102).getAccountKey();
+		manager.addPeer(unaddressed);
+		assertTrue(manager.updateDiscoveredPeer(unaddressed,listed,1));
+		assertEquals(listed,manager.getDesiredPeers().get(unaddressed).transports);
 	}
 
 	/** A seed named explicitly is released once other peers fill the ambient slots. */
@@ -535,6 +618,7 @@ public class LatticeConnectionManagerTest {
 
 	@Test public void testPendingAuthenticationReservesSlotsAndTimesOut() {
 		manager.setKeyPair(AKeyPair.generate());
+		var routes=manager.routes();
 		for (int i=0;i<20;i++) candidate(i);
 		manager.maintainConnections();
 		var attempts=new ArrayList<>(manager.dials.entrySet());
@@ -542,6 +626,7 @@ public class LatticeConnectionManagerTest {
 		for (var entry:attempts) entry.getValue().complete(new UnverifiedPeer(entry.getKey()));
 		assertEquals(4,manager.getPendingConnectionCount());
 		manager.maintainConnections();
+		assertTrue(routes.value().isEmpty());
 		assertEquals(4,manager.openCount);
 		now.addAndGet(LatticeConnectionManager.ADMISSION_TIMEOUT_MS);
 		manager.maintainConnections();
@@ -599,6 +684,60 @@ public class LatticeConnectionManagerTest {
 		StubInbound fourth=new StubInbound();
 		fourth.setTrustedKey(key);
 		assertSame(fourth,manager.upgradeInboundConnection(fourth).join(),"a closed route is not probed");
+	}
+
+	@Test public void routeSnapshotsTrackAuthenticationAndDirection() {
+		AccountKey key=candidate(1);
+		AccountKey unverified=candidate(2);
+		manager.addPeer(unverified,new UnverifiedPeer(unverified)).join();
+		manager.addPeer(key,new StubPeer(key)).join();
+		var routes=manager.routes();
+		var first=routes.snapshot();
+		assertEquals(Maps.of(key,Maps.of(LatticeConnectionManager.INBOUND,false,LatticeConnectionManager.OUTBOUND,true)),first.value());
+		assertThrows(ReadOnlyCursorException.class,routes::sync);
+		var changes=new ArrayList<ACell>();
+		try (var watch=routes.watch((before,after) -> changes.add(after.value()))) {
+			StubPeer replacement=new StubPeer(key);
+			manager.addPeer(key,replacement).join();
+			manager.maintainConnections();
+			assertTrue(changes.isEmpty(),"replacing a socket preserves the route");
+			StubInbound inbound=new StubInbound();
+			inbound.setTrustedKey(key);
+			manager.upgradeInboundConnection(inbound).join();
+			manager.maintainConnections();
+			assertEquals(Maps.of(LatticeConnectionManager.INBOUND,true,LatticeConnectionManager.OUTBOUND,true),routes.value().get(key));
+			replacement.close();
+			manager.maintainConnections();
+			assertEquals(Maps.of(LatticeConnectionManager.INBOUND,true,LatticeConnectionManager.OUTBOUND,false),routes.value().get(key));
+			assertEquals(Set.of(key),manager.getAuthenticatedRouteKeys());
+			manager.removeUpgradedInboundConnection(inbound);
+			manager.maintainConnections();
+			assertTrue(routes.value().isEmpty());
+			assertEquals(3,changes.size());
+			assertFalse(first.value().isEmpty());
+		}
+	}
+
+	@Test public void runningManagerPublishesRoutesAndClearsOnShutdown() throws Exception {
+		var key=AKeyPair.createSeeded(421).getAccountKey();
+		var routes=manager.routes();
+		var installed=new CompletableFuture<ACell>();
+		var cleared=new CompletableFuture<ACell>();
+		try (var watch=routes.watch((before,after) -> {
+			if (after.value().isEmpty()) cleared.complete(before.value());
+			else installed.complete(after.value());
+		})) {
+			manager.start();
+			StubInbound inbound=new StubInbound();
+			inbound.setTrustedKey(key);
+			manager.upgradeInboundConnection(inbound).get(5,TimeUnit.SECONDS);
+			assertEquals(Maps.of(key,Maps.of(LatticeConnectionManager.INBOUND,true,LatticeConnectionManager.OUTBOUND,false)),
+				installed.get(5,TimeUnit.SECONDS));
+			manager.close();
+			assertEquals(installed.join(),cleared.get(5,TimeUnit.SECONDS));
+			assertTrue(routes.value().isEmpty());
+			assertFalse(inbound.isClosed(),"the listener still owns its socket");
+		}
 	}
 
 	/** Contact means an authenticated route: verified admissions and upgraded inbound routes only. */
@@ -1018,6 +1157,18 @@ public class LatticeConnectionManagerTest {
 		assertTrue(manager.dials.isEmpty() && manager.endpointDials.isEmpty(),"not redialled");
 	}
 
+	/** An endpoint is dialled as the operator's own unless its target says it was located for the peer. */
+	@Test public void testOnlyALocatedTargetIsDialledAsAFoundAddress() {
+		manager.setKeyPair(AKeyPair.createSeeded(200));
+		AVector<AccountKey> keys=Vectors.of(AKeyPair.createSeeded(201).getAccountKey());
+		URI written=URI.create("tcp://localhost:1"),found=URI.create("tcp://localhost:2"),bare=URI.create("tcp://localhost:3");
+		manager.connectPeer(new PeerTarget(Strings.create("written"),keys,Vectors.of(Strings.create(written.toString()))));
+		manager.connectPeer(new PeerTarget(Strings.create("found"),keys,Vectors.of(Strings.create(found.toString())),true));
+		manager.connectPeer(bare);
+		manager.maintainConnections();
+		assertEquals(Map.of(written,false,found,true,bare,false),manager.located);
+	}
+
 	/** A target listing several keys learns the key first and admits only one it lists. */
 	@Test public void testTargetAdmitsOnlyAKeyItLists() {
 		manager.setKeyPair(AKeyPair.createSeeded(200));
@@ -1139,9 +1290,42 @@ public class LatticeConnectionManagerTest {
 		assertTrue(keptGone.isDone());
 	}
 
+	/** close(timeout) waits for upgraded inbound routes to finish writing before revoking them (#787). */
+	@Test public void testCloseWaitsForUpgradedInboundRouteFlush() throws Exception {
+		AccountKey key=AKeyPair.createSeeded(7871).getAccountKey();
+		FlushableStubInbound inbound=new FlushableStubInbound();
+		inbound.setTrustedKey(key);
+		assertSame(inbound,manager.upgradeInboundConnection(inbound).join());
+
+		CompletableFuture<Void> closing=CompletableFuture.runAsync(() -> manager.close(60_000));
+		inbound.flushRequested.get(5,TimeUnit.SECONDS);
+		assertFalse(closing.isDone(),"close waits for upgraded inbound route flush");
+		assertSame(inbound,manager.getUpgradedInboundConnection(key));
+		inbound.written.complete(null);
+		closing.get(5,TimeUnit.SECONDS);
+		assertNull(manager.getUpgradedInboundConnection(key));
+		assertFalse(inbound.isClosed(),"manager revokes logical route without closing listener-owned socket");
+	}
+
+	/** An upgraded inbound route that never finishes writing does not block close past the timeout (#787). */
+	@Test public void testCloseStopsWaitingForStalledUpgradedInboundRoute() {
+		AccountKey key=AKeyPair.createSeeded(7872).getAccountKey();
+		FlushableStubInbound inbound=new FlushableStubInbound();
+		inbound.setTrustedKey(key);
+		assertSame(inbound,manager.upgradeInboundConnection(inbound).join());
+
+		manager.close(1);
+		assertTrue(inbound.flushRequested.isDone());
+		assertNull(manager.getUpgradedInboundConnection(key));
+	}
+
 	private static class TestManager extends LatticeConnectionManager {
 		final Map<AccountKey,CompletableFuture<Convex>> dials=new LinkedHashMap<>();
 		final Map<URI,CompletableFuture<Convex>> endpointDials=new LinkedHashMap<>();
+		/** Whether each endpoint was last dialled as one located for its peer, not written by the operator. */
+		final Map<URI,Boolean> located=new HashMap<>();
+		/** The endpoint each peer was last dialled at. */
+		final Map<AccountKey,URI> dialled=new HashMap<>();
 		final Map<Object,CompletableFuture<Void>> probes=new HashMap<>();
 		int openCount;
 		boolean respond=true;
@@ -1151,10 +1335,12 @@ public class LatticeConnectionManagerTest {
 		@Override CompletableFuture<Convex> openPeer(DesiredPeer peer) {
 			openCount++;
 			CompletableFuture<Convex> future=new CompletableFuture<>();
+			dialled.put(peer.peerKey,resolveTransport(peer));
 			dials.put(peer.peerKey,future);
 			return future;
 		}
-		@Override CompletableFuture<Convex> openEndpoint(URI endpoint) {
+		@Override CompletableFuture<Convex> openEndpoint(URI endpoint,boolean located) {
+			this.located.put(endpoint,located);
 			CompletableFuture<Convex> future=new CompletableFuture<>();
 			endpointDials.put(endpoint,future);
 			return future;
@@ -1208,6 +1394,15 @@ public class LatticeConnectionManagerTest {
 		@Override public boolean isClosed() { return closed; }
 		@Override public void close() { closed=true; }
 		@Override public long getReceivedCount() { return 0; }
+	}
+
+	private static class FlushableStubInbound extends StubInbound {
+		final CompletableFuture<Void> flushRequested=new CompletableFuture<>();
+		final CompletableFuture<Void> written=new CompletableFuture<>();
+		@Override public CompletableFuture<Void> flushOutbound() {
+			flushRequested.complete(null);
+			return written;
+		}
 	}
 
 	private static class ConnectedStubPeer extends ConvexRemote {

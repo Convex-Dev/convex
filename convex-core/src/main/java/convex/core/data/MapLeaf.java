@@ -13,6 +13,7 @@ import convex.core.exceptions.InvalidDataException;
 import convex.core.exceptions.Panic;
 import convex.core.exceptions.TODOException;
 import convex.core.util.MergeFunction;
+import convex.core.util.ThreeWayMerge;
 import convex.core.util.Utils;
 
 /**
@@ -240,8 +241,9 @@ public class MapLeaf<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		for (int i = 0; i < len; i++) {
 			MapEntry<K, V> me = entries[i];
 			if (Cells.equals(me.getKey(), key)) {
-				if (Cells.equals(me.getValue(), value)) return this; // check for same value. We can skip if same. Saves new map creation.
+				// The key held stays, whichever equal object was given: a fresh key object must not defeat the no-change case
 				MapEntry<K, V> newEntry = me.withValue(value);
+				// Only the identical value is no change: an equal value in other cells is held as given
 				if (me == newEntry) return this;
 
 				// need to clone and update array
@@ -337,6 +339,12 @@ public class MapLeaf<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 	@SuppressWarnings("unchecked")
 	public static <K extends ACell, V extends ACell> MapLeaf<K, V> emptyMap() {
 		return (MapLeaf<K, V>) EMPTY;
+	}
+
+	@Override
+	protected int copyKeys(ACell[] keys, int offset) {
+		for (MapEntry<K,V> entry:entries) keys[offset++]=entry.getKey();
+		return offset;
 	}
 
 	@Override
@@ -472,6 +480,50 @@ public class MapLeaf<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 	}
 
 	@Override
+	public AHashMap<K, V> merge(AHashMap<K, V> b) {
+		if ((b == this) || b.isEmpty()) return this;
+		if (isEmpty()) return b;
+		if (b.count == 1) return assocEntry(b.entryAt(0));
+		if (b instanceof MapLeaf<K, V> leaf) return mergeLeaf(leaf);
+		if (b instanceof MapTree<K, V> tree) return mergeTree(tree);
+		return super.merge(b);
+	}
+
+	private AHashMap<K, V> mergeTree(MapTree<K, V> tree) {
+		// The right-hand tree already has the winning entries, including nil values.
+		AHashMap<K, V> result = tree;
+		for (MapEntry<K, V> e : entries) {
+			if (!result.containsKey(e.getKey())) result = result.assocEntry(e);
+		}
+		return result;
+	}
+
+	@SuppressWarnings("unchecked")
+	private AHashMap<K, V> mergeLeaf(MapLeaf<K, V> leaf) {
+		int ai = 0, bi = 0, n = 0;
+		MapEntry<K, V>[] merged = null;
+		while ((ai < entries.length) || (bi < leaf.entries.length)) {
+			MapEntry<K, V> aEntry = (ai < entries.length) ? entries[ai] : null;
+			MapEntry<K, V> bEntry = (bi < leaf.entries.length) ? leaf.entries[bi] : null;
+			int c = (aEntry == null) ? 1 : ((bEntry == null) ? -1
+					: aEntry.getKeyHash().compareTo(bEntry.getKeyHash()));
+			MapEntry<K, V> entry = (c < 0) ? aEntry : bEntry;
+			if ((c == 0) && aEntry.equals(bEntry)) entry = aEntry;
+			if ((merged == null) && ((c > 0) || (entry != aEntry))) {
+				merged = (MapEntry<K, V>[]) new MapEntry<?, ?>[entries.length + leaf.entries.length];
+				System.arraycopy(entries, 0, merged, 0, ai);
+			}
+			if (merged != null) merged[n] = entry;
+			n++;
+			if (c <= 0) ai++;
+			if (c >= 0) bi++;
+		}
+		if (merged == null) return this;
+		merged = Arrays.copyOf(merged, n);
+		return (n <= MAX_ENTRIES) ? new MapLeaf<>(merged) : MapTree.create(merged);
+	}
+
+	@Override
 	public AHashMap<K, V> mergeWith(AHashMap<K, V> b, MergeFunction<V> func) {
 		return mergeWith(b, func, 0);
 	}
@@ -534,6 +586,63 @@ public class MapLeaf<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		return Maps.createWithShift(shift, results);
 	}
 	
+	/** Merge the sorted runs. Reject unselected keys before comparing potentially large values. */
+	void visitLeafChanges(MapLeaf<K,V> after,AHashMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		int i=0,j=0;
+		while (i<count || j<after.count) {
+			MapEntry<K,V> a=i<count?entries[i]:null;
+			MapEntry<K,V> b=j<after.count?after.entries[j]:null;
+			if (a==b) {
+				i++;
+				j++;
+				continue;
+			}
+			int cmp=a==null?1:b==null?-1:a.compareTo(b);
+			if (cmp<=0) i++; else a=null;
+			if (cmp>=0) j++; else b=null;
+			if (cmp==0 && a.getValueRef()==b.getValueRef()) continue;
+			if (selection!=null && !selection.containsKeyRef((a==null?b:a).getRef(0))) continue;
+			if (cmp!=0 || !a.equals(b)) visitor.accept(a,b);
+		}
+	}
+
+	/** Merge three sorted runs. Allocate output only at the first deviation from dest. */
+	@SuppressWarnings("unchecked")
+	static <K extends ACell,V extends ACell> AHashMap<K,V> mergeThree(MapLeaf<K,V> base,MapLeaf<K,V> own,
+			MapLeaf<K,V> dest,ThreeWayMerge<MapEntry<K,V>> merge) {
+		int bi=0,oi=0,di=0,n=0;
+		MapEntry<K,V>[] out=null;
+		while (bi<base.count || oi<own.count || di<dest.count) {
+			MapEntry<K,V> b=bi<base.count?base.entries[bi]:null;
+			MapEntry<K,V> o=oi<own.count?own.entries[oi]:null;
+			MapEntry<K,V> d=di<dest.count?dest.entries[di]:null;
+			if (b==o && o==d) {
+				bi++; oi++; di++;
+				if (out!=null) out[n]=d;
+				n++;
+				continue;
+			}
+			Hash key=(b==null)?null:b.getKeyHash();
+			if (o!=null && (key==null || o.getKeyHash().compareTo(key)<0)) key=o.getKeyHash();
+			if (d!=null && (key==null || d.getKeyHash().compareTo(key)<0)) key=d.getKeyHash();
+			if (b!=null && key.equals(b.getKeyHash())) bi++; else b=null;
+			if (o!=null && key.equals(o.getKeyHash())) oi++; else o=null;
+			if (d!=null && key.equals(d.getKeyHash())) di++; else d=null;
+			MapEntry<K,V> kept=dest.mergeSlot(b,o,d,merge);
+			if (out==null && kept!=d) {
+				out=Arrays.copyOf(dest.entries,(int)(base.count+own.count+dest.count));
+			}
+			if (kept!=null) {
+				if (out!=null) out[n]=kept;
+				n++;
+			}
+		}
+		if (out==null) return dest;
+		if (n==0) return Maps.empty();
+		if (out.length!=n) out=Arrays.copyOf(out,n);
+		return n<=MAX_ENTRIES?new MapLeaf<>(out):MapTree.create(out);
+	}
+
 	@Override
 	protected AHashMap<K, V> mergeDifferences(AHashMap<K, V> b, MergeFunction<V> func, int prefix) {
 		if (b instanceof MapLeaf) return mergeDifferences((MapLeaf<K, V>) b, func, prefix);

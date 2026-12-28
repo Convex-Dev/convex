@@ -349,7 +349,7 @@ public class ConvexJSON {
 					if (seq!=null) updateSequence(seq);
 
 					Object hashHex=result.get("hash");
-					if (!(hashHex instanceof String)) throw new Error("No hash field containg hex string in response provided by server, got result: "+r);
+					if (!(hashHex instanceof String)) throw new Error("No hash field containing hex string in response provided by server, got result: "+r);
 					Blob hash=Blob.parse((String)hashHex); 
 					if (hash==null) throw new Error("Hash provided by server not valid hex, got: "+hashHex);
 					Object data=result.get("data");

@@ -67,11 +67,14 @@ public class KeyRingPanel extends JPanel {
 		toolBar.add(btnNew);
 
 		// Import seed button
-		JButton btnImportSeed = new ActionButton("Import Seed....",0xe890,e -> {
+		JButton btnImportSeed = new ActionButton("Import Seed...",0xe890,e -> {
 			String sd=(String) JOptionPane.showInputDialog(this,"Enter Ed25519 Seed","Import private key",JOptionPane.QUESTION_MESSAGE,Toolkit.menuIcon(0xe890),null,"");
 			if (sd==null) return;
-			Blob seed=Blob.parse(sd);
-			if (seed==null) return;
+			Blob seed=Blob.parse(sd.trim());
+			if (seed==null) {
+				Toast.display(this,"Invalid Ed25519 seed (expected hex bytes)",Toast.FAIL);
+				return;
+			}
 
 			try {
 				AKeyPair newKP=AKeyPair.create(seed);
@@ -80,15 +83,14 @@ public class KeyRingPanel extends JPanel {
 					Toast.display(this,"Key already present in key ring",Color.ORANGE);
 				}
 			} catch (Exception  t) {
-				Toast.display(this,"Exception importing seed: "+t.getMessage(),Color.RED);
-				t.printStackTrace();
+				Toast.display(this,"Exception importing seed: "+t.getMessage(),Toast.FAIL);
 			}
 		});
 		btnImportSeed.setToolTipText("Import a key pair using an Ed25519 seed");
 		toolBar.add(btnImportSeed);
 
-		// Import seed button
-		JButton btnLoadKeys = new ActionButton("Load Keys....",0xe890,this::loadStore);
+		// Load keys button
+		JButton btnLoadKeys = new ActionButton("Load Keys...",0xe890,this::loadStore);
 		btnLoadKeys.setToolTipText("Load keys from a Keystore file");
 		toolBar.add(btnLoadKeys);
 
@@ -109,8 +111,7 @@ public class KeyRingPanel extends JPanel {
 				Toolkit.showMessge(this,num+" new keys loaded.");
 			}
 		} catch (IOException | GeneralSecurityException e1) {
-			// TODO Auto-generated catch block
-			e1.printStackTrace();
+			Toolkit.showErrorMessage(this, "Failed to load KeyStore", e1);
 		}
 	}
 
@@ -152,22 +153,24 @@ public class KeyRingPanel extends JPanel {
 			} else {
 				ks=PFXTools.createStore(f, null);
 			}
-			String s=JOptionPane.showInputDialog(parent,"Enter key encryption password");
-			if (s==null) return false;
+			char[] password=Toolkit.promptPassword(parent,"Save Key","Enter key encryption password:");
+			if (password==null) return false;
 
-			if (locked) {
-				boolean unlock=walletEntry.tryUnlock(s.toCharArray());
-				if (!unlock) {
-					Toolkit.showMessge(parent, "Could not unlock key with this password");
-					return false;
+			try {
+				if (locked) {
+					boolean unlock=walletEntry.tryUnlock(password);
+					if (!unlock) {
+						Toolkit.showMessge(parent, "Could not unlock key with this password");
+						return false;
+					}
 				}
+				PFXTools.setKeyPair(ks, walletEntry.getKeyPair(), password);
+
+				PFXTools.saveStore(ks, f, null);
+				return true;
+			} finally {
+				java.util.Arrays.fill(password, '\0');
 			}
-			PFXTools.setKeyPair(ks, walletEntry.getKeyPair(), s.toCharArray());
-
-			// Lock wallet entry again
-
-			PFXTools.saveStore(ks, f, null);
-			return true;
 		} catch (Exception e) {
 			Toolkit.showErrorMessage(parent,"Failed to save to KeyStore",e);
 			return false;

@@ -16,13 +16,15 @@ import convex.core.data.prim.CVMLong;
 import convex.core.util.Utils;
 import convex.lattice.ASignedComponent;
 import convex.lattice.KeyOwnedIndex;
-import convex.lattice.LatticeHost;
 import convex.lattice.MapComponent;
+import convex.lattice.LatticeHost;
 import convex.lattice.SetComponent;
 import convex.lattice.SingleRegion;
-import convex.lattice.Timestamped;
+import convex.lattice.ATimestampedComponent;
 import convex.lattice.TransactionalComponent;
+import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.StampedCursor;
 import convex.lattice.generic.SignedLattice;
 
 /**
@@ -37,9 +39,10 @@ import convex.lattice.generic.SignedLattice;
  * <p>The composition has four responsibilities:</p>
  * <ul>
  *   <li>{@link FavouritesApp} serves only {@code :favourites}, preserving other host regions.</li>
- *   <li>{@link KeyOwnedIndex} verifies ownership and stages the owner collection.</li>
+ *   <li>{@link FavouritesIndex}, a {@link KeyOwnedIndex}, verifies ownership, stages the
+ *       owner collection and opens each owner's record.</li>
  *   <li>{@link Favourites} signs local records with its explicitly supplied user's key.</li>
- *   <li>{@link Timestamped} orders whole records; {@link SetComponent} edits their items.</li>
+ *   <li>{@link ATimestampedComponent} orders whole records; {@link SetComponent} edits their items.</li>
  * </ul>
  *
  * <p>A changed local edit updates the items, stamps the record and signs it in one
@@ -81,7 +84,7 @@ public final class FavouritesExample {
 
 	static final Keyword FAVOURITES=Keyword.intern("favourites");
 	private static final Keyword ITEMS=Keyword.intern("items");
-	static final Keyword TIMESTAMP=Timestamped.TIMESTAMP;
+	static final Keyword TIMESTAMP=ATimestampedComponent.TIMESTAMP;
 
 	/** Runs the complete example using the demo keys and the runtime clock. */
 	public static void main(String[] args) {
@@ -117,20 +120,17 @@ public final class FavouritesExample {
 	}
 
 	/**
-	 * A root application serving an owner index at {@code [:favourites]}. {@link KeyOwnedIndex} checks
-	 * that each envelope's signer matches its owner key. The shared timestamp rule
-	 * selects whole payloads during both incoming merge and publication conflicts.
-	 * The region needs no signing capability to accept another user's record.
-	 * It checks only ownership, signatures and ordering metadata, preserving all
-	 * payload fields even when a local domain view cannot interpret them.
+	 * A root application serving an owner index at {@code [:favourites]}. The shared
+	 * timestamp rule selects whole payloads during both incoming merge and publication
+	 * conflicts. The region needs no signing capability to accept another user's record.
 	 */
-	static final class FavouritesApp extends SingleRegion<KeyOwnedIndex<AHashMap<Keyword,ACell>>> {
+	static final class FavouritesApp extends SingleRegion<FavouritesIndex> {
 		private final Supplier<CVMLong> getTimestamp;
 
 		FavouritesApp(LatticeHost<Index<Keyword,ACell>> host,Supplier<CVMLong> getTimestamp) {
 			// The region is the host index's entry, created by its first publication
 			super(host.cursor(),FAVOURITES,(AForkableCursor<Index<AccountKey,SignedData<AHashMap<Keyword,ACell>>>> region) ->
-				new KeyOwnedIndex<>(region,Timestamped.lattice()).fork());
+				new FavouritesIndex(region).fork());
 			this.getTimestamp=getTimestamp;
 		}
 
@@ -139,21 +139,46 @@ public final class FavouritesExample {
 		 * authoring policy. The application that made the region publishes it.
 		 */
 		FavouritesApp(LatticeHost<Index<Keyword,ACell>> host,
-				KeyOwnedIndex<AHashMap<Keyword,ACell>> shared,Supplier<CVMLong> getTimestamp) {
+				FavouritesIndex shared,Supplier<CVMLong> getTimestamp) {
 			super(host.cursor(),FAVOURITES,shared);
 			this.getTimestamp=getTimestamp;
 		}
 
 		/** Opens a live authoring handle. An absent owner is created only by a changed edit. */
 		Favourites user(AKeyPair user) {
-			var owner=user.getAccountKey();
-			return new Favourites(component().path(owner),component().signingFor(owner),user::signData,getTimestamp);
+			return component().user(user.getAccountKey(),user::signData,getTimestamp);
 		}
 
 		/** Reads the relayed field without assuming the remote owner's item representation. */
 		ACell items(AccountKey user) {
 			var record=component().get(user);
 			return record==null?null:record.getValue().get(ITEMS);
+		}
+	}
+
+	/**
+	 * The owner index. {@link KeyOwnedIndex} checks that each envelope's signer matches
+	 * its owner key. It checks only ownership, signatures and ordering metadata,
+	 * preserving all payload fields even when a local domain view cannot interpret them.
+	 */
+	static final class FavouritesIndex extends KeyOwnedIndex<AHashMap<Keyword,ACell>> {
+		FavouritesIndex(AForkableCursor<Index<AccountKey,SignedData<AHashMap<Keyword,ACell>>>> region) {
+			super(region,ATimestampedComponent.lattice());
+		}
+
+		@Override public FavouritesIndex rebind(AForkableCursor<Index<AccountKey,SignedData<AHashMap<Keyword,ACell>>>> cursor) {
+			return new FavouritesIndex(cursor);
+		}
+		@Override public FavouritesIndex fork() { return rebind(storage.fork()); }
+
+		/**
+		 * Opens a live view of an owner's record, signed with the supplied signer and
+		 * stamped with the supplied clock. An absent record is created by its first changed edit.
+		 */
+		Favourites user(AccountKey owner,
+				Function<AHashMap<Keyword,ACell>,SignedData<AHashMap<Keyword,ACell>>> signer,
+				Supplier<CVMLong> getTimestamp) {
+			return new Favourites(path(owner),signingFor(owner),signer,getTimestamp);
 		}
 	}
 
@@ -170,7 +195,7 @@ public final class FavouritesExample {
 	static final class Favourites extends ASignedComponent<AHashMap<Keyword,ACell>>
 			implements TransactionalComponent<AHashMap<Keyword,ACell>,Favourites> {
 		private final Supplier<CVMLong> getTimestamp;
-		private final Timestamped<AHashMap<Keyword,ACell>> record;
+		private final AForkableCursor<AHashMap<Keyword,ACell>> record;
 		final SetComponent<ACell> itemSet;
 
 		Favourites(AForkableCursor<SignedData<AHashMap<Keyword,ACell>>> destination,
@@ -181,17 +206,17 @@ public final class FavouritesExample {
 			super(destination,rule,signer);
 			this.getTimestamp=getTimestamp;
 			// Wrap the base signing view once; every domain edit uses cursor().
-			record=Timestamped.create(super.cursor().withDefault(Maps.empty()),getTimestamp);
+			record=stamped(super.cursor(),getTimestamp);
 			// The items are the record's entry, created by the first add
-			itemSet=new SetComponent<>(new MapComponent<>(cursor()).path(ITEMS));
+			itemSet=new Fields(cursor()).items();
 		}
 
 		private Favourites(AForkableCursor<AHashMap<Keyword,ACell>> cursor,
 				SignedLattice<AHashMap<Keyword,ACell>> rule,Supplier<CVMLong> getTimestamp) {
 			super(rule,cursor);
 			this.getTimestamp=getTimestamp;
-			record=Timestamped.create(super.cursor().withDefault(Maps.empty()),getTimestamp);
-			itemSet=new SetComponent<>(new MapComponent<>(cursor()).path(ITEMS));
+			record=stamped(super.cursor(),getTimestamp);
+			itemSet=new Fields(cursor()).items();
 		}
 
 		@Override public Favourites rebind(AForkableCursor<AHashMap<Keyword,ACell>> cursor) {
@@ -199,8 +224,21 @@ public final class FavouritesExample {
 		}
 		@Override public Favourites fork() { return rebind(storage.fork()); }
 
+		/** The record's fields, each made on its entry, which refuses a record that is not a map */
+		private static final class Fields extends MapComponent<Keyword,ACell> {
+			Fields(AForkableCursor<AHashMap<Keyword,ACell>> record) { super(record); }
+			/** The items, created with the record by the first add */
+			SetComponent<ACell> items() { return new SetComponent<>(entry(ITEMS)); }
+		}
+
+		/** The record's editing view, which stamps every changed write; an absent record reads as empty */
+		private static AForkableCursor<AHashMap<Keyword,ACell>> stamped(AForkableCursor<AHashMap<Keyword,ACell>> record,
+				Supplier<CVMLong> getTimestamp) {
+			return StampedCursor.create(DefaultCursor.create(record,Maps.empty()),getTimestamp,ATimestampedComponent::stamp);
+		}
+
 		/** Direct local edits use the same timestamped path as the embedded set. */
-		@Override public AForkableCursor<AHashMap<Keyword,ACell>> cursor() { return record.cursor(); }
+		@Override protected AForkableCursor<AHashMap<Keyword,ACell>> cursor() { return record; }
 
 		void add(long item) { itemSet.add(CVMLong.create(item)); }
 		void remove(long item) { itemSet.remove(CVMLong.create(item)); }

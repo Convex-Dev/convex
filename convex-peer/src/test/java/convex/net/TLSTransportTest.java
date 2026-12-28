@@ -76,8 +76,11 @@ public class TLSTransportTest {
 	@Test
 	public void peerOffersTCPAndTLS() throws Exception {
 		AKeyPair peerKey=AKeyPair.generate();
+		var loopback=java.net.InetAddress.getByName("localhost");
+		assertTrue(loopback.isLoopbackAddress());
 		try (MemoryStore store=new MemoryStore(); MemoryStore acquired=new MemoryStore()) {
 			Map<Keyword,Object> config=Maps.hashMapOf(
+				Keywords.BIND_ADDRESS,loopback.getHostAddress(),
 				Keywords.PORT,0,Config.TLS_PORT,0,Config.TLS_CONTEXT,serverContext,
 				Keywords.KEYPAIR,peerKey,Keywords.STORE,store,Keywords.AUTO_MANAGE,false,
 				Keywords.OUTGOING_CONNECTIONS,0,
@@ -85,6 +88,7 @@ public class TLSTransportTest {
 			try (Server server=API.launchPeer(config);
 					Convex tcp=Convex.connect(server.getHostAddress());
 					ConvexRemote tls=ConvexRemote.connect(endpoint(server.getTLSPort()),Transports.tls(clientContext))) {
+				assertEquals(loopback,server.getHostAddress().getAddress());
 				assertNotEquals(server.getPort(),server.getTLSPort());
 				assertEquals(CVMLong.create(3),tcp.querySync("(+ 1 2)").getValue());
 				assertEquals(CVMLong.create(3),tls.querySync("(+ 1 2)").getValue());
@@ -162,6 +166,22 @@ public class TLSTransportTest {
 			try (Convex client=ConvexRemote.connect(endpoint,Transports.tls(clientContext))) {
 				assertFalse(client.querySync(":healthy").isError());
 			}
+		}
+	}
+
+	/** With a lookup choosing the address, TLS still verifies the certificate against the endpoint's host name. */
+	@Test
+	public void hostnameIsVerifiedWhenALookupChoosesTheAddress() throws Exception {
+		try (NettyServer server=new NettyServer(0)) {
+			server.setSSLContext(serverContext);
+			server.launch();
+			Transports.HostLookup loopback=host -> java.net.InetAddress.getByAddress(new byte[] {127,0,0,1});
+			try (Convex client=ConvexRemote.connect(endpoint(server.getPort()),Transports.tls(clientContext,loopback))) {
+				assertFalse(client.querySync(":healthy").isError());
+			}
+			// The same server under a name its certificate does not carry
+			assertThrows(IOException.class,() -> ConvexRemote.connect(
+				URI.create("tls://other.invalid:"+server.getPort()),Transports.tls(clientContext,loopback)));
 		}
 	}
 

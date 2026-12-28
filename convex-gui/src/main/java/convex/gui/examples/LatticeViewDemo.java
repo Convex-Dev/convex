@@ -35,20 +35,12 @@ public class LatticeViewDemo extends AbstractGUI {
 		add(draftView);
 
 		JButton increment=new JButton("Increment draft");
-		increment.addActionListener(e -> {
-			draft.increment();
-			draftView.refresh();
-		});
+		increment.addActionListener(e -> draft.increment());
 		add(increment);
 		JButton apply=new JButton("Apply");
-		apply.addActionListener(e -> {
-			draft.sync();
-			publishedView.refresh();
-			draftView.refresh();
-		});
+		apply.addActionListener(e -> draft.sync());
 		add(apply);
 
-		// No explicit refresh: the trigger also finds changes from other writers.
 		JButton external=new JButton("Advance published value");
 		external.addActionListener(e -> published.increment());
 		add(external,"span 2");

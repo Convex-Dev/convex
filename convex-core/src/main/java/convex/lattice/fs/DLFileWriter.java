@@ -3,6 +3,7 @@ package convex.lattice.fs;
 import java.io.IOException;
 import java.io.OutputStream;
 
+import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.util.BlobOutputStream;
@@ -19,17 +20,18 @@ import convex.core.data.util.BlobOutputStream;
  */
 public final class DLFileWriter extends OutputStream {
 
-	private final DLFileSystem fileSystem;
-	private final DLPath path;
-	private final DLFSCondition condition;
+	@FunctionalInterface
+	interface Installer {
+		AVector<ACell> install(ABlob content) throws IOException;
+	}
+
+	private final Installer installer;
 	private final BlobOutputStream content;
 	private boolean finished=false;
 
-	DLFileWriter(DLFileSystem fileSystem, DLPath path, DLFSCondition condition, BlobOutputStream content) {
-		this.fileSystem=fileSystem;
-		this.path=path;
-		this.condition=condition;
+	DLFileWriter(BlobOutputStream content,Installer installer) {
 		this.content=content;
+		this.installer=installer;
 	}
 
 	@Override
@@ -55,7 +57,7 @@ public final class DLFileWriter extends OutputStream {
 	public AVector<ACell> commit() throws IOException {
 		checkActive();
 		finished=true;
-		return fileSystem.install(path,content.toBlob(),condition);
+		return installer.install(content.toBlob());
 	}
 
 	/**
@@ -67,6 +69,6 @@ public final class DLFileWriter extends OutputStream {
 	}
 
 	private void checkActive() throws IOException {
-		if (finished) throw new IOException("Writer already committed or closed: "+path);
+		if (finished) throw new IOException("Writer already committed or closed");
 	}
 }

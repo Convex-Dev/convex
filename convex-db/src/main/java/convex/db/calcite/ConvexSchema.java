@@ -1,30 +1,30 @@
 package convex.db.calcite;
 
+import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
 
 import org.apache.calcite.schema.Schema;
 import org.apache.calcite.schema.Table;
 import org.apache.calcite.schema.impl.AbstractSchema;
 
 import convex.db.calcite.pgcatalog.PgCatalogSchema;
+import convex.db.lattice.DatabaseView;
 import convex.db.lattice.SQLDatabase;
 import convex.db.lattice.SQLSchema;
+import convex.db.lattice.TableView;
 
 /**
- * Calcite Schema backed by a Convex {@link SQLDatabase}.
- *
- * <p>Provides the bridge between Calcite's SQL query engine and Convex's
- * lattice-based table storage. Tables created via DDL are persisted to
- * the underlying lattice cursor tree.
- *
- * <p>This schema is mutable - tables can be added and removed via SQL DDL
- * statements when used with Calcite's DDL executor.
+ * Calcite schema over a {@link DatabaseView}. A standard {@link SQLDatabase}
+ * also supplies transactions, DML and DDL. A custom mount can grant DML explicitly.
  */
 public class ConvexSchema extends AbstractSchema {
 
 	private final SQLDatabase database;
-	private final SQLSchema tables;
+	private final DatabaseView view;
+	private final DatabaseWriter writer;
 	private final String name;
 
 	/**
@@ -35,12 +35,34 @@ public class ConvexSchema extends AbstractSchema {
 	 */
 	public ConvexSchema(SQLDatabase database, String name) {
 		this.database = database;
-		this.tables = database.tables();
-		this.name = name;
+		this.view = database.tables();
+		this.writer = null;
+		this.name = Objects.requireNonNull(name);
+	}
+
+	/** Mounts a custom database for reads under the given Calcite schema name. */
+	public ConvexSchema(DatabaseView view, String name) {
+		this.database = null;
+		this.view = Objects.requireNonNull(view);
+		this.writer = null;
+		this.name = Objects.requireNonNull(name);
+	}
+
+	/** Mounts reads and statement writes over the same application-controlled state. */
+	public ConvexSchema(DatabaseView view, DatabaseWriter writer, String name) {
+		this.database = null;
+		this.view = Objects.requireNonNull(view);
+		this.writer = Objects.requireNonNull(writer);
+		this.name = Objects.requireNonNull(name);
+	}
+
+	/** The logical database used for all queries and metadata. */
+	public DatabaseView getView() {
+		return view;
 	}
 
 	/**
-	 * Gets the underlying SQLDatabase.
+	 * Gets the underlying SQLDatabase, or null for a custom mount.
 	 *
 	 * @return The SQLDatabase backing this schema
 	 */
@@ -48,24 +70,38 @@ public class ConvexSchema extends AbstractSchema {
 		return database;
 	}
 
-	/** Refuses SQL writes before evaluating rows or changing the catalogue. */
+	/** Evaluate the input inside the same database draft that receives the edits. */
+	long write(String table, TableView.Binding binding,
+			Function<ConvexSchema, DatabaseWriter.StatementChanges> evaluate) throws SQLException {
+		if (database != null) {
+			requireWritable();
+			return new SQLDatabaseWriter(table, binding).execute(database,
+					draft -> evaluate.apply(new ConvexSchema(draft, name)));
+		}
+		if (writer == null) throw new SQLException("Database binding is read-only", "25006");
+		var changes = evaluate.apply(this);
+		getConvexTable(table).boundTable(binding);
+		return writer.apply(table, binding, changes);
+	}
+
+	/** Changes to the catalogue require a writable standard database. */
 	public void requireWritable() {
-		if (database.isReadOnly()) {
+		if (database == null || database.isReadOnly()) {
 			throw new RuntimeException(new java.sql.SQLException("Database binding is read-only", "25006"));
 		}
 	}
 
 	@Override
 	public boolean isMutable() {
-		return true; // Allow DDL modifications
+		return database != null;
 	}
 
 	@Override
 	protected Map<String, Table> getTableMap() {
 		Map<String, Table> tableMap = new HashMap<>();
-		String[] tableNames = tables.getTableNames();
+		String[] tableNames = view.getTableNames();
 		for (String tableName : tableNames) {
-			tableMap.put(tableName, new ConvexTable(this, tableName));
+			tableMap.put(tableName, getConvexTable(tableName));
 		}
 		return tableMap;
 	}
@@ -81,9 +117,11 @@ public class ConvexSchema extends AbstractSchema {
 	 * Gets the underlying SQLSchema instance.
 	 *
 	 * @return SQLSchema backing store
+	 * @throws UnsupportedOperationException for a custom view. Use {@link #getView()} for reads.
 	 */
 	public SQLSchema getTables() {
-		return tables;
+		if (database != null && view instanceof SQLSchema tables) return tables;
+		throw new UnsupportedOperationException("No standard SQL table store for this view");
 	}
 
 	/**
@@ -103,7 +141,8 @@ public class ConvexSchema extends AbstractSchema {
 	 * @return true if table was created, false if it already exists
 	 */
 	public boolean createTable(String tableName, String... columnNames) {
-		return tables.createTable(tableName, columnNames);
+		requireWritable();
+		return getTables().createTable(tableName, columnNames);
 	}
 
 	/**
@@ -115,7 +154,8 @@ public class ConvexSchema extends AbstractSchema {
 	 * @return true if table was dropped, false if it didn't exist
 	 */
 	public boolean dropTable(String tableName) {
-		return tables.dropTable(tableName);
+		requireWritable();
+		return getTables().dropTable(tableName);
 	}
 
 	/**
@@ -125,11 +165,12 @@ public class ConvexSchema extends AbstractSchema {
 	 * @return true if table exists
 	 */
 	public boolean tableExists(String tableName) {
-		return tables.tableExists(tableName);
+		return view.getTableView(tableName) != null;
 	}
 
 	/**
-	 * Gets a ConvexTable by name.
+	 * Creates the table adapter used for planning and execution. Custom mounts can
+	 * override this to supply Calcite metadata such as a stored column initializer.
 	 *
 	 * @param tableName Table name
 	 * @return The ConvexTable

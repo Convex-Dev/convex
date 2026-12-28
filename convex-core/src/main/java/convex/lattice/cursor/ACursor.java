@@ -8,13 +8,13 @@ import convex.core.data.ACell;
 import convex.core.exceptions.StoreException;
 import convex.core.lang.RT;
 import convex.core.store.Persister;
-import convex.core.util.Utils;
+import convex.lattice.Watch;
 
 /**
- * Atomic read/write access to one immutable CVM value.
- * Paths write existing entries atomically through their base cursor.
- * Components create missing entries and containers. Cursors carry no lattice policy,
- * signing context, clock or store; components own those concerns.
+ * Atomic access to one immutable CVM value. Paths address existing entries.
+ * Components supply the policies for creating missing storage, signing,
+ * stamping and reconciling changes. See {@link Transactions} for atomic
+ * operations on a private draft.
  *
  * @param <V> Value type
  */
@@ -24,11 +24,35 @@ public abstract class ACursor<V extends ACell> {
 	protected static final Object MISSING=new Object();
 
 	/**
+	 * Whether this binding rules out writes. A live read-only view can still
+	 * change through its source. A false result does not guarantee that a
+	 * particular operation will succeed.
+	 */
+	public boolean isReadOnly() { return false; }
+
+	/**
 	 * Reads one snapshot, returning a cell (including nil) or {@link #MISSING}.
 	 * Roots and total views always hold a value. Partial views override this hook
 	 * and preserve source absence without throwing or allocating a result wrapper.
 	 */
 	protected Object readValue() { return get(); }
+
+	/** Register through this binding. Listener arguments preserve readValue's absence marker. */
+	Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) {
+		throw new UnsupportedOperationException("No observable working root for "+getClass().getSimpleName());
+	}
+
+	/**
+	 * Captures this location in one read. Preserves absence and stored nil
+	 * separately. The result holds only the observed value, with no link to
+	 * the source cursor or its publication boundary.
+	 *
+	 * @return A fixed, read-only cursor
+	 */
+	public ImmutableCursor<V> snapshot() {
+		// Checking exists() and then get() could observe different versions.
+		return new ImmutableCursor<>(readValue());
+	}
 
 	/** Whether this location holds a value, including nil. Unresolvable paths are absent. */
 	public boolean exists() { return readValue()!=MISSING; }
@@ -53,15 +77,14 @@ public abstract class ACursor<V extends ACell> {
 	// ===== Exclusive transactions =====
 
 	/**
-	 * Takes the {@link Claim} of the nearest transactional boundary beneath this
-	 * cursor, waiting for any earlier claim on it: a {@link BoundaryCursor} this
-	 * cursor is built over, or else the root holding its state, which is the
-	 * outermost boundary. The claim covers everything under that boundary. Derived
-	 * cursors pass it down through their existing source links, so a boundary needs
-	 * to know nothing about paths or views. This is the only boundary-owned capability
-	 * a cursor exposes, and it supports {@link Transactions} and atomic fork
-	 * publication. A thread already holding that claim takes it again without
-	 * waiting, and the claim stays held until the outermost one is closed.
+	 * Reserves the nearest {@link BoundaryCursor} or, if none intervenes,
+	 * the root holding this value. Paths and transforms forward the request
+	 * to their source. Other threads must wait before claiming the same
+	 * boundary or changing the value through it. Writes that bypass the
+	 * boundary can still change the underlying state.
+	 *
+	 * <p>The owning thread may claim the boundary again. The reservation
+	 * lasts until that thread closes its outermost claim.</p>
 	 *
 	 * @return The claim, to be closed by the calling thread
 	 */
@@ -148,6 +171,7 @@ public abstract class ACursor<V extends ACell> {
 
 	/**
 	 * Atomically sets the cursor to the new value and returns the old value.
+	 * Uses the same replacement rule as {@link #set(ACell)}.
 	 *
 	 * @param newValue New value to set
 	 * @return Previous value before the update
@@ -155,21 +179,36 @@ public abstract class ACursor<V extends ACell> {
 	public abstract V getAndSet(V newValue);
 
 	/**
-	 * Atomically writes {@code newValue} if the current value equals {@code expected}, by value.
+	 * Tests whether a CAS matches or an update can keep its input. A view may
+	 * match by value if reads can produce fresh objects. Paths inherit the rule
+	 * for any cells reached through their source.
+	 */
+	protected boolean matches(ACell actual,ACell expected) {
+		return actual==expected;
+	}
+
+	/**
+	 * Atomically writes {@code newValue} if the current value matches {@code expected}.
+	 * Roots, forks and paths into them compare the reference by {@code ==}.
+	 * Persistence may replace that reference while preserving its value.
+	 * Computed views and paths through them compare by CVM value by default.
+	 * For a caller-defined condition use {@link #updateAndGet}.
 	 *
-	 * @param expected Value expected
+	 * @param expected Expected value at this location
 	 * @param newValue Value to write
-	 * @return true if the value equalled {@code expected}; false if it differed, leaving it unchanged
+	 * @return Whether the comparison matched
 	 * @throws ReadOnlyCursorException If this cursor is read-only
 	 * @throws convex.lattice.PathWriteException If this cursor has nowhere to write
 	 */
 	public boolean compareAndSet(V expected, V newValue) {
-		V before=getAndUpdate(current -> Utils.equals(current,expected)?newValue:current);
-		return Utils.equals(before,expected);
+		V before=getAndUpdate(current -> matches(current,expected)?newValue:current);
+		return matches(before,expected);
 	}
 
 	/**
-	 * Sets the cursor to the new value.
+	 * Atomically sets the cursor to the supplied value. Roots, forks and paths
+	 * into their storage install a distinct reference even when it is equal.
+	 * Computed views may keep an equal value to avoid repeating a write.
 	 *
 	 * <p>The write is immediately visible to subsequent reads. For concurrent
 	 * updates where you need to read-modify-write, use {@link #updateAndGet}
@@ -197,11 +236,8 @@ public abstract class ACursor<V extends ACell> {
 	}
 
 	/**
-	 * Atomically updates the value and returns the old value.
-	 *
-	 * <p>The update function is applied to the current value to produce the new value.
-	 * The function may be called multiple times if concurrent updates cause CAS failures,
-	 * so it should be side-effect free. An absent value is passed as null.</p>
+	 * Atomically updates the value and returns the value seen by the successful
+	 * attempt. The same callback rules apply as for {@link #updateAndGet}.
 	 *
 	 * @param updateFunction Function to compute new value from current value
 	 * @return Value before the update was applied
@@ -209,16 +245,36 @@ public abstract class ACursor<V extends ACell> {
 	public abstract V getAndUpdate(UnaryOperator<V> updateFunction);
 
 	/**
-	 * Atomically updates the value and returns the new value.
+	 * Atomically updates the value and returns the result at this location.
 	 *
-	 * <p>The update function is applied to the current value to produce the new value.
-	 * The function may be called multiple times if concurrent updates cause CAS failures,
+	 * <p>The caller can test a condition and compute a replacement in one function.
+	 * Return the input to leave it unchanged. Storage installs a distinct result
+	 * even when equal. Transformed views can retain an equal value.
+	 * The function may run again on a fresh snapshot, including after persistence,
 	 * so it should be side-effect free. An absent value is passed as null.</p>
 	 *
 	 * @param updateFunction Function to compute new value from current value
 	 * @return Value after the update was applied
 	 */
 	public abstract V updateAndGet(UnaryOperator<V> updateFunction);
+
+	/** An internal atomic update that can distinguish an absent location from stored nil. */
+	@FunctionalInterface
+	interface LocationUpdate<T extends ACell> extends UnaryOperator<T> {
+		/** The input is a cell, nil or MISSING. Returning nil for MISSING leaves it absent. */
+		T at(Object location);
+		@Override default T apply(T value) { return at(value); }
+	}
+
+	/**
+	 * Publish through this cursor. A fork needs the installed value (or MISSING)
+	 * to adopt as its baseline. Transactions discard it and can skip projecting
+	 * the result back through the views.
+	 */
+	Object updateLocation(LocationUpdate<V> edit,boolean readBack) {
+		V installed=updateAndGet(edit);
+		return readBack?installed:null;
+	}
 
 	/**
 	 * Atomically updates the value using the given function.
@@ -262,8 +318,8 @@ public abstract class ACursor<V extends ACell> {
 	 * the cursor keeps the value as it stands, so writes that never pause cannot hold
 	 * this up, and a later persist switches what is then held. The cursor knows no
 	 * store. Only a cursor that holds a value switches: a {@link Root} and a fork do.
-	 * A view holds no value of its own and, as with any write of an equal value, leaves
-	 * its source as it is, so the cells are stored but the source keeps what it holds.
+	 * A view holds no value of its own: it persists the value at its own place, and the
+	 * cursor holding that value switches to the persisted cells there and nowhere else.
 	 *
 	 * @param persister Writes cells and returns the equal, persisted value
 	 * @return Value now held: persisted unless the attempts ran out; null if the cursor holds none

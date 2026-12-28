@@ -9,6 +9,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import convex.auth.did.DID;
+import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
@@ -21,7 +22,9 @@ import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
-import convex.lattice.Regions;
+import convex.core.util.Utils;
+import convex.lattice.IndexComponent;
+import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Root;
 
 /** Reads distinguish absence, empty values and incompatible data without modifying storage. */
@@ -31,11 +34,23 @@ class SocialReadTest {
 	private static final AString DID_ALICE=DID.forKey(ALICE.getAccountKey());
 	private static final Blob POST=SocialPost.createKey(100,1);
 
+	/** An application root that holds the social region as one of its entries. */
+	private static final class App extends IndexComponent<Keyword,ACell> {
+		App(AForkableCursor<Index<Keyword,ACell>> cursor) { super(cursor); }
+
+		Social relay() { return Social.connect(entry(Social.KEY_SOCIAL)); }
+
+		Social author(AKeyPair keyPair) {
+			return Social.connect(entry(Social.KEY_SOCIAL),DIDKeyAuthorizer.CONVEX,
+				(owner,value) -> keyPair.signData(value),Utils::getCurrentTimestampCell);
+		}
+	}
+
 	@Test void applicationViewsRejectIncompatibleRootsAndPreserveOtherRegions() {
 		var root=new Root<ACell>();
-		var app=new Regions(root.<Index<Keyword,ACell>>path());
-		var relay=Social.connect(app).user(DID_ALICE);
-		var author=Social.connect(app,ALICE).user(DID_ALICE);
+		var app=new App(root.<Index<Keyword,ACell>>path());
+		var relay=app.relay().user(DID_ALICE);
+		var author=app.author(ALICE).user(DID_ALICE);
 		assertEquals(0,relay.feed().count());
 		assertNull(root.get());
 		for (ACell bad:List.<ACell>of(CVMLong.ONE,Maps.empty(),Index.of(Social.KEY_SOCIAL,Index.none()))) {
@@ -59,14 +74,14 @@ class SocialReadTest {
 
 	@Test void absentReadsRemainAbsent() {
 		var social=Social.create(ALICE);
-		var before=social.cursor().get();
+		var before=social.value();
 		var user=social.user(DID_ALICE);
 		assertNull(user.feed().getPost(POST));
 		assertEquals(0,user.feed().count());
 		assertNull(user.follows().getRecord(DID_ALICE));
 		assertNull(user.follows().getActive());
 		assertFalse(user.follows().isFollowing(DID_ALICE));
-		assertSame(before,social.cursor().get());
+		assertSame(before,social.value());
 		assertNull(SocialLattice.getFollowing(null));
 		assertNull(SocialHelpers.getActiveFollows(null));
 		assertNull(SocialHelpers.computeFollowSet(null,Set.of(DID_ALICE)));
@@ -118,7 +133,7 @@ class SocialReadTest {
 		Index<Keyword,ACell> state=Index.of(SocialLattice.KEY_FEED,opaque,
 			SocialLattice.KEY_PROFILE,Maps.empty(),SocialLattice.KEY_FOLLOWING,opaque);
 		var social=social(state);
-		var before=social.cursor().get();
+		var before=social.value();
 		var user=social.user(DID_ALICE);
 		assertThrows(ClassCastException.class,() -> SocialLattice.getFeed(state));
 		assertThrows(ClassCastException.class,() -> SocialLattice.getFollowing(state));
@@ -129,7 +144,7 @@ class SocialReadTest {
 		assertThrows(ClassCastException.class,() -> user.feed().post("hello"));
 		assertThrows(IllegalStateException.class,() -> user.follows().getActive());
 		assertThrows(IllegalStateException.class,() -> user.follows().follow(DID_ALICE));
-		assertSame(before,social.cursor().get());
+		assertSame(before,social.value());
 	}
 
 	@Test void incompatibleFollowMapAndRecordAreNotReplaced() {
@@ -137,25 +152,25 @@ class SocialReadTest {
 			Index<Keyword,ACell> state=Index.of(SocialLattice.KEY_FOLLOWING,
 				Index.of(SocialLattice.KEY_FOLLOWS,follows));
 			var social=social(state);
-			var before=social.cursor().get();
+			var before=social.value();
 			var component=social.user(DID_ALICE).follows();
 			Class<? extends RuntimeException> error=follows instanceof AHashMap<?,?>
 				?ClassCastException.class:IllegalStateException.class;
 			assertThrows(error,() -> component.getRecord(DID_ALICE));
 			assertThrows(error,component::getActive);
 			assertThrows(error,() -> component.follow(DID_ALICE));
-			assertSame(before,social.cursor().get());
+			assertSame(before,social.value());
 		}
 	}
 
 	@Test void incompatiblePostsCannotDisappearFromReadsOrDeletes() {
 		Index<Keyword,ACell> state=Index.of(SocialLattice.KEY_FEED,Index.of(POST,CVMLong.ONE));
 		var social=social(state);
-		var before=social.cursor().get();
+		var before=social.value();
 		var feed=social.user(DID_ALICE).feed();
 		assertThrows(ClassCastException.class,() -> feed.getPost(POST));
 		assertThrows(ClassCastException.class,() -> feed.delete(POST));
-		assertSame(before,social.cursor().get());
+		assertSame(before,social.value());
 	}
 
 	@Test void fieldsAreNotCoercedOrDefaultedOnErrors() {

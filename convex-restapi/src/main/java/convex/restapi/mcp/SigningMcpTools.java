@@ -5,7 +5,6 @@ import java.util.List;
 import convex.api.Convex;
 import convex.auth.did.DID;
 import convex.auth.ucan.UCAN;
-import convex.core.Coin;
 import convex.core.Result;
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.ASignature;

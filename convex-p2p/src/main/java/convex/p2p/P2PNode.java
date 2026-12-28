@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 import org.slf4j.Logger;
@@ -31,6 +32,7 @@ import convex.api.Convex;
 import convex.api.ConvexRemote;
 import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
+import convex.auth.did.DIDResolver;
 import convex.core.Result;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
@@ -124,9 +126,14 @@ import convex.social.Social;
  * application has validated. It tells the application's node registry which nodes it
  * routes to, which the operator named and which are its Points of Presence, so their
  * records are kept. {@link PointOfPresence}
- * handles transient routed messages and is not a lattice concern. P2PNode uses its
- * node key as both transport identity and NodeInfo owner; social DIDs and their
- * signing keys remain independent.</p>
+ * handles transient routed messages and is not a lattice concern.</p>
+ *
+ * <p><b>Identities.</b> The optional node key signs this node's NodeInfo and point
+ * messages. The propagation group receives a challenge signer for that key.
+ * A node without a key can host applications for several DIDs and publishes no
+ * NodeInfo. The standard outbound bootstrap and sending point messages require
+ * a node key. Each application supplies its own authorisation and signing policy
+ * for the owners it serves.</p>
  *
  * <p><b>Threading.</b> The node takes no lock: the application running it decides the
  * order of its calls and makes them one after another. Configure the node, launch it,
@@ -209,6 +216,8 @@ public class P2PNode implements Closeable {
 		NodeRegistry registry=application.registry();
 		NodeDirectory directory=application.directory();
 		LatticeConnectionManager manager=propagator.getConnectionManager();
+		// An address the operator did not give is dialled only where it resolves to a public one
+		if (!config.isAllowPrivateURL()) manager.setFoundAddressLookup(NodeConfig::publicAddress);
 		registry.setMaxRecords(maxNodeRecords(config));
 		// Named nodes, nodes with an authenticated route or one being authenticated, and
 		// Points of Presence keep their records
@@ -225,8 +234,13 @@ public class P2PNode implements Closeable {
 		propagator.setPublicationFilter(application::project);
 		propagator.setApplicationMessageHandler(pointOfPresence::handle);
 		propagator.setInboundLatticeListener(this::onAcceptedInbound);
+		installPeerResolver(PeerResolver.defaultDIDResolver());
+	}
+
+	/** Resolves peer names with the given DID resolver. */
+	private void installPeerResolver(DIDResolver dids) {
 		// Names resolve against what this node knows, and never to a node or address it blocks
-		network.setPeerResolver(new PeerResolver(PeerResolver.defaultDIDResolver(),this::knownTransports) {
+		network.setPeerResolver(new PeerResolver(dids,this::knownTransports) {
 			@Override
 			public CompletableFuture<PeerTarget> resolve(PeerName name) {
 				return super.resolve(name).thenCompose(P2PNode.this::permitted);
@@ -366,20 +380,21 @@ public class P2PNode implements Closeable {
 			throw new UncheckedIOException("Unable to read the node's retained root",e);
 		}
 		// From the root down, the P2P application owns the lattice and its policy.
-		P2PApplication application=P2PApplication.connect(root,host,
-			keyPair==null?null:keyPair.getAccountKey(),
-			keyPair==null?null:(owner,value) -> keyPair.signData(value),
+		AccountKey ownKey=keyPair==null?null:keyPair.getAccountKey();
+		BiFunction<ACell,ACell,SignedData<ACell>> signer=keyPair==null?null:
+			(owner,value) -> ownKey.equals(owner)?keyPair.signData(value):null;
+		P2PApplication application=P2PApplication.connect(root,host,ownKey,signer,
 			Utils::getCurrentTimestampCell,didAuthorizer);
 		host.addApplication(application);
 
 		// The node key is the transport identity of the group created next
 		LatticeNode<Index<Keyword,ACell>> network=new LatticeNode<>(host,effectiveConfig);
-		if (keyPair!=null) network.setIdentity(DID.forKey(keyPair.getAccountKey()),keyPair);
+		if (keyPair!=null) network.setIdentity(DID.forKey(ownKey),keyPair);
 		LatticePropagator propagator=network.createPropagator(effectivePropagatorConfig);
 		return new P2PNode(network,application,propagator,effectiveConfig,keyPair);
 	}
 
-	/** Registers and opens this node's local {@code did:key} social user. */
+	/** Registers a local {@code did:key} social user and returns the shared social component. */
 	public Social social(AKeyPair userKeyPair) {
 		return application.social(userKeyPair);
 	}
@@ -397,12 +412,9 @@ public class P2PNode implements Closeable {
 	/**
 	 * Gets a view of a P2P user's owned area of the lattice.
 	 *
-	 * <p>{@code node.p2p(userKey).cursor()} yields a cursor at that user's identity
-	 * slot, already through the signing boundary — writes are signed with this node's
-	 * key pair and {@code sync()} pushes them back into the lattice.
-	 *
-	 * <p>Any user key may be passed: another user's area is readable, but not writable
-	 * (see {@link P2PUser} for why that fails at two independent layers).
+	 * <p>The default signer serves only the node key. For other owners, supply an
+	 * explicit signer to {@link P2PApplication#p2p(AccountKey, BiFunction)}.
+	 * Publish live edits with {@code getNodeServer().getHost().sync()}.</p>
 	 *
 	 * @param userKey The P2P user's account key
 	 * @return View of that user's owned area
@@ -412,10 +424,9 @@ public class P2PNode implements Closeable {
 	}
 
 	/**
-	 * Gets a view of this node's own P2P user area, using the key pair supplied at
-	 * {@link #create}. This is the writable one.
+	 * Opens the P2P records owned by the key supplied at creation.
 	 *
-	 * @return View of this node's own owned area
+	 * @return Writable view for the node key
 	 * @throws IllegalStateException if this node was created without a key pair
 	 */
 	public P2PUser p2p() {
@@ -434,6 +445,21 @@ public class P2PNode implements Closeable {
 	public P2PNode onInitialisationFailure(BiConsumer<Convex,Throwable> handler) {
 		requireNew("configure initialisation failure reporting");
 		initialisationFailureHandler=Objects.requireNonNull(handler);
+		return this;
+	}
+
+	/**
+	 * Sets the resolver for peers named by a DID, replacing
+	 * {@link PeerResolver#defaultDIDResolver()}. It resolves every DID name, so one that
+	 * adds methods also keeps the default's. Must be called before {@link #launch()}.
+	 *
+	 * @param resolver DID resolver
+	 * @return this node, for chaining
+	 */
+	public P2PNode didResolver(DIDResolver resolver) {
+		requireNew("didResolver");
+		if (resolver==null) throw new IllegalArgumentException("DID resolver must not be null");
+		installPeerResolver(resolver);
 		return this;
 	}
 
@@ -615,11 +641,11 @@ public class P2PNode implements Closeable {
 
 	/** Offers the application's refreshed directory as this node's connection candidates. */
 	private void refreshDiscovery() {
-		for (NodeDirectory.NodeRecord record:application.directory().refresh()) offer(record);
+		for (NodeInfo record:application.directory().refresh()) offer(record);
 	}
 
 	/** Offers a node as a connection candidate at the transports this node does not refuse; never a blocked node. */
-	private void offer(NodeDirectory.NodeRecord record) {
+	private void offer(NodeInfo record) {
 		Blocklist blocklist=application.blocklist();
 		if (blocklist.isBlocked(record.peerKey())) return;
 		propagator.getConnectionManager().updateDiscoveredPeer(record.peerKey(),
@@ -1035,7 +1061,7 @@ public class P2PNode implements Closeable {
 			running.incrementAndGet();
 			CompletableFuture<Convex> connecting;
 			try {
-				connecting=network.connectPeer(propagator,name);
+				connecting=seed?network.connectPeer(propagator,name):connectKnown(name);
 			} catch (RuntimeException e) {
 				connecting=CompletableFuture.failedFuture(e);
 			}
@@ -1108,6 +1134,13 @@ public class P2PNode implements Closeable {
 		}
 	}
 
+	/** Connects once to a node at the address this node recorded for it, which its operator did not write. */
+	private CompletableFuture<Convex> connectKnown(PeerName node) {
+		PeerTarget target=new PeerTarget(Strings.create(node.toString()),Vectors.of(node.key()),
+			Vectors.of(Strings.create(node.uri().toString())),true);
+		return permitted(target).thenCompose(propagator.getConnectionManager()::connectPeer);
+	}
+
 	/** Releases a seed this node reached, unless the operator named it; it stays a candidate where this node knows it. */
 	private void releaseSeed(AccountKey key) {
 		if (named.contains(key)) return;
@@ -1124,14 +1157,14 @@ public class P2PNode implements Closeable {
 
 	/** Offers a node as a candidate where this node knows it: its record's transports, else its contact address. */
 	private void offerKnown(AccountKey key) {
-		NodeDirectory.NodeRecord record=application.directory().records().get(key);
+		NodeInfo record=application.directory().records().get(key);
 		if (record!=null) offer(record);
 		offerContact(key);
 	}
 
 	/** Transports this node knows for a node: its record's, else the address it found its key at. */
 	private AVector<AString> knownTransports(AccountKey key) {
-		NodeDirectory.NodeRecord record=application.directory().records().get(key);
+		NodeInfo record=application.directory().records().get(key);
 		if (record!=null && record.transports().count()>0) return record.transports();
 		ContactRecords contacts=application.contacts();
 		AString address=(contacts==null)?null:ContactRecords.address(contacts.get(key));
@@ -1161,7 +1194,7 @@ public class P2PNode implements Closeable {
 			return CompletableFuture.failedFuture(
 				new PeerRefusedException("Every address of peer "+target.name()+" is blocked"));
 		}
-		return CompletableFuture.completedFuture(new PeerTarget(target.name(),keys,endpoints));
+		return CompletableFuture.completedFuture(new PeerTarget(target.name(),keys,endpoints,target.located()));
 	}
 
 	/**
@@ -1199,9 +1232,9 @@ public class P2PNode implements Closeable {
 		boolean added=blocklist.block(address);
 		application.syncHost();
 		LatticeConnectionManager manager=propagator.getConnectionManager();
-		Map<AccountKey,NodeDirectory.NodeRecord> records=application.directory().records();
+		Map<AccountKey,NodeInfo> records=application.directory().records();
 		Set<AccountKey> affected=new HashSet<>();
-		for (NodeDirectory.NodeRecord record:records.values()) {
+		for (NodeInfo record:records.values()) {
 			if (blocklist.dialable(record.transports())!=record.transports()) affected.add(record.peerKey());
 		}
 		for (AccountKey key:manager.getAuthenticatedRouteKeys()) {
@@ -1209,7 +1242,7 @@ public class P2PNode implements Closeable {
 		}
 		for (AccountKey key:affected) {
 			drop(key);
-			NodeDirectory.NodeRecord record=records.get(key);
+			NodeInfo record=records.get(key);
 			if (record!=null) offer(record);
 		}
 		return added;
@@ -1241,15 +1274,15 @@ public class P2PNode implements Closeable {
 	 */
 	public boolean unblock(AString address) {
 		Blocklist blocklist=application.blocklist();
-		List<NodeDirectory.NodeRecord> refused=new ArrayList<>();
-		for (NodeDirectory.NodeRecord record:application.directory().records().values()) {
+		List<NodeInfo> refused=new ArrayList<>();
+		for (NodeInfo record:application.directory().records().values()) {
 			if (blocklist.dialable(record.transports())!=record.transports()) refused.add(record);
 		}
 		boolean removed=blocklist.unblock(address);
 		application.syncHost();
 		LatticeConnectionManager manager=propagator.getConnectionManager();
 		Set<AccountKey> routes=manager.getAuthenticatedRouteKeys();
-		for (NodeDirectory.NodeRecord record:refused) {
+		for (NodeInfo record:refused) {
 			AccountKey key=record.peerKey();
 			if (routes.contains(key) || named.contains(key)) continue;
 			// The same record again is no newer, so the candidate is replaced
@@ -1394,7 +1427,7 @@ public class P2PNode implements Closeable {
 	 * @return Root lattice cursor
 	 */
 	public AForkableCursor<Index<Keyword, ACell>> getCursor() {
-		return application.cursor();
+		return server.getHost().cursor();
 	}
 
 	/**

@@ -49,7 +49,7 @@ import convex.test.generators.VectorGen;
 /**
  * Set of generative tests for Runtime functions
  * 
- * Generally grouped according to generated input types. The idea is to generate random sets of paramter
+ * Generally grouped according to generated input types. The idea is to generate random sets of parameter
  * values and check that RT / core functions behave as expected.
  */
 @RunWith(JUnitQuickcheck.class)

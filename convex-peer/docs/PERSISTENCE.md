@@ -58,10 +58,13 @@ Applications must publish their own staged changes first. A checkpoint never
 accepts private application drafts and never exchanges a forked host with its
 origin. Checkpointing a private host with a separate store therefore saves a
 private draft; explicit fork sync or delivery accepts it into another host.
-`persist()` writes a draft's cells to its host's store without publishing it; the
-draft is still not retained until it is synced and checkpointed. Persisting is also
-what releases a draft's memory, and a component given a persistence function does it
-at each `sync()`. A host save leaves a draft on the cells it already held, as
+`persist(host::persist)` writes a draft's cells to its host's store without publishing
+it; the draft is still not retained until it is synced and checkpointed. Persisting is also
+what allows a draft's saved cells to leave memory. `host.persist()` does the same for
+the host root, through the host's own store. Component `sync()` only reconciles
+into its destination; persisting intermediate working state is an explicit
+application decision. Host retention and durability operations remain separate.
+A host save leaves a draft on the cells it already held, as
 [cursor persistence](../../convex-core/docs/LATTICE_CURSOR_DESIGN.md#persistence)
 explains.
 
@@ -138,15 +141,17 @@ boundary for filtered public views.
 Inbound protocol work happens in the selected propagator group:
 
 1. bounded queue admission;
-2. complete-value decode or trusted acquisition into the serving store;
-3. `NodeServer.mergeInbound(path, value)`, which hands the value to the host and
-   its applications, each taking what it wants;
+2. [push admission](LATTICE_NETWORKING.md#who-may-push) before persisting a
+   pushed value or acquiring missing cells into the serving store;
+3. a fresh admission check before `NodeServer.mergeInbound(path, value)` hands
+   the completed value to the host and its applications, each taking what it wants;
 4. host `sync()` if the merge changed the published root; and
 5. asynchronous notification of every attached group.
 
-An unverified connection cannot acquire partial trees. A complete public value
-can still be merged under zero trust, but only if a receiving application takes
-it and its lattice accepts it.
+An unverified connection cannot acquire partial trees. By default it can still
+push a complete public value for an application to validate and merge. Revoking
+permission during acquisition prevents delivery at step 3. Cells already acquired
+or staged by separate `DATA` messages may remain in the serving store.
 
 The response to a correlated update follows step 4. This means the sender learns
 whether host publication succeeded without being coupled to optional propagator

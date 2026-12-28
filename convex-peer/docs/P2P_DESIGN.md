@@ -15,7 +15,7 @@ owns authoritative path merges and persistence, while application-configured
 `LatticePropagator` groups own protocol processing, filtered views and delta
 gossip. The proposal extends this with:
 
-- **Consensus beliefs as a lattice region** — Belief merge (CPoS) becomes part of the unified lattice, not a separate subsystem
+- **Consensus Order replication** — the lattice can distribute signed Orders while peers perform CPoS Belief merge locally
 - **P2P peer discovery lattice** — signed peer metadata with multiple routing strategies
 - **Multi-transport connections** — TCP, WebSocket, HTTPS, SSE with transport advertisement
 - **Reconnection and failover** — automatic reconnect with exponential backoff
@@ -108,42 +108,30 @@ The REST API (`convex-restapi`) runs separately via Javalin on a configurable HT
 
 ### 3.1 Motivation
 
-Belief already has lattice merge semantics (`Index<AccountKey, SignedData<Order>>`, CPoS merge). Currently it's propagated by `BeliefPropagator` as a separate subsystem with its own message types (BELIEF, REQUEST_BELIEF) and broadcast logic. Moving it into the lattice region system means:
-
-- One propagation mechanism for all lattice state (including consensus)
-- Belief merges use the same path-based LATTICE_VALUE protocol as all other regions
-- `NodeServer` handles missing data recovery, delta encoding, and fan-out uniformly
+A Belief contains each peer's signed Order. Today `BeliefPropagator`
+exchanges these using dedicated messages. Replicating Orders via the
+lattice would let `NodeServer` handle missing data recovery, delta encoding
+and fan-out even on a relay that takes no part in consensus.
 
 ### 3.2 Lattice Path
 
-Consensus beliefs live at:
+The [CAD054 draft](https://docs.convex.world/docs/cad/convex_region)
+defines a slot for each peer's `SignedData<Order>` in each network.
 
 ```
-[:convex <genesis-hash> :peers]
+[:convex <genesis-hash> :orders <peer-AccountKey>]
 ```
 
-Where `<genesis-hash>` is the network's genesis state hash (32-byte `ABlob`), scoping beliefs to a specific Convex network. This allows a single node to participate in multiple networks simultaneously.
-
-The value at this path is the Belief: `Index<AccountKey, SignedData<Order>>`.
-
-Navigating deeper:
-
-```
-[:convex <genesis-hash> :peers <peer-AccountKey>]
-```
-
-Returns the `SignedData<Order>` for a specific peer.
+The network ID is the full 32-byte genesis State hash. Hosting this region
+is proposed work. A node could replicate Orders for selected networks.
 
 ### 3.3 Merge Semantics
 
-The merge function at the `:peers` level is exactly the existing CPoS belief merge — `BeliefMerge.merge()`. This includes:
-
-- Signature verification on each `SignedData<Order>`
-- Timestamp ordering within Orders
-- Block proposal accumulation
-- Consensus point advancement
-
-The lattice type wrapping this would be a `BeliefLattice` implementing `ALattice<Index<AccountKey, SignedData<Order>>>`, delegating to the existing `BeliefMerge` logic.
+The Owner Lattice verifies the signature against the peer key and selects
+the later Order by CAD054 precedence, including progress at each consensus
+level when timestamps match. A peer then applies its own admission rules
+and runs `BeliefMerge` against its consensus State. Only the peer writes
+its resulting signed Order.
 
 ### 3.4 Transition Strategy
 
@@ -151,7 +139,7 @@ The migration to lattice-based consensus propagation follows a **gradual** appro
 
 1. **Phase 1 — P2P lattice first**: Implement the `[:p2p :nodes]` region and get lattice-based peer discovery working. This exercises the `NodeServer` propagation path for a new region without touching consensus. Existing BELIEF messages and `BeliefPropagator` remain unchanged.
 
-2. **Phase 2 — BeliefLattice type**: Implement `BeliefLattice` wrapping `BeliefMerge`, register it at `[:convex <genesis-hash> :peers]`. Add support for beliefs arriving as LATTICE_VALUE at this path alongside the existing BELIEF message type.
+2. **Phase 2 — Replicate Orders**: Add the CAD054 network region and accept signed Orders via LATTICE_VALUE alongside the existing BELIEF messages.
 
 3. **Phase 3 — Dual path**: Both BELIEF and LATTICE_VALUE carry consensus updates. Peers accept either. `BeliefPropagator` retains its timing loop (30ms accumulation, 300ms rebroadcast, block generation triggers) but can optionally emit LATTICE_VALUE messages.
 
@@ -161,13 +149,9 @@ This approach avoids disrupting the consensus-critical path while progressively 
 
 ### 3.5 Network Identity via Genesis Hash
 
-The genesis hash uniquely identifies a Convex network. Using it in the lattice path means:
-
-- A node can serve beliefs for multiple networks (e.g., mainnet + testnet)
-- Peers automatically scope their belief merges to the correct network
-- No confusion between networks — genesis hash mismatch means different lattice paths
-
-The `:convex` keyword at the root level is a namespace for Convex-native protocol state (consensus, peer status, governance). Application-level regions (`:data`, `:fs`, `:kv`, `:queue`) remain at their existing root-level paths.
+The genesis hash scopes the Orders a node replicates. CAD054 leaves peer
+metadata open. [Discovering consensus peers](../../convex-p2p/docs/DISCOVERY.md#discovering-consensus-peers)
+would let clients find services independently of Order replication.
 
 ## 4. P2P Discovery Lattice [PARTIAL]
 
@@ -298,13 +282,22 @@ arbitrary node by key is Kademlia's job (§4.3).
 
 #### Node identity and Convex peers
 
-A P2P node is identified by its node key alone. Its signed NodeInfo needs no
-on-chain registration or stake, and no node rejects a record for lacking either.
+The registry indexes NodeInfo by the public key that signed it. The same key
+addresses point messages. A [lattice node](https://docs.convex.world/docs/cad/lattice_node)
+can operate without publishing NodeInfo. A DID can name the node, and its
+applications can serve many other DIDs. The registry contains no roster of
+those principals. See [discovery and interaction](../../convex-p2p/docs/DISCOVERY.md).
 
 A node key may also belong to a Convex peer registered in on-chain `PeerStatus`.
-That is orthogonal to discovery, connection and routing. Local policy may treat it
-as extra trust, as one of the optional proofs proposed in #713, and on-chain peer
-entries are one optional bootstrap source (§6.3).
+Registration and stake are optional. Local policy can use registration when
+selecting candidates (#713), and on-chain peer entries are one possible
+bootstrap source (§6.3). Every received value still requires validation.
+
+A peer may opt into [service discovery](../../convex-p2p/docs/DISCOVERY.md#discovering-consensus-peers)
+under the CAD056 proposal. A lattice node can relay the peer's signed
+advertisement, or a directory publisher can report its own observation.
+Neither puts the peer's client endpoints in NodeInfo. Running an embedded
+peer or enabling a listener leaves publication under operator control.
 
 **Implemented bootstrap path**: An operator gives `P2PNode.connect` one node by a peer
 name, which the node resolves with its records and blocklist and keeps
@@ -727,7 +720,16 @@ and a node with no supported transport to dial, such as a NAT leaf, is not a
 candidate. The connection manager itself never reads that lattice path or parses NodeInfo,
 and holds no blocklist: the P2P node offers a candidate only at the addresses it does
 not refuse, never offers or connects to a blocked node, and drops one that
-authenticates (§4.6). Callers
+authenticates (§4.6). An address the operator did not give, from a node record, a
+contact record or a DID, is dialled only where it leads to a publicly routable
+address, unless `allowPrivateURL` is set. The check is made as the connection opens:
+the host is looked up once, a loopback, RFC 1918, link-local, unique-local or
+unspecified result is refused, and the connection goes to the address that passed,
+while TLS still verifies the host name. A reconnection is checked the same way. The P2P node supplies this check to
+the connection manager (`setFoundAddressLookup`), which applies it to candidates and
+to targets marked as located (`PeerTarget.located`) and to nothing the operator
+wrote. A peer the operator named at an address is dialled only there, whatever its
+record lists. Callers
 can await admission without polling. Discovered candidates are bounded by the
 configurable `maxDesiredPeers` cap (256 by default); explicit peers are not counted,
 and a full candidate pool never refuses explicit intent or an inbound route upgrade.
@@ -883,7 +885,7 @@ These rules are enforced locally. Invalid entries are silently discarded and can
 
 ## 11. Node Lifecycle
 
-1. **Identity**: The node uses its own node key. A node that is also a Convex peer may use its registered peer key; registration is optional
+1. **Registry key** — A node publishing NodeInfo uses its own node key. A Convex peer may use its registered peer key.
 2. **Bootstrap**: Connects to configured seeds or named peers, to the records it retained before a restart or, optionally, to on-chain peer hosts
 3. **Advertisement**: Publishes `SignedData<NodeInfo>` to `[:p2p :nodes]`
 4. **Discovery**: Discovered by other nodes via P2P gossip (and optionally Kademlia); each keeps the record if it wants it
@@ -902,7 +904,7 @@ Lattice.ROOT (KeyedLattice)
 │
 └── :convex                                                [Phase 2]
     └── <genesis-hash>
-        └── :peers → BeliefLattice (CPoS merge)
+        └── :orders → Owner Lattice (Order precedence)
             └── <AccountKey> → SignedData<Order>
 ```
 
@@ -920,24 +922,17 @@ Kademlia routing is deferred until network scale demands it. Discovery through c
 
 Netty handles binary protocol (TCP + WSS): high-performance peer-to-peer lattice traffic. Javalin handles HTTP-based APIs (REST + MCP + SSE): web-friendly with JSON, middleware, CORS. Both frameworks connect to the same `NodeServer` and `Server` instances.
 
-### 13.4 Node Identity Is the Node Key (DECIDED)
+### 13.4 Node records are keyed by their signer (DECIDED)
 
-A P2P node is identified by its self-signed node key; no on-chain registration or
-stake is required, and the node registry (`[:p2p :nodes]`) is not validated against
-on-chain state. Being a Convex peer registered in `PeerStatus` is orthogonal: local
-policy may treat it as extra trust (#713), and on-chain peer entries are one optional
-bootstrap source (§6.3).
+The node registry (`[:p2p :nodes]`) uses direct public-key ownership (§4.2).
+Verifying a record requires no on-chain state. An application that accepts
+data for a DID applies its own owner rule independently of the node key.
 
-### 13.5 BeliefLattice Merge Context (OPEN)
+### 13.5 Peer-local consensus State
 
-**Question**: `BeliefMerge` currently requires consensus state (peer stakes, timestamp ordering) as context for the merge function. How does this integrate with `LatticeContext`?
-
-`LatticeContext` currently carries a signing key pair and an optional verifier. BeliefMerge needs access to the current consensus `State` to check peer stakes and compute voting weights. Options:
-- Extend `LatticeContext` with an optional `State` reference
-- Have `BeliefLattice` capture the state at construction time (stale-safe since beliefs are merged frequently)
-- Pass state through a separate mechanism alongside the lattice path
-
-This needs to be resolved before Phase 2 of the consensus migration.
+Under CAD054 the relay needs only Order precedence and signature checks.
+Stake, voting weights, clock checks and consensus point advancement belong
+to the peer (§3.3). Replication needs no consensus State in `LatticeContext`.
 
 ## 14. Implementation Phases
 
@@ -956,10 +951,9 @@ This needs to be resolved before Phase 2 of the consensus migration.
 - Operator blocklists of node keys and addresses in the same record (§4.6)
 
 ### Phase 2 — Consensus as Lattice Region
-- Implement `BeliefLattice` wrapping `BeliefMerge` with CPoS semantics
-- Register `[:convex <genesis-hash> :peers]` in `Lattice.ROOT`
-- Resolve `LatticeContext` integration for consensus state (§13.5)
-- `BeliefPropagator` accepts beliefs via both BELIEF and LATTICE_VALUE paths
+- Register `[:convex <genesis-hash> :orders]` for the networks the node hosts
+- Replicate signed Orders using CAD054 precedence
+- Feed Orders from either propagation path to peer-local Belief merge (§13.5)
 
 ### Phase 3 — Multi-Transport
 - Add WSS transport to Netty (binary protocol over WebSocket)
@@ -982,18 +976,19 @@ This needs to be resolved before Phase 2 of the consensus migration.
 
 ## 15. Summary
 
-The Convex peer network is built on lattice technology — the same algebraic foundations, data structures, security model, and propagation mechanisms used by every other part of the ecosystem. A P2P node's identity is its own signed node key; being a Convex peer as well is optional and orthogonal.
+The Convex peer network uses the same lattice values and ownership rules as
+other applications. A lattice node can also run a Convex consensus peer.
 
 The design extends this with:
 
 1. **P2P node discovery** at `[:p2p :nodes]` — `OwnerLattice`-based metadata signed by each node key, propagated via `NodeServer` gossip, with each node keeping the records it wants
-2. **Consensus beliefs as a lattice region** at `[:convex <genesis-hash> :peers]` — gradual migration from dedicated BELIEF messages to standard LATTICE_VALUE protocol
+2. **Consensus Order replication** at `[:convex <genesis-hash> :orders]` — proposed migration from dedicated BELIEF messages to standard LATTICE_VALUE propagation
 3. **NodeServer as the unified P2P core** — all lattice propagation (including consensus) through one mechanism, with `BeliefPropagator` as a timing-specific wrapper
 4. **Multi-transport support** — Netty for binary (TCP + WSS), Javalin for HTTP (REST + MCP), with transport advertisement and failover
 
 This means:
 - One propagation mechanism (`NodeServer` + `LatticePropagator`) serves all regions
-- One security model (SignedData + AccountKey) authenticates everything
+- Independent checks for route admission, signed data and application authority
 - One encoding format (CAD3) on the wire and in storage
-- Each node's own key as its identity, with Convex peer status as optional extra trust
+- Public-key discovery independent of the identities a node serves
 - Transport is a thin adapter layer beneath the unified lattice protocol

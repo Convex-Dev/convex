@@ -4,6 +4,7 @@ import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AccountKey;
 import convex.lattice.ALattice;
+import convex.lattice.PayloadMerge;
 
 /**
  * Index-backed public-key namespaces. Every owner's value must be signed by that
@@ -21,6 +22,11 @@ public final class OwnerKeyLattice<V extends ACell> extends OwnerIndexLattice<Ac
 
 	public OwnerKeyLattice(ALattice<V> valueLattice) {
 		super(valueLattice,AccountKey::equals);
+	}
+
+	/** Binds a payload with independent admission and delivery functions. */
+	public OwnerKeyLattice(PayloadMerge<V> payload) {
+		super(payload,AccountKey::equals);
 	}
 
 	public static <V extends ACell> OwnerKeyLattice<V> create(ALattice<V> valueLattice) {

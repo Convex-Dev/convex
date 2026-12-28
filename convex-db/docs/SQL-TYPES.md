@@ -10,17 +10,45 @@ not yet supported, is tracked in
 How Convex DB binds the SQL types users declare to the values stored in the lattice, and
 how it presents them through JDBC and the PostgreSQL wire protocol.
 
-DDL now refuses types that the parser recognises but the column binding cannot
+Standard table DDL refuses types that the parser recognises but version 0 cannot
 represent, with SQLSTATE `0A000`, before changing the table. This includes `DATE`,
 `TIME`, time-zone timestamp types, `UUID`, arrays, multisets and row types. A column
 without a declared type, or declared explicitly as `ANY`, remains untyped. Syntax
 the parser does not recognise, such as an `INTERVAL` column declaration, still
 reports a syntax error (`42601`). Existing stored schemas are unchanged.
 
+Custom views can expose SQL `DATE` by returning `"DATE"` from
+`TableView.ColumnType.typeName()`. No precision or scale is needed. Supply the
+signed day count from [CAD039](https://docs.convex.world/docs/cad/convex_sql#dates-in-logical-views)
+as a CVM integer for rows and keys. The Calcite adapter accepts calendar years
+0001 through 9999 and reports invalid day counts with SQLSTATE `22008`.
+`DatabaseWriter` receives the same day counts in before and after rows.
+Use JDBC `setDate` and `getDate` with `java.sql.Date`.
+
+The standard table checks row width, primary key encoding and version 0 cell
+types on local writes, including Java batch writes. Supply CVM values of the
+declared types. A failed batch changes no rows. Replication can still bring
+in a row written against another schema. Native access through
+`SQLSchema.selectByKey` or `selectAll` preserves those cells for inspection.
+Both keyed and scanned SQL reads report incompatible rows as data errors
+(`22000`, or `22003` for a numeric range error).
+
+The version 0 adapter accepts JSON text and CVM maps. Updating another
+column preserves the stored representation. Integer and millisecond timestamp
+conversions check the value against the signed 64-bit range before narrowing it.
+Version 0 `BIGINT` continues to hold arbitrary CVM integers.
+
 Binary values can be supplied as SQL hex literals, such as `X'CAFE'` (the two
 bytes `CA FE`), or JDBC `PreparedStatement.setBytes` parameters. Both are stored
 as blobs, including in `ANY` columns. `X''` is an empty blob, distinct from SQL
 `NULL`. Binary literals can also be used in filters and updates.
+
+For a standard table, use one primary key type consistently. Strings, blobs
+and integers can encode to the same index bytes. The Java `SQLSchema` methods
+`selectByKey` and `deleteByKey` require the actual logical key. An upsert
+with a different key that encodes to an occupied slot throws `DuplicateKeyException`
+and leaves the entire batch unchanged. The low-level `SQLTable.deleteRow`
+method addresses an encoded slot directly.
 
 The table entry format, its version, the type identifiers, the stored CVM value of each type
 and the primary key encoding are specified in

@@ -118,7 +118,7 @@ final class PeerKeeper {
 
 	private synchronized PeerTarget pinned(PeerTarget target) {
 		if (pinned==null || !target.keys().isEmpty()) return target;
-		return new PeerTarget(target.name(),Vectors.of(pinned),target.endpoints());
+		return new PeerTarget(target.name(),Vectors.of(pinned),target.endpoints(),target.located());
 	}
 
 	private void connected(Convex peer) {

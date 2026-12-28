@@ -24,6 +24,7 @@ import convex.gui.peer.PeerLaunchDialog;
 import convex.gui.repl.REPLClient;
 import convex.gui.tools.HackerTools;
 import convex.gui.utils.Async;
+import convex.gui.utils.SymbolIcon;
 import convex.gui.utils.Toolkit;
 import convex.gui.wallet.WalletApp;
 import net.miginfocom.swing.MigLayout;
@@ -41,7 +42,7 @@ public class MainGUI extends AbstractGUI {
 		add(new HomePanel(),"dock center");
 		
 		ActionPanel actionPanel=new ActionPanel();
-		actionPanel.setLayout(new MigLayout("center,align center,fillx"));
+		actionPanel.setLayout(new MigLayout("center,align center,wrap 4,gap 12 8"));
 		
 		JComponent wallet=createLaunchButton("Wallet",Toolkit.WALLET_ICON,this::launchWallet,"Open a Convex Wallet, connecting to any existing network");
 		actionPanel.add(wallet);
@@ -61,7 +62,7 @@ public class MainGUI extends AbstractGUI {
 		JComponent discord=createLaunchButton("Discord",Toolkit.ECOSYSTEM_ICON,this::launchDiscord,"Go to the Convex community Discord (opens web browser).");
 		actionPanel.add(discord);
 		
-		JComponent explorer=createLaunchButton("Explorer",Toolkit.TERMINAL_ICON,this::launchExplorer,"Open the local peer explorer (opens web browser).");
+		JComponent explorer=createLaunchButton("Explorer",SymbolIcon.get(0xe87a,Toolkit.MAIN_ICON_SIZE),this::launchExplorer,"Open the local peer explorer (opens web browser).");
 		actionPanel.add(explorer);
 
 		JComponent www=createLaunchButton("Documentation",Toolkit.WWW_ICON,this::launchWebsite,"Go to the Convex docs website (opens web browser).");
@@ -85,11 +86,12 @@ public class MainGUI extends AbstractGUI {
 
 
 	public void launchTestNet() {
-		PeerGUI manager=PeerLaunchDialog.runLaunchDialog(this);
-		if (manager!=null) {
-			adopt(manager);
-			peerManagers.add(manager);
-		}
+		PeerLaunchDialog.launchAsync(this).thenAcceptAsync(manager->{
+			if (manager!=null) {
+				adopt(manager);
+				peerManagers.add(manager);
+			}
+		}, Async.EDT);
 	}
 
 	public void launchDiscord() {

@@ -13,6 +13,7 @@ import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.lang.RT;
 import convex.db.calcite.ConvexColumnType;
+import convex.db.calcite.ConvexSchemaFactory.StatementContext;
 import convex.db.calcite.convention.ConvexEnumerable;
 import convex.db.calcite.convention.ConvexRel;
 
@@ -44,7 +45,7 @@ public class ConvexResultConverter {
 		for (ACell[] row : convexResult) {
 			Object[] javaRow = new Object[fieldCount];
 			for (int i = 0; i < Math.min(row.length, fieldCount); i++) {
-				javaRow[i] = ConvexColumnType.toJava(row[i], types[i]);
+				javaRow[i] = value(row[i], types[i], ctx);
 			}
 			results.add(javaRow);
 		}
@@ -61,9 +62,14 @@ public class ConvexResultConverter {
 
 		List<Object> results = new ArrayList<>();
 		for (ACell[] row : convexResult) {
-			results.add(row.length > 0 ? ConvexColumnType.toJava(row[0], type) : null);
+			results.add(row.length > 0 ? value(row[0], type, ctx) : null);
 		}
 		return Linq4j.asEnumerable(results);
+	}
+
+	private static Object value(ACell cell, SqlTypeName type, DataContext context) {
+		if (context instanceof StatementContext) return ConvexColumnType.toWriteValue(cell, type);
+		return ConvexColumnType.toJava(cell, type);
 	}
 
 	/** The Calcite type of each result column, which decides its Java values. */

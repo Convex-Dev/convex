@@ -1,11 +1,14 @@
 package convex.core.data;
 
+import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 import convex.core.util.MergeFunction;
+import convex.core.util.ThreeWayMerge;
 
 public abstract class AHashMap<K extends ACell, V extends ACell> extends AMap<K, V> {
 
@@ -49,7 +52,8 @@ public abstract class AHashMap<K extends ACell, V extends ACell> extends AMap<K,
 	 * Merge another map into this map. Replaces existing entries if they are
 	 * different
 	 * 
-	 * O(n) in size of map to merge.
+	 * The fallback inserts each incoming entry. MapLeaf and MapTree override this
+	 * to merge their structures, preserving right-hand entries even when their values are null.
 	 * 
 	 * @param m HashMap to merge into this HashMap 
 	 * @return Merged HashMap
@@ -69,6 +73,27 @@ public abstract class AHashMap<K extends ACell, V extends ACell> extends AMap<K,
 		return (AHashMap<K, V>) super.merge(m);
 	}
 
+
+	@Override
+	public void visitDifferences(AMap<K,V> after,AMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		if (!(after instanceof AHashMap<K,V> next) || (selection!=null && !(selection instanceof AHashMap))) {
+			throw new IllegalArgumentException("Expected hash maps");
+		}
+		Objects.requireNonNull(visitor);
+		if ((selection!=null && selection.isEmpty()) || sameRoot(next)) return;
+		MapTree.visitChanges(this,next,(AHashMap<?,?>)selection,visitor,0);
+	}
+
+	@Override
+	public AHashMap<K,V> mergeThreeWay(AMap<K,V> base,AMap<K,V> own,ThreeWayMerge<MapEntry<K,V>> merge) {
+		if (!(base instanceof AHashMap<K,V> b) || !(own instanceof AHashMap<K,V> o)) {
+			throw new IllegalArgumentException("Expected two hash maps");
+		}
+		Objects.requireNonNull(merge);
+		if (Cells.equals(b,o)) return this;
+		if (Cells.equals(b,this)) return o;
+		return MapTree.mergeThree(b,o,this,merge,0);
+	}
 
 	@Override
 	public AHashMap<K, V> mergeDifferences(AMap<K, V> b, MergeFunction<V> func) {

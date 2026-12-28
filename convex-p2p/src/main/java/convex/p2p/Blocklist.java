@@ -42,8 +42,8 @@ import convex.net.Transports;
  * the scheme and host in lower case, the port given explicitly ({@value
  * Constants#DEFAULT_PEER_PORT} when absent), and an IP address in standard text, an
  * IPv6 address without brackets or scope as a bare host and an IPv4 address written
- * in IPv6 as IPv4. A string containing {@code ://} is a transport address; any other
- * is a host. Host names are matched as written, without DNS lookups, so a host-name
+ * in IPv6 or as one whole number as IPv4, and a host name without a closing dot. A
+ * string containing {@code ://} is a transport address; any other is a host. Host names are matched as written, without DNS lookups, so a host-name
  * entry does not refuse connections from that host.</p>
  */
 final class Blocklist {
@@ -53,6 +53,7 @@ final class Blocklist {
 
 	private static final String OCTET="(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
 	private static final Pattern IPV4=Pattern.compile(OCTET+"(\\."+OCTET+"){3}");
+	private static final Pattern IPV4_NUMBER=Pattern.compile("\\d{1,10}");
 	private static final Pattern IPV6=Pattern.compile("[0-9a-fA-F:.]*:[0-9a-fA-F:.]*");
 	private static final Pattern HOST_NAME=Pattern.compile("[a-z0-9_-]+(\\.[a-z0-9_-]+)*");
 
@@ -167,6 +168,14 @@ final class Blocklist {
 	private static String host(String raw) {
 		if (raw==null) return null;
 		String host=(raw.startsWith("[") && raw.endsWith("]"))?raw.substring(1,raw.length()-1):raw;
+		// A root-qualified name is the same host
+		if (host.endsWith(".")) host=host.substring(0,host.length()-1);
+		if (IPV4_NUMBER.matcher(host).matches()) {
+			// An IPv4 address written as one whole number, which resolves as the dotted form does
+			long value=Long.parseLong(host);
+			if (value>0xFFFFFFFFL) return null;
+			return (value>>>24)+"."+((value>>>16)&0xFF)+"."+((value>>>8)&0xFF)+"."+(value&0xFF);
+		}
 		try {
 			if (IPV4.matcher(host).matches()) return ip(InetAddress.getByName(host));
 			// Brackets make the JDK parse an IPv6 literal or fail, never look it up

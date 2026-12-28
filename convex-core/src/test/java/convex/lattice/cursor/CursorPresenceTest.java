@@ -2,6 +2,7 @@ package convex.lattice.cursor;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
 import java.math.BigInteger;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -18,14 +19,52 @@ import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBigInteger;
 import convex.core.data.prim.CVMLong;
-import convex.lattice.MapComponent;
+import convex.lattice.ComponentTestSupport;
 import convex.lattice.PathWriteException;
+import convex.test.Persisters;
 
 /** Required reads, explicit absence, and composition over one immutable snapshot. */
 class CursorPresenceTest {
 	private static final Keyword A=Keyword.intern("a");
 	private static final Keyword B=Keyword.intern("b");
 	private static final ACell FALLBACK=Strings.create("fallback");
+
+	@SuppressWarnings("deprecation")
+	@Test void legacyWriteGuardStillRunsBeforePathUpdates() {
+		var root=Root.create(Maps.of(A,CVMLong.ONE));
+		var path=new PathCursor<ACell>(root,A) {
+			@Override protected void requireWritable(ACell stored) {
+				throw new ReadOnlyCursorException();
+			}
+		};
+		assertSame(CVMLong.ONE,path.get());
+		assertThrows(ReadOnlyCursorException.class,() -> path.compareAndSet(CVMLong.ZERO,CVMLong.TWO));
+		assertThrows(ReadOnlyCursorException.class,() -> path.getAndUpdate(v -> fail("Guard must run first")));
+		assertThrows(ReadOnlyCursorException.class,() -> path.set(CVMLong.TWO));
+		assertThrows(ReadOnlyCursorException.class,() -> path.persist(Persisters.UNCHANGED));
+	}
+
+	@Test void pathRebuildsOnlyForAReplacement() throws IOException {
+		var root=Root.<ACell>create(Maps.of(A,Maps.of(B,CVMLong.ONE)));
+		var path=new PathCursor<ACell>(root,A,B) {
+			int writes;
+			@Override protected ACell write(ACell current,ACell value) {
+				writes++;
+				return super.write(current,value);
+			}
+		};
+		assertFalse(path.compareAndSet(CVMLong.ZERO,CVMLong.TWO));
+		assertTrue(path.compareAndSet(CVMLong.ONE,CVMLong.ONE));
+		path.set(CVMLong.ONE);
+		assertSame(CVMLong.ONE,path.updateAndGet(v -> v));
+		assertSame(CVMLong.ONE,path.fork().reconcile((base,own,other) -> fail("Unchanged fork")));
+		assertSame(CVMLong.ONE,path.persist(Persisters.UNCHANGED));
+		assertEquals(0,path.writes);
+
+		assertTrue(path.compareAndSet(CVMLong.ONE,CVMLong.TWO));
+		assertEquals(1,path.writes);
+		assertSame(CVMLong.TWO,path.get());
+	}
 
 	@Test void nilIsPresentAtRootsAndInContainers() {
 		Root<ACell> root=Root.create(null);
@@ -96,13 +135,17 @@ class CursorPresenceTest {
 		assertWriteRefused(CVMLong.ONE,A);
 		assertWriteRefused(Maps.of(A,CVMLong.ONE),A,B);
 		assertWriteRefused(Index.none(),CVMLong.ONE);
+		assertWriteRefused(Sets.of(A),B);
 		assertWriteRefused(Vectors.of(CVMLong.ZERO),A);
 		assertWriteRefused(Vectors.of(CVMLong.ZERO),CVMLong.ONE);
 	}
 
 	private static void assertWriteRefused(ACell value,ACell... keys) {
 		var root=Root.create(value);
-		assertThrows(PathWriteException.class,() -> root.path(keys).set(FALLBACK));
+		var path=root.path(keys);
+		assertThrows(PathWriteException.class,() -> path.set(FALLBACK));
+		assertThrows(PathWriteException.class,() -> path.compareAndSet(FALLBACK,null));
+		assertThrows(PathWriteException.class,() -> path.getAndUpdate(v -> fail("Invalid path reached the callback")));
 		assertSame(value,root.get());
 	}
 
@@ -151,7 +194,7 @@ class CursorPresenceTest {
 	@Test void defaultsAndPathsWriteOnlyWhereTheirEntryExists() {
 		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.empty());
 		var path=root.<ACell>path(A);
-		var defaulted=path.withDefault(CVMLong.ZERO);
+		var defaulted=DefaultCursor.create(path,CVMLong.ZERO);
 		assertTrue(defaulted.exists());
 		assertEquals(CVMLong.ZERO,defaulted.get());
 		// A default supplies a value to read, not a place to write
@@ -169,8 +212,8 @@ class CursorPresenceTest {
 		assertEquals(CVMLong.TWO,path.get());
 		// A component's entry view creates its entry when a write changes it
 		root.set(Maps.empty());
-		AForkableCursor<ACell> entry=new MapComponent<>(root).path(A);
-		var entryDefault=entry.withDefault(CVMLong.ZERO);
+		AForkableCursor<ACell> entry=ComponentTestSupport.entry(root,A,Maps.empty());
+		var entryDefault=DefaultCursor.create(entry,CVMLong.ZERO);
 		entryDefault.set(CVMLong.ZERO);
 		assertFalse(path.exists());
 		assertTrue(entryDefault.compareAndSet(CVMLong.ZERO,CVMLong.ONE));

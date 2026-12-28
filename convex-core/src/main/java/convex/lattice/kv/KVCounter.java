@@ -5,6 +5,7 @@ import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Index;
 import convex.core.data.Vectors;
+import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
 import convex.core.util.MergeFunction;
 
@@ -27,7 +28,8 @@ public class KVCounter {
 	}
 
 	/**
-	 * Increments the counter for a given replica
+	 * Increments the counter for a given replica.
+	 * @throws ArithmeticException if a contribution would exceed the signed long range
 	 */
 	@SuppressWarnings("unchecked")
 	public static Index<AString, AVector<ACell>> increment(ACell counterValue, AString replicaID, long amount) {
@@ -48,27 +50,30 @@ public class KVCounter {
 		}
 		long a = amount.longValue();
 		if (a >= 0) {
-			pos += a;
+			pos = Math.addExact(pos, a);
 		} else {
-			neg += (-a);
+			neg = Math.subtractExact(neg, a);
 		}
 		return Vectors.of(CVMLong.create(pos), CVMLong.create(neg));
 	}
 
 	/**
-	 * Gets the current counter value (sum of all positive - sum of all negative)
+	 * Gets the current counter value (sum of all positive - sum of all negative).
+	 * @throws ArithmeticException if the final result does not fit in a signed long
 	 */
 	@SuppressWarnings("unchecked")
 	public static long getValue(ACell counterValue) {
 		if (counterValue == null) return 0;
 		Index<AString, AVector<ACell>> index = (Index<AString, AVector<ACell>>) counterValue;
-		long total = 0;
+		// A partial sum may overflow and later cancel. Only the final total is bounded.
+		AInteger total = CVMLong.ZERO;
 		for (var e : index.entrySet()) {
 			AVector<ACell> entry = e.getValue();
-			total += ((CVMLong) entry.get(POS_POSITIVE)).longValue();
-			total -= ((CVMLong) entry.get(POS_NEGATIVE)).longValue();
+			total = total.add((CVMLong) entry.get(POS_POSITIVE));
+			total = total.sub((CVMLong) entry.get(POS_NEGATIVE));
 		}
-		return total;
+		if (!total.isLong()) throw new ArithmeticException("Counter total exceeds signed long range");
+		return total.longValue();
 	}
 
 	/**

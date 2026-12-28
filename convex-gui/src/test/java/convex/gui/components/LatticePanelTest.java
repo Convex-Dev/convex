@@ -5,14 +5,19 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.awt.EventQueue;
 import java.awt.event.HierarchyEvent;
 import java.beans.PropertyChangeListener;
+import java.lang.ref.Reference;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
@@ -29,20 +34,22 @@ import convex.gui.utils.UpdateTrigger;
 import convex.lattice.ALatticeComponent;
 import convex.lattice.LatticeComponent;
 import convex.lattice.ValueComponent;
+import convex.lattice.Watch;
+import convex.lattice.cursor.ReadOnlyCursor;
 import convex.lattice.cursor.Root;
 import convex.lattice.generic.MaxLattice;
 
 /** Headless tests of whole-snapshot delivery, trigger lifetimes and domain boundaries. */
 public class LatticePanelTest {
 
-	@Test void pollingFollowsWorkingAndPublishedComponentsIndependently() throws Exception {
+	@Test void watchesFollowWorkingAndPublishedComponentsIndependently() throws Exception {
 		var published=new LatticeComponent<AInteger>(MaxLattice.INSTANCE,Root.create(CVMLong.ZERO));
 		var draft=published.fork();
 		try (var live=edt(() -> new Probe<>(published)); var working=edt(() -> new Probe<>(draft))) {
 			edt(() -> { live.showing(true); working.showing(true); return null; });
 			assertEquals(CVMLong.ZERO,take(live.renders).value());
 			assertEquals(CVMLong.ZERO,take(working.renders).value());
-			draft.cursor().set(CVMLong.create(7));
+			draft.merge(CVMLong.create(7));
 			assertEquals(CVMLong.create(7),take(working.renders).value());
 			assertEquals(CVMLong.ZERO,published.value());
 			draft.sync();
@@ -52,6 +59,69 @@ public class LatticePanelTest {
 			// Syncing a draft that fell behind brings the greater published value into its view
 			draft.sync();
 			assertEquals(CVMLong.create(12),take(working.renders).value());
+		}
+	}
+
+	@Test void repeatedShowHideAndCloseReleaseWatchesImmediately() throws Exception {
+		var root=Root.create(CVMLong.ZERO);
+		var component=new CountingComponent(root);
+		var view=edt(() -> new Probe<>(component));
+		try {
+			edt(() -> {
+				assertEquals(0,component.active.get());
+				for (int i=0;i<100;i++) {
+					view.showing(true);
+					view.showing(true);
+					assertEquals(1,component.active.get());
+					view.showing(false);
+					assertEquals(0,component.active.get());
+				}
+				view.showing(true);
+				return null;
+			});
+			assertEquals(CVMLong.ZERO,take(view.renders).value());
+			root.set(CVMLong.ONE);
+			assertEquals(CVMLong.ONE,take(view.renders).value());
+		} finally { view.close(); }
+		edt(() -> null);
+		assertEquals(0,component.active.get());
+	}
+
+	@Test void abandonedPanelsReleaseWatchesEvenOnAnIdleRoot() throws Exception {
+		var component=new CountingComponent(Root.create(CVMLong.ZERO));
+		var panels=new ArrayList<WeakReference<?>>();
+		for (int i=0;i<12;i++) panels.add(abandonPanel(component));
+		edt(() -> null); // Drain the final render before checking reachability.
+		assertEquals(12,component.callbacks.size());
+		long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+		while (System.nanoTime()<deadline) {
+			System.gc();
+			if (component.active.get()==0 && component.callbacks.stream().allMatch(ref -> ref.refersTo(null))) break;
+			component.released.poll(100,TimeUnit.MILLISECONDS);
+		}
+		assertTrue(panels.stream().allMatch(ref -> ref.refersTo(null)));
+		assertEquals(0,component.active.get(),"Cleanup must not depend on another commit");
+		assertTrue(component.callbacks.stream().allMatch(ref -> ref.refersTo(null)),"Root retained a callback");
+		assertFalse(component.offEDT.get());
+		Reference.reachabilityFence(component);
+	}
+
+	private static WeakReference<?> abandonPanel(CountingComponent component) throws Exception {
+		var view=edt(() -> new Probe<>(component));
+		edt(() -> { view.showing(true); return null; });
+		assertEquals(CVMLong.ZERO,take(view.renders).value());
+		return new WeakReference<>(view);
+	}
+
+	@Test void computedSourceWithoutAWatchStillRefreshes() throws Exception {
+		var current=new AtomicReference<>(CVMLong.ZERO);
+		var component=new ValueComponent<>(ReadOnlyCursor.computed(current::get));
+		try (var view=edt(() -> new Probe<>(component))) {
+			edt(() -> { view.showing(true); return null; });
+			assertEquals(CVMLong.ZERO,take(view.renders).value());
+			current.set(CVMLong.ONE);
+			assertEquals(CVMLong.ONE,take(view.renders).value());
+			assertTrue(view.failures.isEmpty());
 		}
 	}
 
@@ -161,17 +231,15 @@ public class LatticePanelTest {
 		Keyword key=Keyword.intern("item");
 		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.empty());
 		var component=new ValueComponent<ACell>(root.path(key));
-		try (var view=edt(() -> new Probe<>(component,refresh -> () -> {}))) {
+		try (var view=edt(() -> new Probe<>(component))) {
 			edt(() -> { view.showing(true); return null; });
 			assertFalse(take(view.renders).present());
 			assertTrue(root.get().isEmpty(),"Reading an absent location creates no state");
 			root.set(Maps.of(key,null));
-			view.refresh();
 			var nil=take(view.renders);
 			assertTrue(nil.present());
 			assertNull(nil.value());
 			root.set(Maps.empty());
-			view.refresh();
 			assertFalse(take(view.renders).present());
 		}
 	}
@@ -226,7 +294,6 @@ public class LatticePanelTest {
 		final BlockingQueue<Throwable> failures=new LinkedBlockingQueue<>();
 		final AtomicReference<RuntimeException> renderFailure=new AtomicReference<>();
 		Probe(ALatticeComponent<V> component) { super(component); }
-		Probe(ALatticeComponent<V> component,UpdateTrigger trigger) { super(component,trigger); }
 		Probe(Supplier<V> source,UpdateTrigger trigger) { super(source,trigger); }
 		@Override protected void render(V value) {
 			var failure=renderFailure.getAndSet(null);
@@ -240,6 +307,25 @@ public class LatticePanelTest {
 			this.showing=showing;
 			var event=new HierarchyEvent(this,HierarchyEvent.HIERARCHY_CHANGED,this,null,HierarchyEvent.SHOWING_CHANGED);
 			for (var listener:getHierarchyListeners()) listener.hierarchyChanged(event);
+		}
+	}
+
+	private static class CountingComponent extends ValueComponent<CVMLong> {
+		final AtomicInteger active=new AtomicInteger();
+		final ArrayList<WeakReference<?>> callbacks=new ArrayList<>();
+		final BlockingQueue<Boolean> released=new LinkedBlockingQueue<>();
+		final AtomicBoolean offEDT=new AtomicBoolean();
+		CountingComponent(Root<CVMLong> root) { super(root); }
+		@Override public Watch watch(
+				BiConsumer<? super ALatticeComponent<CVMLong>,? super ALatticeComponent<CVMLong>> callback) {
+			Watch watch=super.watch(callback);
+			callbacks.add(new WeakReference<>(callback));
+			active.incrementAndGet();
+			return () -> {
+				watch.close();
+				if (!EventQueue.isDispatchThread()) offEDT.set(true);
+				if (active.decrementAndGet()==0) released.add(true);
+			};
 		}
 	}
 

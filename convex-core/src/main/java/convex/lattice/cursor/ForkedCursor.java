@@ -8,6 +8,7 @@ import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.store.Persister;
+import convex.lattice.Watch;
 
 /**
  * Independent working storage which publishes into a destination by a three-way
@@ -32,15 +33,15 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 
 	private final ACursor<V> destination;
 	private final Root<V> working;
-	/** Last reconciled destination value. Moved by sync under the claim; persist swaps in only an equal value. */
-	private final AtomicReference<V> baseline;
+	/** Last reconciled destination value or MISSING. Only sync changes presence. */
+	private final AtomicReference<Object> baseline;
 
 	private ForkedCursor(ACursor<V> destination) {
 		this.destination=Objects.requireNonNull(destination,"Destination must not be null");
 		// A fork can prepare a new entry; no destination state is created here.
-		V initial=destination.getOrDefault(null);
+		Object initial=destination.readValue();
 		this.baseline=new AtomicReference<>(initial);
-		this.working=new Root<>(initial);
+		this.working=new Root<>(CursorValues.orNull(initial));
 	}
 
 	/**
@@ -56,22 +57,25 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 	/**
 	 * Reconciles and publishes through one atomic destination update. Its cursor
 	 * handles CAS retries and any signing or stamping. Concurrent working writes
-	 * wait until publication and adoption of the result are complete. The merge is
-	 * given the value both sides last agreed on; on a retry that is the destination
-	 * value already merged, so it sees only what is new.
+	 * wait until publication and adoption of the result are complete. Each retry
+	 * uses the same baseline and working value with the latest destination.
+	 * A fork started at an absent entry can create it. If an existing entry
+	 * was removed, a changed fork cannot recreate it by syncing.
 	 * @param merge Total reconciliation of base, working and destination values (see
 	 *        {@link ThreeWayMerge}); must be retry-safe and must not mutate either cursor
-	 * @return Published value
+	 * @return Published value, or null for nil or an entry left absent
+	 * @throws MissingValueException If a changed fork lost its lazy entry before publication
 	 */
 	@Override
 	public V reconcile(ThreeWayMerge<V> merge) {
 		Objects.requireNonNull(merge,"Merge function must not be null");
 		try (Claim claim=working.claim()) {
-			V published=destination.updateAndGet(new Reconciler<>(baseline.get(),working.get(),merge));
+			Object installed=destination.updateLocation(new Publication<>(baseline.get(),working.get(),merge),true);
+			V published=CursorValues.orNull(installed);
 			// The destination's cells, even where they only equal the working value: they
 			// may be persisted, and one copy is then held, not two.
-			working.adopt(published);
-			baseline.set(published);
+			working.set(published);
+			baseline.set(installed);
 			return published;
 		}
 	}
@@ -87,12 +91,22 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 	@Override
 	public V persist(Persister persister) throws IOException {
 		V persisted=working.persist(persister);
-		V previous=baseline.get();
+		V previous=CursorValues.orNull(baseline.get());
 		if (previous!=null) baseline.compareAndSet(previous,persister.persist(previous));
 		return persisted;
 	}
 
 	// ===== Working storage =====
+
+	@Override Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) {
+		return working.onChange(route,delivery);
+	}
+
+	/** The working root already shares the fork's claim and has no destination. */
+	@Override
+	public AForkableCursor<V> workingView() {
+		return working;
+	}
 
 	@Override
 	protected Claim claim() {
@@ -113,6 +127,11 @@ public final class ForkedCursor<V extends ACell> extends AForkableCursor<V> {
 	@Override
 	public V getAndSet(V newValue) {
 		return working.getAndSet(newValue);
+	}
+
+	@Override
+	public boolean compareAndSet(V expected,V newValue) {
+		return working.compareAndSet(expected,newValue);
 	}
 
 	@Override

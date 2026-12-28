@@ -4,7 +4,7 @@
 	<modelVersion>4.0.0</modelVersion>
 	<groupId>world.convex</groupId>
 	<artifactId>convex</artifactId>
-	<version>0.8.20</version>
+	<version>0.8.21-SNAPSHOT</version>
 	<packaging>pom</packaging>
 
 	<name>Convex Parent</name>
@@ -23,6 +23,7 @@
 		<module>convex-x402</module>
 		<module>convex-restapi</module>
 		<module>convex-dlfs</module>
+		<module>convex-git</module>
 		<module>convex-social</module>
 		<module>convex-p2p</module>
 		<module>convex-integration</module>
@@ -35,15 +36,15 @@
 		     and JDK 25. This target is independent from the build and test JDK. -->
 		<maven.compiler.release>21</maven.compiler.release>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-		<logback.version>1.6.7</logback.version>
+		<logback.version>1.6.8</logback.version>
 		<jmh.version>1.37</jmh.version>
 		<junit.version>6.1.3</junit.version>
 		<slf4j.version>2.0.20</slf4j.version>
 		<hc.version>5.5</hc.version>
-		<netty.version>4.2.21.Final</netty.version>
+		<netty.version>4.2.22.Final</netty.version>
 		<convex.version>${project.version}</convex.version>
 		<!--Freeze this for reproducible builds. -->
-		<project.build.outputTimestamp>2026-11-18T12:29:20Z</project.build.outputTimestamp>
+		<project.build.outputTimestamp>2026-11-18T12:59:34Z</project.build.outputTimestamp>
 		<!-- slf4j.internal.verbosity=ERROR silences SLF4J's informational init-replay
 		     notice in test output (at the cost of hiding e.g. multiple-provider warnings). -->
 		<argLine>
@@ -209,6 +210,27 @@
 		
 		<pluginManagement>
 			<plugins>
+				<!-- Modules using ExpectedLogs opt in with the test-logging goals. -->
+				<plugin>
+					<groupId>org.codehaus.mojo</groupId>
+					<artifactId>build-helper-maven-plugin</artifactId>
+					<version>3.8.0</version>
+					<executions>
+						<execution>
+							<id>test-logging</id>
+							<configuration>
+								<sources>
+									<source>${project.basedir}/../test-support/java</source>
+								</sources>
+								<resources>
+									<resource>
+										<directory>${project.basedir}/../test-support/resources</directory>
+									</resource>
+								</resources>
+							</configuration>
+						</execution>
+					</executions>
+				</plugin>
 				<plugin>
 					<groupId>org.apache.maven.plugins</groupId>
 					<artifactId>maven-jar-plugin</artifactId>
@@ -229,6 +251,11 @@
 					<version>3.6.1</version>
 					<configuration>
 						<forkedProcessExitTimeoutInSeconds>120</forkedProcessExitTimeoutInSeconds>
+						<!-- Test temp files go in the build directory, which clean removes.
+						     Windows cannot delete a file a MappedByteBuffer still maps, and Java
+						     cannot unmap one before GC, so such Etch stores outlive deleteOnExit.
+						     ${argLine} is each module's own; the directory exists by test time. -->
+						<argLine>${argLine} -Djava.io.tmpdir=${project.build.directory}</argLine>
 					</configuration>
 				</plugin>
 				<plugin>

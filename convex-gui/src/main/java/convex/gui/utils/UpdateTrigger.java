@@ -6,6 +6,7 @@ import java.util.Objects;
 import javax.swing.Timer;
 
 import convex.gui.models.StateModel;
+import convex.lattice.ALatticeComponent;
 
 /**
  * Signals that a view should read its source again. Subscription and the returned
@@ -15,8 +16,24 @@ import convex.gui.models.StateModel;
 @FunctionalInterface
 public interface UpdateTrigger {
 
-	/** Starts signalling and returns the action that stops this subscription. */
+	/**
+	 * Starts signalling and returns the action that stops this subscription.
+	 * Use the supplied signal and keep the view out of the unsubscribe action
+	 * so that a source can outlive an abandoned view.
+	 */
 	Runnable subscribe(Runnable refresh);
+
+	/** Signal a fresh read after commits. Views without an observable root retain local polling. */
+	static UpdateTrigger changes(ALatticeComponent<?> component) {
+		Objects.requireNonNull(component);
+		return refresh -> {
+			try {
+				return component.watch((before,after) -> refresh.run())::close;
+			} catch (UnsupportedOperationException unsupported) {
+				return polling(200).subscribe(refresh);
+			}
+		};
+	}
 
 	/** A local sampling trigger; the timer exists only for the subscription's lifetime. */
 	static UpdateTrigger polling(int millis) {

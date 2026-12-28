@@ -40,6 +40,9 @@ public class BeliefVotingTest {
 
 
 	static final long TS=0;
+
+	/** A peer clock that has reached the low-numbered test Blocks, which are dated by their index */
+	static final long NOW=TS+10;
 	// One genesis State for the class: tests only read it
 	static final State initialState=Init.createState(List.of(keys)).withTimestamp(TS);
 	
@@ -158,7 +161,7 @@ public class BeliefVotingTest {
 			SignedData<Order> o5=or(5, TS, 0,0,B,A,E,F,D); 
 			
 			Belief b=Belief.create(o0,o1,o2,o3,o4,o5);
-			BeliefMerge mc=BeliefMerge.create(b, kps[0], TS, s);
+			BeliefMerge mc=BeliefMerge.create(b, kps[0], NOW, s);
 			Belief b2=mc.merge();
 			SignedData<Order> so=b2.getOrders().get(keys[0]);
 			Order order=so.getValue();
@@ -182,7 +185,7 @@ public class BeliefVotingTest {
 			SignedData<Order> o5=or(5, TS, 1,0,B,A,E,F,G);
 			
 			Belief b=Belief.create(o0,o1,o2,o3,o4,o5);
-			BeliefMerge mc=BeliefMerge.create(b, kps[0], TS, s);
+			BeliefMerge mc=BeliefMerge.create(b, kps[0], NOW, s);
 			Belief b2=mc.merge();
 			SignedData<Order> so=b2.getOrders().get(keys[0]);
 			Order order=so.getValue();
@@ -202,7 +205,7 @@ public class BeliefVotingTest {
 			SignedData<Order> o5=or(5, TS, 1,0,B);
 			
 			Belief b=Belief.create(o0,o1,o2,o3,o4,o5);
-			BeliefMerge mc=BeliefMerge.create(b, kps[0], TS, s);
+			BeliefMerge mc=BeliefMerge.create(b, kps[0], NOW, s);
 			Belief b2=mc.merge();
 			SignedData<Order> so=b2.getOrders().get(keys[0]);
 			Order order=so.getValue();
@@ -223,7 +226,7 @@ public class BeliefVotingTest {
 			SignedData<Order> o5=or(5, TS, 1,0,B);
 			
 			Belief b=Belief.create(o0,o1,o2,o3,o4,o5);
-			BeliefMerge mc=BeliefMerge.create(b, kps[0], TS+1, s);
+			BeliefMerge mc=BeliefMerge.create(b, kps[0], NOW, s);
 			Belief b2=mc.merge();
 			SignedData<Order> so=b2.getOrders().get(keys[0]);
 			assertEquals(o0,so); // Shouldn't have changed
@@ -263,9 +266,9 @@ public class BeliefVotingTest {
 		Order full = BeliefMerge.create(b, kps[0], 2_000_000, initialState).merge().getOrder(keys[0]);
 		assertEquals(2, full.getConsensusPoint(CPoSConstants.CONSENSUS_LEVEL_FINALITY));
 
-		// Peer clock at TS=0: the far Block is beyond wallClock + MAX_BLOCK_FORWARD, so
+		// Peer clock at NOW: the far Block is beyond wallClock + MAX_BLOCK_FORWARD, so
 		// finality is clamped to the near Block only, though both Blocks stay in the ordering.
-		Order clamped = BeliefMerge.create(b, kps[0], TS, initialState).merge().getOrder(keys[0]);
+		Order clamped = BeliefMerge.create(b, kps[0], NOW, initialState).merge().getOrder(keys[0]);
 		assertEquals(2, clamped.getBlockCount());
 		assertEquals(1, clamped.getConsensusPoint(CPoSConstants.CONSENSUS_LEVEL_FINALITY));
 
@@ -273,6 +276,10 @@ public class BeliefVotingTest {
 		Order still = BeliefMerge.create(b, kps[0], 1_000_000 - CPoSConstants.MAX_BLOCK_FORWARD - 1,
 				initialState).merge().getOrder(keys[0]);
 		assertEquals(1, still.getConsensusPoint(CPoSConstants.CONSENSUS_LEVEL_FINALITY));
+
+		// No allowance: a Block dated ahead of the clock by even one millisecond waits.
+		Order early = BeliefMerge.create(b, kps[0], TS, initialState).merge().getOrder(keys[0]);
+		assertEquals(0, early.getConsensusPoint(CPoSConstants.CONSENSUS_LEVEL_FINALITY));
 
 		// Once the clock reaches the far Block's timestamp, both Blocks finalise.
 		Order advanced = BeliefMerge.create(b, kps[0], 1_000_000, initialState).merge().getOrder(keys[0]);
@@ -283,17 +290,17 @@ public class BeliefVotingTest {
 	@Test public void testForwardWedgeResolves() throws Exception {
 		// #595 stage (ii) end-to-end: a far-future Block F must not wedge a later in-horizon
 		// Block N. Peers start proposing [F, N]; through merge, F is demoted behind N so N
-		// finalises while F waits (at TS=0, F is out-of-horizon).
+		// finalises while F waits (at NOW, F is out-of-horizon).
 		SignedData<Block> nBlk = bl(1);          // in-horizon
 		SignedData<Block> fBlk = bl(1_000_000);  // far future
 		SignedData<Order>[] os = new SignedData[6];
 		for (int i = 0; i < 6; i++) os[i] = or(i, TS, 0, 0, fBlk, nBlk);
 		Belief belief = Belief.create(os);
 
-		// Sequential merge rounds across all peers, clock fixed at TS (F stays out of horizon)
+		// Sequential merge rounds across all peers, clock fixed at NOW (F stays out of horizon)
 		for (int round = 0; round < 8; round++) {
 			for (int i = 0; i < 6; i++) {
-				belief = BeliefMerge.create(belief, kps[i], TS, initialState).merge(belief);
+				belief = BeliefMerge.create(belief, kps[i], NOW, initialState).merge(belief);
 			}
 		}
 		Order o = belief.getOrder(keys[0]);
@@ -346,7 +353,7 @@ public class BeliefVotingTest {
 			shortOrders[i]=or(i,TS,new long[] {1,1},block);
 		}
 		Belief shortBelief=Belief.create(shortOrders);
-		Order shortResult=BeliefMerge.create(shortBelief,kps[0],TS,initialState).merge().getOrder(keys[0]);
+		Order shortResult=BeliefMerge.create(shortBelief,kps[0],NOW,initialState).merge().getOrder(keys[0]);
 		assertEquals(1,shortResult.getConsensusPoint(CPoSConstants.CONSENSUS_LEVEL_PROPOSAL));
 		assertEquals(1,shortResult.getConsensusPoint(CPoSConstants.CONSENSUS_LEVEL_CONSENSUS));
 		assertEquals(0,shortResult.getConsensusPoint(CPoSConstants.CONSENSUS_LEVEL_FINALITY));
@@ -357,7 +364,7 @@ public class BeliefVotingTest {
 			extraOrders[i]=or(i,TS,new long[] {1,1,1,1,0,0},block);
 		}
 		Belief extraBelief=Belief.create(extraOrders);
-		Order extraResult=BeliefMerge.create(extraBelief,kps[0],TS,initialState).merge().getOrder(keys[0]);
+		Order extraResult=BeliefMerge.create(extraBelief,kps[0],NOW,initialState).merge().getOrder(keys[0]);
 		assertEquals(1,extraResult.getConsensusPoint(CPoSConstants.CONSENSUS_LEVEL_FINALITY));
 		assertEquals(6,extraResult.getConsensusPoints().length);
 	}

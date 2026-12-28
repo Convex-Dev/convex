@@ -12,6 +12,7 @@ import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.geom.RoundRectangle2D;
 
+import javax.swing.BorderFactory;
 import javax.swing.JComponent;
 import javax.swing.JTextArea;
 import javax.swing.JWindow;
@@ -40,23 +41,25 @@ public class Toast extends JWindow {
 		this.getContentPane().setBackground(color);
 		add(component);
 		
-		if (parent!=null) {
+		if (parent!=null && parent.isShowing()) {
 			Point pp=parent.getLocationOnScreen();
 			
 			int px=(int) pp.getX();
 			int py=(int) pp.getY();
-			int pw=parent.getWidth();
+			int pw=Math.max(200, parent.getWidth());
 			int ph=parent.getHeight();
-			int h=50;
+			component.setSize(pw, Short.MAX_VALUE);
+			int h=Math.max(50, Math.min(200, component.getPreferredSize().height + 16));
 			setLocation(px, py+ph-h);
 			setSize(pw,h);
 		} else {
 			Dimension dims=Toolkit.getDefaultToolkit().getScreenSize();
-			int cx=dims.width/2;
-			int cy=dims.height/2;
-			int w=600;
-			int h=100;
-			setLocation(cx-w/2, cy+w/2);
+			int w=Math.min(600, dims.width - 40);
+			component.setSize(w, Short.MAX_VALUE);
+			int h=Math.max(60, Math.min(200, component.getPreferredSize().height + 16));
+			int x=(dims.width - w)/2;
+			int y=Math.max(40, dims.height - h - 80);
+			setLocation(x, y);
 			setSize(w,h);
 		}
 		
@@ -121,10 +124,19 @@ public class Toast extends JWindow {
 			return;
 		}
 		JTextArea ta=new JTextArea(message);
-		ta.setBackground(null);
-		ta.setForeground(Color.BLACK);
-		ta.setFont(convex.gui.utils.Toolkit.BIG_FONT);
+		ta.setBackground(colour);
+		ta.setForeground(isLight(colour) ? Color.BLACK : Color.WHITE);
+		ta.setFont(convex.gui.utils.Toolkit.BUTTON_FONT);
+		ta.setLineWrap(true);
+		ta.setWrapStyleWord(true);
+		ta.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
 		ta.setEditable(false);
 		display(parent,ta,colour);
+	}
+
+	private static boolean isLight(Color c) {
+		if (c==null) return false;
+		double luminance = 0.299 * c.getRed() + 0.587 * c.getGreen() + 0.114 * c.getBlue();
+		return luminance > 150;
 	}
 }

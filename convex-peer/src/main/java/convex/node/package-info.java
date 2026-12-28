@@ -25,8 +25,10 @@
  *       intent, outbound dialing, remote-key admission and outbound routes for
  *       exactly one propagator. Discovery adapters supply transport metadata.</li>
  *   <li>{@link convex.node.LatticeInboundVerifier} proves an application-admitted
- *       remote key on a physically inbound connection before that connection may
- *       be upgraded into an outbound route.</li>
+ *       remote key on a physically inbound connection. The group may authenticate
+ *       a reader without adding an outbound route.</li>
+ *   <li>{@link convex.node.LatticeTransfer} lets a client push or pull one path
+ *       without running a local node or participating in broadcasts.</li>
  *   <li>{@link convex.lattice.ALattice} and {@link convex.lattice.LatticeContext}
  *       own value validation, merge semantics and application-owner
  *       authorisation. Transport authentication never replaces merge
@@ -55,10 +57,12 @@
  *   <li>An application transport assigns the connection to one selected
  *       propagator group.</li>
  *   <li>That group's endpoint performs a bounded queue offer.</li>
- *   <li>Untrusted input is decoded without a store. Trusted partial input may
- *       acquire missing cells into that propagator's store.</li>
+ *   <li>Untrusted input is decoded without a store. The group's
+ *       {@link convex.node.LatticeGroupPolicy} decides who may push before a
+ *       trusted partial value can trigger acquisition into the serving store.</li>
  *   <li>The complete value is persisted in the group's store.</li>
- *   <li>The node hands the value to its host, whose applications take what they
+ *   <li>After checking the current push policy again, the node hands the value
+ *       to its host, whose applications take what they
  *       want from it under their own lattices.
  *       Host-root publication completes before each propagator group is
  *       notified independently.</li>

@@ -44,7 +44,7 @@ import convex.test.Samples;
  * or conj, pass validation, and be the receiver itself when it equals it. A merge function is
  * called once for each key the merge passes to it, with that key's values in argument order.
  *
- * Runs with {@code -Dconvex.test.extended=true}, as CI and release builds do. The tree shape
+ * Runs with {@code -Dconvex.test.extended=true}, as QA and release builds do. The tree shape
  * tests in {@link MapsTest} and {@link SetsTest} cover the same cases in everyday runs.
  */
 @EnabledIfSystemProperty(named="convex.test.extended", matches="true")
@@ -231,6 +231,11 @@ public class HashMergeFuzzTest {
 			for (int dir=0; dir<2; dir++) {
 				AHashMap<CVMLong,CVMLong> x=(dir==0)?xa:xb, y=(dir==0)?xb:xa;
 				Map<Integer,Long> xs=(dir==0)?ma:mb, ys=(dir==0)?mb:ma;
+				Map<Integer,Long> union=new HashMap<>(xs);
+				union.putAll(ys);
+				AHashMap<CVMLong,CVMLong> expectedUnion=Maps.empty();
+				for (var e: union.entrySet()) expectedUnion=expectedUnion.assoc(keys[e.getKey()],CVMLong.create(e.getValue()));
+				checkResult(expectedUnion,x.merge(y),x,where+" ordinary merge");
 				for (int f=0; f<FUNCTIONS.size(); f++) {
 					for (boolean differences: new boolean[] {false,true}) {
 						Map<Integer,Long> expected=new HashMap<>();

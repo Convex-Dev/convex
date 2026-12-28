@@ -1,5 +1,6 @@
 package convex.node;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -66,8 +67,8 @@ public class NodeConfig {
 		LatticePropagatorConfig.MAX_INBOUND_VALUE_SIZE;
 
 	/**
-	 * Whether development networks may publish a private or loopback {@link #URL}
-	 * (Boolean, default false).
+	 * Whether development networks may publish a private or loopback {@link #URL},
+	 * and dial such addresses where the operator did not supply them (Boolean, default false).
 	 */
 	public static final AString ALLOW_PRIVATE_URL = Strings.intern("allowPrivateURL");
 
@@ -283,8 +284,9 @@ public class NodeConfig {
 	/**
 	 * Returns whether a private, loopback or link-local {@link #URL} is permitted.
 	 * Defaults to false, allowing an advertising application such as P2PNode to
-	 * fail before publishing an unreachable address. {@link NodeServer} does not apply this
-	 * policy because it does not publish discovery records. Set true only on dev
+	 * fail before publishing an unreachable address, and to dial no such address that
+	 * its operator did not supply. {@link NodeServer} does not apply this
+	 * policy because it does not publish or read discovery records. Set true only on dev
 	 * networks where private addressing is intentional.
 	 *
 	 * @return {@code true} if private URLs are permitted
@@ -450,7 +452,8 @@ public class NodeConfig {
 	/**
 	 * Returns a reason if {@code host} is a non-publicly-routable IP literal or {@code localhost},
 	 * else null. Never resolves DNS — a bare hostname (not an IP literal) other than localhost
-	 * returns null (treated as potentially public).
+	 * returns null (treated as potentially public). An IPv4 address written as one whole
+	 * number is read as the address it resolves to.
 	 *
 	 * @param host host component of a URI (IPv6 may be bracketed)
 	 * @return rejection reason, or null if the host may be publicly routable
@@ -458,27 +461,71 @@ public class NodeConfig {
 	static String privateHostReason(String host) {
 		String h = host;
 		if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1); // strip IPv6 brackets
+		if (h.endsWith(".")) h = h.substring(0, h.length() - 1); // a root-qualified name is the same host
 		String lower = h.toLowerCase(Locale.ROOT);
 		if (lower.equals("localhost") || lower.endsWith(".localhost")) return "localhost";
 
 		int[] v4 = parseIPv4(h);
+		if (v4 == null) v4 = parseIPv4Number(h);
 		if (v4 != null) return ipv4PrivateReason(v4);
 
 		if (h.indexOf(':') >= 0) {
 			// IPv6 literal: safe to parse without triggering DNS
 			try {
-				InetAddress addr = InetAddress.getByName(h);
-				if (addr.isAnyLocalAddress()) return "unspecified address (::)";
-				if (addr.isLoopbackAddress()) return "IPv6 loopback (::1)";
-				if (addr.isLinkLocalAddress()) return "IPv6 link-local (fe80::/10)";
-				if (addr.isSiteLocalAddress()) return "IPv6 site-local (fec0::/10)";
-				byte[] b = addr.getAddress();
-				if (b.length == 16 && (b[0] & 0xFE) == 0xFC) return "IPv6 unique-local (fc00::/7)";
+				return privateAddressReason(InetAddress.getByName(h));
 			} catch (Exception e) {
 				return "unparseable IPv6 literal";
 			}
 		}
 		return null; // hostname or public IP literal
+	}
+
+	/**
+	 * Returns a reason if an address is not publicly routable, else null: the same
+	 * ranges as {@link #privateHostReason} refuses for a literal.
+	 *
+	 * @param addr resolved address
+	 * @return rejection reason, or null if the address may be publicly routable
+	 */
+	static String privateAddressReason(InetAddress addr) {
+		byte[] b = addr.getAddress();
+		if (b.length == 4) return ipv4PrivateReason(new int[] {b[0] & 0xFF, b[1] & 0xFF, b[2] & 0xFF, b[3] & 0xFF});
+		if (addr.isAnyLocalAddress()) return "unspecified address (::)";
+		if (addr.isLoopbackAddress()) return "IPv6 loopback (::1)";
+		if (addr.isLinkLocalAddress()) return "IPv6 link-local (fe80::/10)";
+		if (addr.isSiteLocalAddress()) return "IPv6 site-local (fec0::/10)";
+		if ((b[0] & 0xFE) == 0xFC) return "IPv6 unique-local (fc00::/7)";
+		return null;
+	}
+
+	/** Every address a host resolves to. */
+	@FunctionalInterface
+	interface Lookup {
+		InetAddress[] all(String host) throws IOException;
+	}
+
+	/**
+	 * Resolves a host to the first publicly routable address it has, for dialling an
+	 * address this node's operator did not supply. The host is looked up once: the
+	 * caller connects to the address returned.
+	 *
+	 * @param host host name or IP literal
+	 * @return a publicly routable address of the host
+	 * @throws IOException if the host does not resolve, or only to loopback, private,
+	 *         link-local or unspecified addresses
+	 */
+	public static InetAddress publicAddress(String host) throws IOException {
+		return publicAddress(host, InetAddress::getAllByName);
+	}
+
+	static InetAddress publicAddress(String host, Lookup lookup) throws IOException {
+		String reason = null;
+		for (InetAddress addr : lookup.all(host)) {
+			reason = privateAddressReason(addr);
+			if (reason == null) return addr;
+		}
+		throw new IOException("Host '" + host + "' has no publicly routable address"
+			+ ((reason == null) ? "" : " (" + reason + ")") + "; set allowPrivateURL true to dial it on a dev network");
 	}
 
 	/**
@@ -504,6 +551,25 @@ public class NodeConfig {
 			o[i] = val;
 		}
 		return o;
+	}
+
+	/**
+	 * Parses an IPv4 address written as one whole decimal number, which resolves without
+	 * a DNS lookup as the dotted form does.
+	 *
+	 * @param h candidate host string
+	 * @return the four octets, or null if {@code h} is not such a number
+	 */
+	static int[] parseIPv4Number(String h) {
+		if (h.isEmpty() || h.length() > 10) return null;
+		long value = 0;
+		for (int i = 0; i < h.length(); i++) {
+			char c = h.charAt(i);
+			if (c < '0' || c > '9') return null;
+			value = value * 10 + (c - '0');
+		}
+		if (value > 0xFFFFFFFFL) return null;
+		return new int[] {(int) (value >>> 24), (int) (value >>> 16) & 0xFF, (int) (value >>> 8) & 0xFF, (int) value & 0xFF};
 	}
 
 	/**

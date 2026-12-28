@@ -10,7 +10,6 @@ import convex.api.ConvexRemote;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
-import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.Blob;
@@ -22,12 +21,14 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.util.Shutdown;
 import convex.dlfs.DLFSApplication;
-import convex.dlfs.DLFSRegion;
 import convex.etch.EtchStore;
 import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.LazyCursor;
+import convex.lattice.fs.DLFSLattice;
 import convex.node.LatticeNode;
 import convex.node.LatticePropagator;
 import convex.node.NodeConfig;
+import convex.p2p.P2PApplication;
 import convex.p2p.P2PLattice;
 import convex.p2p.P2PUser;
 import convex.social.Feed;
@@ -57,11 +58,14 @@ public final class SharedApplicationsExample {
 			Strings.create(name),Strings.create("example"),null,time);
 	}
 
-	/** Social feeds, staged at {@code :social}. The P2P regions are shared live. */
+	/** Social feeds, staged at {@code :social}. */
 	public static final class SocialApp extends AKeyedRegions {
+		/** A relay of the region as the host holds it */
+		private final Social published;
 
 		SocialApp(LatticeHost<Index<Keyword,ACell>> host,AKeyPair user,long time) {
 			super(host.cursor());
+			published=Social.connect(LazyCursor.create(host.cursor(),Social.KEY_SOCIAL));
 			// The region is the host index's entry, created by its first publication. This
 			// application makes it over a fork, so its sync publishes it.
 			createRegion(Social.KEY_SOCIAL,(AForkableCursor<AHashMap<ACell,SignedData<Index<Keyword,ACell>>>> region) ->
@@ -76,11 +80,7 @@ public final class SharedApplicationsExample {
 
 		/** The same user's feed as the host currently holds it. */
 		public Feed publishedFeed(AKeyPair user) {
-			return Social.connect(this).user(user.getAccountKey()).feed();
-		}
-
-		public P2PUser p2p(AKeyPair user) {
-			return P2PUser.create(this,user.getAccountKey(),(owner,value) -> user.signData(value));
+			return published.user(user.getAccountKey()).feed();
 		}
 	}
 
@@ -92,6 +92,8 @@ public final class SharedApplicationsExample {
 		public final LatticeHost<Index<Keyword,ACell>> host;
 		public final SocialApp social;
 		public final DLFSApplication files;
+		/** The P2P regions, which both applications use live */
+		private final P2PApplication infrastructure;
 		private final LatticeNode<Index<Keyword,ACell>> network;
 		private final LatticePropagator propagation;
 
@@ -107,13 +109,12 @@ public final class SharedApplicationsExample {
 		private Node(EtchStore store,AKeyPair nodeKey,long time) throws Exception {
 			host=LatticeHost.open(store);
 			// Infrastructure is registered once; both domain applications use its live state.
-			host.addApplication(new LatticeComponent<>(P2PLattice.ROOT,host.cursor()));
+			infrastructure=host.addApplication(P2PApplication.connect(P2PLattice.ROOT,host));
 			social=host.addApplication(new SocialApp(host,ALICE,time));
-			var region=DLFSRegion.connect(new IndexComponent<>(host.cursor()).path(Keywords.FS),store,
-				BOB::signData,() -> CVMLong.create(time));
-			// Choose a private publication boundary explicitly. The node made it, so the node
-			// publishes it; the application routes to it but does not sync it.
-			files=host.addApplication(new DLFSApplication(host,Keywords.FS,region.fork()));
+			// A fork of the files application is its own publication boundary: incoming files
+			// reach its working copy, and only its sync publishes Bob's edits.
+			files=host.addApplication(new DLFSApplication(host,BOB::signData,() -> CVMLong.create(time),
+				DLFSLattice.DEFAULT_MAX_FUTURE_TIMESTAMP_SKEW).fork());
 
 			var config=NodeConfig.localNetwork();
 			// Replication knows no lattice: it serves whatever the host publishes, from the host's store.
@@ -124,6 +125,11 @@ public final class SharedApplicationsExample {
 			network.serveAllInbound(propagation).launch();
 		}
 
+		/** A user's P2P area, signed with that user's key. */
+		public P2PUser p2p(AKeyPair user) {
+			return infrastructure.p2p(user.getAccountKey(),(owner,value) -> user.signData(value));
+		}
+
 		/** The root value this node's host currently holds. */
 		public Index<Keyword,ACell> root() {
 			return host.cursor().get();
@@ -132,7 +138,7 @@ public final class SharedApplicationsExample {
 		/** Publishes both applications into the host, persists the root and serves it to peers. */
 		public void publish() throws Exception {
 			social.sync();
-			files.dlfs().sync();
+			files.sync();
 			host.sync();
 			awaitServed();
 		}
@@ -185,7 +191,7 @@ public final class SharedApplicationsExample {
 			Blob post=source.social.feed(ALICE).post("Hello from Alice");
 			Files.writeString(source.files.drives(BOB.getAccountKey()).createDrive("home")
 				.fileSystem().getPath("/hello.txt"),"Hello from Bob");
-			source.social.p2p(ALICE).node().setNodeInfo(nodeInfo("alice's node",100));
+			source.p2p(ALICE).node().setNodeInfo(nodeInfo("alice's node",100));
 			out.println("Before publish the source host holds only the live P2P region: "+source.root().keySet());
 			source.publish();
 			out.println("After publish it holds: "+source.root().keySet());

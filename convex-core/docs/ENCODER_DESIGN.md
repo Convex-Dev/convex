@@ -86,6 +86,22 @@ length, ref counts and refs to `getCanonical()`. Typed blobs such as `Hash` and
 `AccountKey` are canonical: they are already in CAD3 form, and `toCanonical()`
 returns the same object.
 
+Use `Blob` for a contiguous encoding buffer, even when it holds a large multi-cell
+message. Use `ABlob` for a binary value read from a cell or store. CAD3 writes up
+to 4,096 bytes directly in the blob's cell. Above that size the canonical form is
+a `BlobTree`. Full multi-cell encoding and persistence traverse its children even
+when given a flat input. Check the logical length against the application's limit
+before calling `toFlatBlob()` on a received value.
+
+At a generic persistence call, give the input the type of the value. For example,
+`Cells.persist` can return a tree for a large flat buffer. With a `Blob` argument
+and a `var` result, Java can insert a cast back to `Blob` that fails at runtime.
+
+```java
+ABlob value = Blob.wrap(bytes);
+var stored = Cells.persist(value, store); // inferred as ABlob
+```
+
 ## Decoding path
 
 ### Encoder hierarchy

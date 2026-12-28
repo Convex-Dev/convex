@@ -1,86 +1,65 @@
 package convex.lattice;
 
-import java.util.Arrays;
+import java.io.IOException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
+import convex.core.data.ABlob;
 import convex.core.data.ABlobLike;
 import convex.core.data.ACell;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
+import convex.core.store.Persister;
 import convex.core.util.Utils;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.BoundaryCursor;
 
 /**
- * A component composed of named regions, at a host root or any nested index.
+ * A component composed of named regions at a root or nested index.
+ * An application can extend this component or hold one. See
+ * {@code convex-core/docs/LATTICE_APPLICATIONS.md}.
  *
- * <p>Registered children define this component's interests. Incoming entries and
- * path deliveries go through each child's {@link #mergeAt}; unknown keys and
- * absent entries do nothing. An explicitly present null is delivered to the child.
- * No lattice merge is inferred from a child's shape.</p>
+ * <p><strong>Delivery.</strong> Register children during construction,
+ * before delivery or sync freezes registration. Registered children handle
+ * their own incoming values and paths. An absent entry delivers nothing.
+ * A present nil reaches the child. Unknown keys and regions added through
+ * {@link #viewRegion} receive no deliveries here. Another application on
+ * the host handles delivery for each viewed region.</p>
  *
- * <p>This container manages the regions it makes. Each region's factory is given a
- * {@link BoundaryCursor} over the region's place in the container: writes through
- * it land in the container at once, and claims stop at it. A factory may give its
- * region a working copy of its own by forking that cursor.
- * {@link #syncChildren()} syncs every region made so far, in registration order,
- * and {@link #sync()} then reconciles the container's own storage with its
- * destination, which does nothing for live storage. Sync is not atomic across
- * regions: earlier work stands if a later region fails.</p>
+ * <p><strong>Ownership.</strong> A factory receives a {@link BoundaryCursor}
+ * at its region. Live edits reach the container immediately. A factory may
+ * fork that cursor to stage edits. {@link #syncChildren()} syncs the children
+ * made by factories, including viewed regions, in registration order before
+ * the container publishes. If a later child fails, earlier syncs stand.</p>
  *
- * <p>A live region writes through its supplied boundary cursor into the container.
- * A transaction on that region commits into the container at the region's place,
- * and an exclusive one claims only that region's boundary, so regions transact
- * exclusively at the same time. A transaction
- * on the whole container, by a subclass that implements {@link TransactionalComponent},
- * spans its regions and works on their values published into the container. A region
- * write landing there during an attempt merges with its run region by region
- * ({@link #reconcile(Index,Index,Index)}); a region both changed whose component
- * cannot reconcile it reruns it under the claim. An exclusive
- * transaction on the container holds the claim beneath every region's boundary, so region writes wait
- * for it. Work a region keeps in a working copy of its own, including transactions
- * committed into that fork, has not yet been published into the container. It is
- * not part of a transaction on the container, and it merges with the container's
- * current value when the region next syncs. A live region's exclusive transaction,
- * and an ordinary one once it has taken the
- * claim after a conflict, holds against writes through its boundary; a
- * transaction on the container that changes the same region meanwhile does not pass
- * through it, so the region's commit reconciles that change with its own run by the
- * region's {@link #reconcile(Index,Index,Index)}, or fails if the region cannot.</p>
+ * <p>Explicitly registered instances retain their binding and lifecycle.
+ * Their owner syncs them. Shared instances must tolerate repeated and
+ * concurrent deliveries. A rebound container cannot recreate an explicit
+ * instance and refuses it when needed. It retains factories and nested
+ * registrations, creating fresh children on demand. A factory must bind
+ * only to the supplied cursor.</p>
  *
- * <p>A fork of this container, or a container built over a fork, reconciles at sync
- * region by region ({@link #reconcile(Index,Index,Index)}): a region changed
- * on only one side takes that side, so regions that update independently never
- * conflict. A region both sides changed is reconciled by its own component, which
- * may refuse. A key this container does not serve that both sides changed keeps
- * the destination's value.</p>
+ * <p><strong>Transactions.</strong> A {@link TransactionalComponent}
+ * transaction on this container commits its draft across regions atomically.
+ * It sees each region's published state. Edits still pending in a child's
+ * original fork stay there until that fork syncs. Exclusive transactions
+ * on separate live regions can run concurrently. A container claim blocks
+ * changes through both regions, while a region claim allows a parent write
+ * to bypass it. A conflicting change under the claim can prevent commit.</p>
  *
- * <p>Register children during construction, before any delivery or sync;
- * registration takes no lock. The first merge, path delivery or sync freezes
- * this component's registrations. Explicit children may be shared
- * with other applications: registration neither rebinds them nor changes their
- * policy or lifecycle, and this container never syncs them. Whoever made an
- * explicit child syncs it. Shared children may receive repeated or concurrent
- * deliveries, so their operations must support that use.</p>
- *
- * <p>A rebound container keeps its factories but none of the children made by them.
- * It makes each child on its own cursor the first time that child is needed, so a
- * factory must only construct, and only from the cursor it is given. Regions added
- * to a nested container after its factory ran carry over too. An explicit child has
- * no factory and nothing says how it was bound, so a rebound container refuses it
- * when it is needed.</p>
- *
- * <p>An application made of regions can extend this component or hold one; see
- * {@code convex-core/docs/LATTICE_APPLICATIONS.md} for the choice.</p>
+ * <p><strong>Reconciliation.</strong> Fork sync and transaction commit use
+ * {@link #reconcile(Index,Index,Index)}. The default combines edits to
+ * distinct regions without checking which regions a callback read. When
+ * an invariant spans regions, the enclosing component must preserve it
+ * across the combined result or report a conflict.</p>
  */
 public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACell>> {
 
 	private final Map<Keyword,Region> registrations=new LinkedHashMap<>();
-	private volatile Map<Keyword,Region> regions;
+	private volatile Map<ABlob,Region> regions;
 
 	/** Constructs a container view without changing or publishing its destination. */
 	protected AKeyedRegions(AForkableCursor<Index<Keyword,ACell>> cursor) {
@@ -100,8 +79,10 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 	 * Creates an absent containing index for a changed write through a constructed
 	 * child's region cursor. Return a non-null index, optionally with initial entries,
 	 * or throw to require explicit initialisation. This hook must be pure because
-	 * atomic writes may retry it. Construction, reads and unchanged writes never call
-	 * it. Explicitly registered children retain their own storage and creation policy.
+	 * atomic writes may retry it. Construction and reads never call it. Every write
+	 * through a region cursor calls it while the index is absent, including one that
+	 * changes nothing, such as an unchanged region's sync, and is refused if it throws.
+	 * Explicitly registered children retain their own storage and creation policy.
 	 */
 	protected Index<Keyword,ACell> createContainer() { return Index.none(); }
 
@@ -125,27 +106,30 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 		private final RegionFactory<?,?> factory;
 		/** A container whose regions a child made here also takes, or null. */
 		private final AKeyedRegions template;
+		/** Whether incoming values are delivered to the child; false for a viewed region. */
+		private final boolean delivered;
 		private final AtomicReference<ALatticeComponent<?>> component=new AtomicReference<>();
 
 		Region(Keyword key,ALatticeComponent<?> explicit) {
-			this(key,null,null);
+			this(key,null,null,true);
 			component.set(explicit);
 		}
 
-		Region(Keyword key,RegionFactory<?,?> factory) {
-			this(key,factory,null);
+		Region(Keyword key,RegionFactory<?,?> factory,boolean delivered) {
+			this(key,factory,null,delivered);
 		}
 
 		/** The same region of another container, with no child made yet. */
 		Region(Region source) {
 			this(source.key,source.factory,
-				source.component.get() instanceof AKeyedRegions container?container:source.template);
+				source.component.get() instanceof AKeyedRegions container?container:source.template,source.delivered);
 		}
 
-		private Region(Keyword key,RegionFactory<?,?> factory,AKeyedRegions template) {
+		private Region(Keyword key,RegionFactory<?,?> factory,AKeyedRegions template,boolean delivered) {
 			this.key=key;
 			this.factory=factory;
 			this.template=template;
+			this.delivered=delivered;
 		}
 
 		/** Returns the child, making it on this container's cursor at the first need. */
@@ -176,7 +160,7 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 					return AKeyedRegions.this.createContainer();
 				}
 			};
-			ALatticeComponent<?> created=((RegionFactory<ACell,?>)factory).create(BoundaryCursor.over(entries.path(key)));
+			ALatticeComponent<?> created=((RegionFactory<ACell,?>)factory).create(BoundaryCursor.over(entries.entry(key)));
 			Objects.requireNonNull(created,"Region component must not be null");
 			if (template!=null && created instanceof AKeyedRegions container) container.adoptRegions(template);
 			return created;
@@ -215,12 +199,27 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 	 * any domain policy explicitly. This container manages the child: its sync syncs
 	 * it, and a rebound or forked counterpart makes its own with the same factory.
 	 */
-	@SuppressWarnings("unchecked")
 	protected final <V extends ACell,C extends ALatticeComponent<?>> C createRegion(
 			Keyword key,RegionFactory<V,C> factory) {
+		return makeRegion(key,factory,true);
+	}
+
+	/**
+	 * Constructs and registers a child viewing a region that another application on
+	 * the host merges. The child is made, synced, rebound and reconciled as one made
+	 * with {@link #createRegion}, but no incoming value is delivered to it.
+	 */
+	protected final <V extends ACell,C extends ALatticeComponent<?>> C viewRegion(
+			Keyword key,RegionFactory<V,C> factory) {
+		return makeRegion(key,factory,false);
+	}
+
+	@SuppressWarnings("unchecked")
+	private <V extends ACell,C extends ALatticeComponent<?>> C makeRegion(
+			Keyword key,RegionFactory<V,C> factory,boolean delivered) {
 		checkRegistration(key);
 		Objects.requireNonNull(factory,"Region factory must not be null");
-		Region region=new Region(key,factory);
+		Region region=new Region(key,factory,delivered);
 		C child=(C)region.child();
 		checkRegistration(key);
 		registrations.put(key,region);
@@ -239,47 +238,60 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 		if (registrations.containsKey(key)) throw new IllegalArgumentException("Duplicate region: "+key);
 	}
 
-	private Map<Keyword,Region> regions() {
-		Map<Keyword,Region> result=regions;
+	/** Freeze in registration order, keyed by the bytes used for index lookup. */
+	private Map<ABlob,Region> regions() {
+		Map<ABlob,Region> result=regions;
 		if (result==null) {
 			// Registration has finished, so threads that freeze together build equal maps
-			result=Collections.unmodifiableMap(new LinkedHashMap<>(registrations));
+			var byName=new LinkedHashMap<ABlob,Region>();
+			for (Region region:registrations.values()) byName.put(region.key.toBlob(),region);
+			result=Collections.unmodifiableMap(byName);
 			regions=result;
 		}
 		return result;
 	}
 
-	/** Delivers present registered entries, without publishing staged children. */
+	/**
+	 * Delivers present registered entries, without publishing staged children. Each
+	 * region judges its own entry; a value that is not an index changes nothing.
+	 */
 	@Override
-	public Index<Keyword,ACell> merge(Index<Keyword,ACell> incoming) {
+	public Index<Keyword,ACell> merge(ACell incoming) {
+		// Any delivery is a first use, which freezes registration, whatever it carries
 		var selected=regions();
-		if (incoming!=null) {
-			for (var entry:selected.entrySet()) {
-				Keyword key=entry.getKey();
-				if (incoming.containsKey(key)) entry.getValue().child().mergeAt(incoming.get(key));
+		if (incoming instanceof Index<?,?> index) {
+			for (Region region:selected.values()) {
+				if (!region.delivered) continue;
+				var entry=index.getEntry(region.key);
+				if (entry!=null) region.child().mergeAt(entry.getValue());
 			}
 		}
 		return cursor().getOrDefault(null);
 	}
 
-	/** Resolves keys with the same blob comparison as the underlying index. */
+	/** A keyword fits within the index's key limit, so its full bytes identify the region. */
+	private Region regionFor(ACell key) {
+		var selected=regions();
+		if (!(key instanceof ABlobLike<?> blob) || blob.count()>Keyword.MAX_CHARS) return null;
+		return selected.get(blob.toBlob());
+	}
+
 	@SuppressWarnings("unchecked")
 	@Override
 	protected <V extends ACell> ALatticeComponent<V> child(ACell key) {
-		var selected=regions();
-		if (!(key instanceof ABlobLike<?> blob)) return null;
-		for (var entry:selected.entrySet()) {
-			if (entry.getKey().toBlob().equals(blob.toBlob())) return (ALatticeComponent<V>)entry.getValue().child();
-		}
-		return null;
+		Region region=regionFor(key);
+		return region!=null && region.delivered?(ALatticeComponent<V>)region.child():null;
 	}
 
-	/** Routes through registered components only; an unknown path is a no-op. */
+	// Keep the Index return type for callers compiled against the published API.
 	@Override
 	public Index<Keyword,ACell> mergeAt(ACell value,ACell... path) {
-		if (path.length==0) return super.mergeAt(value,path);
-		ALatticeComponent<?> component=child(path[0]);
-		if (component!=null) component.mergeAt(value,Arrays.copyOfRange(path,1,path.length));
+		return super.mergeAt(value,path);
+	}
+
+	/** Leave unregistered paths and regions viewed here to other applications. */
+	@Override
+	protected Index<Keyword,ACell> mergeAtPath(ACell value,ACell... path) {
 		return cursor().getOrDefault(null);
 	}
 
@@ -319,65 +331,34 @@ public abstract class AKeyedRegions extends ALatticeComponent<Index<Keyword,ACel
 		}
 	}
 
+	/** Persists, in registration order, each region this container made from a factory. */
+	@Override
+	protected void persistChildren(Persister persister) throws IOException {
+		for (Region region:regions().values()) {
+			if (region.factory==null) continue;
+			ALatticeComponent<?> made=region.component.get();
+			if (made!=null) made.persist(persister);
+		}
+	}
+
 	/**
-	 * Reconciles this container's working copy with a destination that also changed,
-	 * key by key. A key changed on only one side takes that side's value. A key this
-	 * container does not serve keeps the destination's value. A region it serves that
-	 * both sides changed, even to equal values, is reconciled by the region's component
-	 * ({@link ALatticeComponent#reconcileStored}); a region whose explicit child this
-	 * container cannot make is a conflict.
+	 * A one-sided change takes that side, including removal. When both sides
+	 * changed an unserved key, keep the destination entry. For a served region,
+	 * two removals leave it absent and removal against an edit conflicts.
+	 * Two present entries go to the child's {@link ALatticeComponent#reconcileStored},
+	 * even for equal values. If the child is unavailable, the edits conflict.
 	 */
 	@Override
 	protected Index<Keyword,ACell> reconcile(Index<Keyword,ACell> base,Index<Keyword,ACell> own,Index<Keyword,ACell> other) {
-		Index<Keyword,ACell> result=other;
-		for (Index<Keyword,ACell> side:Arrays.asList(base,own)) {
-			if (side==null) continue;
-			long n=side.count();
-			for (long i=0;i<n;i++) {
-				// Stored keys are whatever blob-like cells arrived, not necessarily Keywords
-				ABlobLike<?> key=((Index<?,?>)side).entryAt(i).getKey();
-				if (side==own && base!=null && base.containsKey(key)) continue; // already seen with base
-				boolean ownHas=has(own,key);
-				ACell ownValue=get(own,key);
-				if (same(ownHas,ownValue,has(base,key),get(base,key))) continue;
-				boolean otherHas=has(other,key);
-				ACell otherValue=get(other,key);
-				if (same(otherHas,otherValue,has(base,key),get(base,key))) {
-					result=put(result,key,ownHas,ownValue);
-				} else {
-					Region region=served(key);
-					if (region!=null) result=put(result,key,true,region.reconcile(get(base,key),ownValue,otherValue));
-				}
-			}
-		}
-		return result;
-	}
-
-	/** Returns the region matching a stored key, by the index's blob comparison, or null. */
-	private Region served(ABlobLike<?> key) {
-		for (Map.Entry<Keyword,Region> entry:regions().entrySet()) {
-			if (entry.getKey().toBlob().equals(key.toBlob())) return entry.getValue();
-		}
-		return null;
-	}
-
-	private static boolean has(Index<Keyword,ACell> index,ACell key) {
-		return (index!=null) && index.containsKey(key);
-	}
-
-	private static ACell get(Index<Keyword,ACell> index,ACell key) {
-		return (index==null)?null:index.get(key);
-	}
-
-	private static boolean same(boolean aHas,ACell a,boolean bHas,ACell b) {
-		return (aHas==bHas) && Utils.equals(a,b);
-	}
-
-	@SuppressWarnings("unchecked")
-	private static Index<Keyword,ACell> put(Index<Keyword,ACell> index,ABlobLike<?> key,boolean present,ACell value) {
-		Index<ABlobLike<?>,ACell> entries=(Index<ABlobLike<?>,ACell>)(Index<?,?>)index;
-		if (present) entries=((entries==null)?Index.<ABlobLike<?>,ACell>none():entries).assoc(key,value);
-		else if (entries!=null) entries=entries.dissoc(key);
-		return (Index<Keyword,ACell>)(Index<?,?>)entries;
+		if (Utils.equals(other,base)) return own;
+		return reconcileEntries(base,own,other,(was,mine,theirs) -> {
+			if (mine==null && theirs==null) return null;
+			var slot=theirs!=null?theirs:mine;
+			// A string or blob may occupy a keyword's slot. Preserve the actual stored key.
+			Region region=regionFor(slot.getKey());
+			if (region==null) return theirs;
+			if (mine==null || theirs==null) throw new MergeConflictException("Region "+region.key+" was removed and edited");
+			return theirs.withValue(region.reconcile(was==null?null:was.getValue(),mine.getValue(),theirs.getValue()));
+		});
 	}
 }

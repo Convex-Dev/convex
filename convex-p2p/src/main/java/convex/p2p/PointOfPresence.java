@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.ECIES;
 import convex.core.cvm.CVMEncoder;
+import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AString;
 import convex.core.data.AVector;
@@ -36,7 +37,6 @@ import convex.core.message.MessageType;
 import convex.node.LatticeConnectionManager;
 import convex.node.LatticePropagator;
 import convex.node.NodeServer;
-import convex.p2p.NodeDirectory.NodeRecord;
 
 /**
  * Bounded end-to-end signed message routing over declared Points of Presence.
@@ -215,8 +215,10 @@ final class PointOfPresence {
 		if (issuedAt>now+MAX_CLOCK_SKEW || expiresAt<=now || expiresAt<=issuedAt
 				|| expiresAt-issuedAt>MAX_TTL || maxHops<1 || maxHops>MAX_HOPS) return null;
 		ACell body=value.get(8);
-		if (privateFlag.booleanValue()
-				&& (!(body instanceof Blob blob) || blob.count()<ECIES.OVERHEAD)) return null;
+		// CAD3 encodes ciphertexts over one chunk as blob trees. Bound the
+		// logical byte length too, since the wire encoding can share chunks.
+		if (privateFlag.booleanValue() && (!(body instanceof ABlob blob)
+				|| blob.count()<ECIES.OVERHEAD || blob.count()>MAX_MESSAGE_SIZE)) return null;
 
 		SignedData<AVector<ACell>> signed=(SignedData<AVector<ACell>>)rawSigned;
 		return new Envelope(signed,rawSigned.getAccountKey(),destination,issuedAt,expiresAt,
@@ -241,7 +243,9 @@ final class PointOfPresence {
 		ACell payload=envelope.body();
 		if (envelope.encrypted()) {
 			try {
-				Blob plaintext=ECIES.decrypt(keyPair,(Blob)payload);
+				ABlob ciphertext=(ABlob)payload;
+				ciphertext.validate();
+				Blob plaintext=ECIES.decrypt(keyPair,ciphertext.toFlatBlob());
 				payload=CVMEncoder.INSTANCE.decodeMultiCell(plaintext);
 			} catch (Exception e) {
 				log.debug("Unable to decrypt private point message from {}: {}",
@@ -271,10 +275,10 @@ final class PointOfPresence {
 			return manager.trySendAuthenticated(destination,message);
 		}
 
-		Map<AccountKey,NodeRecord> peers=directory.records();
+		Map<AccountKey,NodeInfo> peers=directory.records();
 		ArrayList<RouteCandidate> candidates=new ArrayList<>();
 		for (AccountKey candidate:routes) {
-			NodeRecord peer=peers.get(candidate);
+			NodeInfo peer=peers.get(candidate);
 			if (peer==null || !peer.relay()) continue;
 			int distance=distance(candidate,destination,peers,toSet(path),
 				envelope.maxHops()-(int)path.count());
@@ -296,7 +300,7 @@ final class PointOfPresence {
 
 	/** Returns a bounded advertised-graph distance, or a large fallback score. */
 	private static int distance(AccountKey start,AccountKey destination,
-			Map<AccountKey,NodeRecord> peers,Set<AccountKey> blocked,int remainingHops) {
+			Map<AccountKey,NodeInfo> peers,Set<AccountKey> blocked,int remainingHops) {
 		if (remainingHops<1) return Integer.MAX_VALUE;
 		ArrayDeque<RouteCandidate> queue=new ArrayDeque<>();
 		HashSet<AccountKey> visited=new HashSet<>(blocked);
@@ -309,18 +313,18 @@ final class PointOfPresence {
 				if (!visited.add(next)) continue;
 				int nextDistance=current.distance()+1;
 				if (next.equals(destination)) return nextDistance;
-				NodeRecord peer=peers.get(next);
+				NodeInfo peer=peers.get(next);
 				if (peer!=null && peer.relay()) queue.addLast(new RouteCandidate(next,nextDistance));
 			}
 		}
 		return Integer.MAX_VALUE;
 	}
 
-	private static Set<AccountKey> neighbours(AccountKey key,Map<AccountKey,NodeRecord> peers) {
+	private static Set<AccountKey> neighbours(AccountKey key,Map<AccountKey,NodeInfo> peers) {
 		HashSet<AccountKey> result=new HashSet<>();
-		NodeRecord own=peers.get(key);
+		NodeInfo own=peers.get(key);
 		if (own!=null) addAll(result,own.pointsOfPresence());
-		for (NodeRecord peer:peers.values()) {
+		for (NodeInfo peer:peers.values()) {
 			if (contains(peer.pointsOfPresence(),key)) result.add(peer.peerKey());
 		}
 		return result;

@@ -22,6 +22,7 @@ import convex.core.data.Sets;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.lattice.LatticeHost;
 import convex.lattice.LocalLattice;
 import convex.lattice.generic.KeyedLattice;
@@ -54,9 +55,9 @@ public class P2PPolicyTest {
 		assertEquals(3,signatures.get());
 		assertEquals(Strings.create("updated"),app.identity(BOB.getAccountKey()).getIdentity().get(P2PLattice.ID_NAME));
 		// A record placed under another owner's key is refused by the bound owner rule.
-		var before=app.cursor().get();
+		var before=app.value();
 		app.mergeAt(Maps.of(ALICE.getAccountKey(),incoming.get(BOB.getAccountKey())),P2PLattice.KEY_ID);
-		assertSame(before,app.cursor().get());
+		assertSame(before,app.value());
 	}
 
 	/** A node record names the top-level regions its application serves. */
@@ -98,13 +99,14 @@ public class P2PPolicyTest {
 		}
 	}
 
-	/** {@code :regions} must be a set of keywords; any other shape invalidates the record. */
-	@Test void directoryAcceptsOnlyKeywordRegionSets() {
+	/** {@code :regions} names shared regions only. */
+	@Test void directoryAcceptsOnlySharedKeywordRegionSets() {
 		var host=LatticeHost.create();
 		var app=host.addApplication(P2PApplication.connect(P2PLattice.ROOT,host));
 		AHashMap<Keyword,ACell> base=P2PLattice.createNodeInfo(Vectors.empty(),
 			Strings.create("t"),Strings.create("v"),null,100);
-		ACell[] invalid= {Vectors.of(Keywords.P2P),Sets.of(Strings.create("p2p")),Strings.create("p2p")};
+		ACell[] invalid= {Vectors.of(Keywords.P2P),Sets.of(Strings.create("p2p")),Strings.create("p2p"),
+			Sets.of(Keywords.P2P,LocalLattice.KEY_LOCAL)};
 		for (ACell regions:invalid) {
 			app.mergeAt(P2PLattice.createSignedEntry(AKeyPair.generate(),base.assoc(Keywords.REGIONS,regions)),
 				P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
@@ -118,6 +120,23 @@ public class P2PPolicyTest {
 		assertEquals(1,records.size());
 		assertEquals(BOB.getAccountKey(),records.get(0).peerKey());
 		assertEquals(regions,records.get(0).regions());
+	}
+
+	@Test void pointsOfPresenceMayBeOmittedButMalformedUpdatesAreRefused() {
+		var host=LatticeHost.create();
+		var app=host.addApplication(P2PApplication.connect(P2PLattice.ROOT,host));
+		var legacy=P2PLattice.createNodeInfo(Vectors.empty(),null,null,null,100).dissoc(Keywords.POPS);
+		app.mergeAt(P2PLattice.createSignedEntry(BOB,legacy),P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
+		assertTrue(app.directory().refresh().getFirst().pointsOfPresence().isEmpty());
+
+		var newer=legacy.assoc(Keywords.TIMESTAMP,CVMLong.create(101));
+		for (ACell pops:new ACell[] {Sets.of(ALICE.getAccountKey()),Vectors.of(BOB.getAccountKey()),
+				Vectors.of(ALICE.getAccountKey(),ALICE.getAccountKey())}) {
+			var update=P2PLattice.createSignedEntry(BOB,newer.assoc(Keywords.POPS,pops));
+			assertNull(app.directory().claimedOwner(new ACell[]{P2PLattice.KEY_P2P,P2PLattice.KEY_NODES},update));
+			app.mergeAt(update,P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
+			assertEquals(legacy,app.node(BOB.getAccountKey()).getNodeInfo());
+		}
 	}
 
 	@Test void registeredDIDsShareAnOwnerAwareSocialViewAndOneVerifier() {
@@ -135,16 +154,16 @@ public class P2PPolicyTest {
 		var aView=social.user(a);
 		aView.feed().post("Alice");
 		social.user(b).feed().post("Bob");
-		assertEquals(ALICE.getAccountKey(),social.cursor().get().get(a).getAccountKey());
-		assertEquals(BOB.getAccountKey(),social.cursor().get().get(b).getAccountKey());
-		var old=social.cursor().get().get(a);
+		assertEquals(ALICE.getAccountKey(),social.value().get(a).getAccountKey());
+		assertEquals(BOB.getAccountKey(),social.value().get(b).getAccountKey());
+		var old=social.value().get(a);
 		keys.put(a,BOB);
 		app.social(a,BOB);
 		aView.feed().post("rotated");
-		assertEquals(BOB.getAccountKey(),social.cursor().get().get(a).getAccountKey());
-		var before=app.cursor().get();
+		assertEquals(BOB.getAccountKey(),social.value().get(a).getAccountKey());
+		var before=app.value();
 		app.mergeAt(old,Social.KEY_SOCIAL,a);
-		assertSame(before,app.cursor().get());
+		assertSame(before,app.value());
 	}
 
 	@Test void relayPreservesUnknownFieldsAndRechecksCurrentAuthority() {
@@ -158,12 +177,12 @@ public class P2PPolicyTest {
 		var value=convex.core.data.Index.of(convex.core.data.Keyword.intern("future-field"),CVMLong.ONE);
 		var signed=ALICE.signData(value);
 		app.mergeAt(signed,Social.KEY_SOCIAL,did);
-		assertSame(signed,app.cursor().get(Social.KEY_SOCIAL,did));
-		var root=app.cursor().get();
+		assertSame(signed,RT.getIn(app.value(),Social.KEY_SOCIAL,did));
+		var root=app.value();
 		assertEquals(Maps.of(did,signed),app.policy().projectRoot(root).get(Social.KEY_SOCIAL));
 		key.set(BOB.getAccountKey());
 		assertEquals(Maps.empty(),app.policy().projectRoot(root).get(Social.KEY_SOCIAL),
 			"A previously validated signer must not bypass the current authority rule");
-		assertSame(root,app.cursor().get(),"Revocation does not retroactively delete accepted state");
+		assertSame(root,app.value(),"Revocation does not retroactively delete accepted state");
 	}
 }

@@ -41,11 +41,22 @@ filter from the start and refuses a null one. `removePropagator(group)` revokes 
 group's inbound assignments on every listener and closes it without stopping other
 groups.
 
+When groups serve different audiences, use a separate serving store for each.
+`createPropagator(servingStore, groupConfig, filter, policy)` installs the
+projection and access rules before a running node can serve the first request.
+The caller keeps the store open for the lifetime of the group and closes it
+afterwards. A filter controls publication. A reader can also request **any cell
+in the serving store by hash**, including older and acquired cells. Use the
+shared host store only when that disclosure is acceptable.
+
 `LatticeNode` is the standard TCP assembly: the DLFS server, `convex dlfs start` and
 `P2PNode` use it. A host replicated without a listener, such as a Convex DB managed
 instance or the GUI DLFS browser, uses `NodeServer` directly.
 
-The node may configure a primary DID and an authorised key pair with `setIdentity`.
+The node may configure a default transport identity with `setIdentity`.
+Its primary DID names the node for this configuration. Applications on the
+same host can act for [multiple owners](../../convex-core/docs/LATTICE_APPLICATIONS.md#ownership-and-authoring)
+under their own signing policies, even with no transport identity configured.
 The two-argument overload validates `did:key`; other methods require an explicit
 `DIDKeyAuthorizer` backed by authenticated resolver data. The binding is checked
 when configured. New groups prove that key by default; without a configured identity
@@ -72,9 +83,10 @@ port, with its own connection and message limits, for groups reached separately,
 as a trusted or replication port. Any group can be assigned through any listener, and
 a new listener denies every connection until given a selector or handler. It opens
 with the node, or at once if the node is running. The wrapper starts the server before its
-listeners, closes every listener before draining the server, and cleans up a failed
-launch. Closing a listener is final. Neither the node nor its listeners take a lock:
-the node's identity, serving policy and peer methods never wait, and network
+listeners and cleans up a failed launch. At shutdown it stops accepting connections,
+drains the server and then closes the listeners. Closing a listener is final.
+Neither the node nor its listeners take a lock.
+The node's identity, serving policy and peer methods never wait, and network
 callbacks such as a selector may call them. Launch, close, `addListener` and
 creating or removing a group wait for sockets, groups or the host, so the
 application calls them from management code, one after another. The host store
@@ -248,10 +260,10 @@ transport.setSelector(connection -> publicGroup);
 node.launch();
 transport.launch();
 
-// Shutdown (see SHUTDOWN.md): saves, then closes the node, the host and the store
-try (nodeStore; var host = node.getHost(); node) {
-    transport.close();
+// Shutdown (see SHUTDOWN.md): saves, stops accepting, then closes the node, transport, host and store
+try (nodeStore; var host = node.getHost(); transport; node) {
     host.checkpoint();
+    transport.stopAccepting();
 }
 ```
 
@@ -273,15 +285,18 @@ composition gives the node and each group a map of its own.
 
 ## Connection capabilities
 
-Three capabilities remain separate:
+Connection handling has four steps.
 
 1. A physical socket exists.
 2. The application assigns an inbound socket to one publication group.
-3. A remote node proves possession of an expected key, permitting an
-   authenticated outbound route over that socket.
+3. A valid challenge response establishes the remote transport key.
+4. The group may use the verified connection as an outbound route.
+
+Even a compromised node can answer a challenge correctly. Route admission
+never substitutes for [validation on receipt](../../convex-core/docs/LATTICE_APPLICATIONS.md#validation-on-receipt).
 
 Inbound assignment does not authenticate the remote. It only selects which
-bounded endpoint may handle public protocol messages. An unverified connection
+bounded endpoint may handle public protocol messages. By default an unverified connection
 may submit a complete lattice value; it cannot trigger missing-cell acquisition.
 
 An assigned connection can later be upgraded:
@@ -291,10 +306,12 @@ physical inbound socket
         |
         +-- application selector --> one propagator group
         |
-        +-- expected key proves possession for this challenge audience
+        +-- valid challenge response for the expected key and audience
                     |
                     v
-          authenticated outbound route
+          authenticated connection
+                    |
+                    +-- updates allowed or explicit upgrade --> outbound route
 ```
 
 A group holds one upgraded route per key. When another connection proves a key whose
@@ -308,15 +325,16 @@ Manager-owned outbound connections follow their own admission path:
 ```text
 bounded desired-peer intent
         -> dialed socket in limbo
-        -> expected key proves possession
+        -> valid challenge response for the expected key
         -> admitted manager-owned route
 ```
 
 A node known only by its endpoint, named with `connectPeer(URI)`, is challenged for
 no particular key, then again naming the key it proved. The key becomes explicit
-intent at that endpoint, so reconnections challenge for that key. This proves the node holds the key it names, not
-that it is the node the caller meant; over `tls://` the certificate vouches for the
-host name first. A node that cannot be reached or proves no key gets three attempts,
+intent at that endpoint, so reconnections challenge for that key. The caller still
+needs an independent reason to associate the key with the intended node. Over
+`tls://` the certificate vouches for the host name first.
+A node that cannot be reached or proves no key gets three attempts,
 with the usual retry backoff, then the caller's future fails, so a service that needs
 its peers in order to start fails promptly rather than waiting on one that is not
 there.
@@ -377,43 +395,130 @@ so a caller can retry or report the checked failures and warn of anything else. 
 kept peer is retried only on a `PeerConnectionException`, and stops with a warning on
 a fault.
 
-A group can also gossip with nodes that connect to it. With
-`setChallengerAdmission(predicate)`, a node that challenges the group over an inbound
-connection, naming the group's transport key, is challenged back if the predicate
-admits its key, and proving it upgrades the connection. The predicate is how the
-application admits keys, as CAD036 requires. A challenge naming no key, or another
-node's, is answered but admits nothing: it could be a replay of one the challenger
-sent elsewhere. Admission spends the group's bandwidth on the node, bounded by the
-listener's connection limit, and grants no trust in the values it sends.
+A group can challenge a node back when its signed challenge names the group's
+transport key. A challenge naming no key or a different node's key grants
+nothing. The two directions of authentication complete independently. Until
+the remote proves its key, access decisions see an unverified connection.
+The application can also explicitly request an authenticated return route with
+`authenticateInboundRoute`, for example for direct messages.
 
 Zero-trust connectivity is still useful. Public complete values can be checked
 by the application lattice regardless of route authentication. Trust controls
 route capability and partial-data acquisition; it never replaces signed lattice
 authorisation.
 
+## Group access policy
+
+Each group has one `LatticeGroupPolicy`. It can decide to authenticate a reader
+without automatically sending it every update.
+
+| Decision | When it applies |
+| --- | --- |
+| `shouldAuthenticate(claimedKey)` | Whether to challenge an inbound claimant back. The key is still unproved. |
+| `allowsRead(key)` | Each path query and hash request, including requests on connections this node opened. |
+| `allowsUpdates(key)` | Automatic return-route creation after proof and each outgoing root announcement or delta sequence, including its data chunks. |
+| `allowsPush(key)` | Before acquiring or persisting an incoming push and again before merge. |
+
+The last three decisions receive the proved transport key, or `null` for an
+unverified connection. Route eligibility still applies. Permitting updates
+does not grant reads. A replica that needs to fetch missing cells needs read
+access too. Denying reads alone still permits data in allowed broadcasts.
+
+| Starting policy | Challenge back | Read | Send updates to eligible routes | Accept pushes |
+| --- | --- | --- | --- | --- |
+| `DEFAULT` | No | Yes | Yes | Yes |
+| `PUBLIC` | Yes | Yes | Yes | Yes |
+| `READ_ONLY` | No | Yes | Yes | No |
+| `CLOSED` | No | No | No | No |
+| `members(predicate)` | Matching claimants | Proven members | Proven members | Proven members |
+
+Each `with…` method replaces one decision and returns a new policy. For example,
+to let selected nodes read a projected view on demand, configure a transport
+identity and supply a dedicated store and a current set of reader keys.
+
+```java
+var policy = LatticeGroupPolicy.members(readers::contains)
+    .withUpdates(key -> false)
+    .withPush(key -> false);
+var group = network.createPropagator(viewStore, config, projection, policy);
+network.serveAllInbound(group);
+```
+
+The group consults the current rules on existing connections. Callbacks can run
+concurrently and must be quick and non-blocking. A failure denies that operation
+and reports a group failure. A refused read returns `:TRUST`. Replacing the
+policy does not recall queued messages, cancel work already admitted or create
+new routes. To start automatic updates to a previously unupgraded reader,
+reconnect or explicitly upgrade its authenticated connection.
+
+The deprecated `setChallengerAdmission` replaces just the authentication rule.
+`setPolicy` replaces all rules. These decisions govern the standard lattice
+protocol. Application messages and explicit point sends remain the service's
+responsibility. Transport encryption is separate from access policy.
+
+### Who may push
+
+Push admission applies to connections opened by either side. The default allows
+any sender subject to the usual protocol checks and application merge rules.
+
+```java
+// Serve a published view and refuse all pushes.
+publicGroup.setPolicy(LatticeGroupPolicy.READ_ONLY);
+
+// Accept pushes from keys currently authorised for a particular node DID.
+replicaGroup.setPolicy(LatticeGroupPolicy.DEFAULT.withPush(
+    key -> authorizer.safeAuthorises(nodeDID, key)));
+```
+
+A service can supply its own push predicate directly with other rules at their defaults,
+for example `group.setPolicy(expectedKey::equals)`. Use a current authenticated
+`DIDKeyAuthorizer` snapshot for DID checks. Refresh it outside the dispatcher
+when bindings change. The callback must be fast and may run more than once.
+See [CAD043](https://docs.convex.world/docs/cad/did) for node identities.
+
+A policy change applies to existing connections. A refused confirmed push
+returns `:TRUST` and counts towards the group's consecutive rejection limit.
+An optimistic push gets no reply. A callback failure refuses the push, reports
+a local failure through `nextFailure()` and leaves the sender's rejection count
+unchanged. Restore the default with `group.setPolicy(LatticeGroupPolicy.DEFAULT)`.
+
+`READ_ONLY` describes incoming pushes only. Queries, hash requests, outgoing
+updates, explicit pulls and trusted `DATA` staging retain their usual behaviour.
+The policy grants no confidentiality. A group can retain cells already staged
+or acquired when permission changes. Applications still decide which data to
+merge and verify its owners independently of the sender.
+
 ## Inbound pipeline
 
 Once the listener assigns a socket, all work belongs to that group:
 
-1. The Netty event loop offers the message to the group's bounded queue. When the
-   queue is full the connection stops reading until there is room. A reply to
-   one of this node's own requests completes as it arrives and never enters the
-   queue.
+1. The Netty event loop offers the message to the group's bounded queue. A
+   connection stops reading when it reaches its share or the group limit.
+   The dispatcher rotates between connections, preserving each one's order.
+   A reply to one of this node's own requests completes as it arrives and
+   never enters the queue.
 2. The endpoint decodes the message against the group's serving store only when
    the connection is trusted; unverified values must already be complete.
 3. Protocol handlers deal with queries, values, DATA, challenges and application
    extensions.
-4. The complete value is persisted in the group's store.
-5. The endpoint gives only `(path, completeValue)` to `NodeServer`.
+4. The group checks push admission before acquiring missing cells or persisting
+   a pushed value in its serving store.
+5. The endpoint checks the current policy again before giving only
+   `(path, completeValue)` to `NodeServer`.
 6. `NodeServer` hands the value to its host, whose applications take what they
    want from it under their own lattices, then publishes the host root to the
-   node store. Which values are wanted is the applications' decision alone; the
-   propagator group filters only what it serves.
+   node store. The applications decide which values they want.
 7. The node schedules a non-blocking update for every attached group.
+
+After a normal disconnect, already admitted frames still count against the
+group limits until dispatched. The group finishes complete lattice pushes
+and their trusted DATA frames in order, discards queued requests and starts
+no new acquisitions on that socket. The group evicts queued work when it
+closes a faulting connection. See [shutdown](SHUTDOWN.md) for delivery limits.
 
 `DATA` only materialises independently addressable cells in the selected serving
 store. It never merges a lattice root. `DATA_REQUEST` is scoped to the same
-store, so one group cannot expose another group's private or filtered cache.
+store. Groups sharing a store also share its hash-addressable contents.
 A peer may also send `DATA_REQUEST` over a route this node opened to it. The
 connection manager serves at most `maxDataRequests` of those at once, 16 by
 default, off the network thread. One route may hold a quarter of them, and at
@@ -427,6 +532,62 @@ client ingress rather than the event loop ([BACKPRESSURE.md](BACKPRESSURE.md#con
 The correlated response to `LATTICE_VALUE` confirms delivery to the host and
 logical root publication. It does not wait for every propagator group to
 materialise or broadcast its view.
+
+## Replicating a root or a path
+
+[CAD036](https://docs.convex.world/docs/cad/lattice_node) uses the same
+path convention for pulls and pushes. The empty path `[]` addresses the
+root. A path such as `[:mail did]` addresses one subtree. Queries read the
+propagation group's announced view. The receiving application controls what
+it accepts at either scope.
+
+| Operation | How to use it |
+| --- | --- |
+| Pull once | `LatticeTransfer.pullPath(peer, store, path)` acquires the value into a caller-supplied store. `group.pullPath(peer, path)` uses the group's store. `node.pullPath(group, peer, path)` also delivers it to the host, syncs and reads the local result. |
+| Push once | `group.pushPath(peer, path)` or `node.pushPath(group, peer, path)` sends the announced value at the same path. `LatticeTransfer.pushPath(peer, value, path)` sends a caller-supplied value that fits in one message. |
+| Keep a group view current | The propagator broadcasts changes to its projected root and can periodically reannounce it. |
+| Keep one path current | An application can send successive path updates and pull the current value after a gap. A single query does not register a remote subscription or narrow the group's broadcasts. |
+
+For example, a `NodeServer` can pull one mailbox or send its published
+version of that mailbox. Each call stands alone. Use
+`node.pull(group, peer)` and `node.push(group, peer)` for the whole view.
+
+```java
+var local = node.pullPath(group, peer, Mail.KEY_MAIL, did);
+var result = node.pushPath(group, peer, Mail.KEY_MAIL, did);
+```
+
+A push takes one snapshot of the group's latest announced view. Publication is
+asynchronous, so use `group.whenAnnounced(predicate)` if a particular change
+must be visible first. An absent or nil value returns a local `:MISSING` and
+sends nothing. Replicate a deletion using the application's tombstone.
+
+The caller chooses the recipient of an explicit push. It works with automatic
+updates disabled. The receiver still checks `allowsPush` and applies its usual
+merge rules. For a value larger than one message, use a group-managed peer.
+The receiver must have authenticated the sender on that connection and needs
+read access to fetch any missing cells over it. The future completes with the
+result of the confirmed request.
+
+With a plain client and no local node, an application can acquire the complete
+value with `LatticeTransfer.pullPath(peer, store, Mail.KEY_MAIL, did)` and
+choose what to do with it. The future returns null for an absent value and
+fails on refusal. A path selects what to transfer. Use separate group views
+and stores to control what a reader may retrieve.
+
+In [NodeServerTest](../src/test/java/convex/node/NodeServerTest.java),
+`testRepeatedPathPushAndCatchUpPull` sends two updates to one nested path.
+After the connection closes, the source advances again. The receiver pulls
+that path on a new connection and catches up while retaining its own sibling
+value. The application selects the updates explicitly. See also
+[UpgradedInboundRouteBroadcastTest](../src/test/java/convex/node/UpgradedInboundRouteBroadcastTest.java)
+for automatic group broadcasts back to the peer that dialled in.
+
+This replicates current state. Intermediate updates may coalesce. A consumer
+that needs every event requires a data structure that retains them. For
+signed state, replicate the complete signed slot even when the application
+only observes one field. See the proposed
+[interest and observation model](../../convex-core/docs/LATTICE_APPLICATIONS.md#intended-lifecycle-interests-and-observation).
 
 ## Publication pipeline
 
@@ -533,12 +694,50 @@ operations do not introduce runtime group creation or subscription negotiation.
   lasts and never redialled.
 - **pending**: a manager-owned socket exists but admission is incomplete.
 - **assigned**: application policy selected one group for an inbound socket.
-- **trusted**: a live challenge proved possession of the expected transport key, or of
-  the key a node known only by its endpoint named.
+- **trusted**: the route passed a live challenge for the expected transport key
+  or the key presented by a node known only by its endpoint. This term describes
+  [connection capabilities](#connection-capabilities) only.
 - **upgraded**: an assigned inbound socket is also installed as an authenticated
   outbound route.
 - **owner-authorised**: signed application data passed lattice validation; this
   is independent of every transport term above.
+
+## Watching authenticated routes
+
+Each propagation group can expose its authenticated routes as an experimental
+read-only lattice component. It lives in memory for the connection manager's
+lifetime, outside the application root. Nothing in the view is persisted,
+replicated or used to decide which peers to dial.
+
+```java
+var manager = group.getConnectionManager();
+var routes = manager.routes();
+var dirty = new AtomicBoolean(true);
+var watch = routes.watch((before, after) -> dirty.set(true));
+```
+
+Register before the first read. On the consumer thread, clear the flag with
+`dirty.getAndSet(false)` before reading `routes.value()`. Use `routes.snapshot()`
+to keep a fixed view. Close the watch when the consumer stops. Callbacks run
+on the updating thread, so keep them short.
+
+Each key is a node public key. Both flags describe who opened the connection.
+
+```clojure
+{<node-key> {:inbound true :outbound false}}
+```
+
+Here the remote node opened a connection that the group authenticated and
+upgraded. The local node can send over it. Both flags can be true. Keys with
+no authenticated route are absent, even if configured, pending verification
+or listed in discovery.
+
+The first binding samples current routes. While running, the manager updates
+the view on maintenance passes and clears it on shutdown. Changes between
+passes can coalesce. Replacing a socket with the same direction and key
+leaves the view unchanged. Use `getAuthenticatedRouteKeys()` for a fresh
+check and `trySendAuthenticated` for an actual send. A route can disappear
+after any read. Its presence grants no application permissions.
 
 ## Live peer selection
 
@@ -550,7 +749,9 @@ and inbound route upgrades do not depend on it. The independent soft targets
 ambient incumbents, samples replacements, and prioritises the most recently used
 active peers for two minutes. Explicit `connectPeer`/`addPeer` intent survives
 discovery metadata updates and may exceed these targets until `removePeer`, or until
-`releasePeer` withdraws it: that closes the route this node opened, keeps any route
+`releasePeer` withdraws it. A peer named with an address is dialled only there:
+discovery supplies the address only of a peer named by key alone. `releasePeer`
+closes the route this node opened, keeps any route
 the peer opened, and leaves the peer a candidate only if discovery lists it.
 `releasePeer(key, true)` instead keeps a route this node holds to the peer, which
 becomes an ordinary candidate filling an ambient slot like any other route; a peer
@@ -606,7 +807,7 @@ routes never closes listener-owned sockets.
 
 ## Extension rule
 
-Application protocols belong in application wrappers. Use ingress/publication
-filters, the post-merge listener, the extension-message handler and authenticated
+Application protocols belong in application wrappers. Use the group policy,
+publication filter, post-merge listener, extension-message handler and authenticated
 route APIs. Do not add application paths, record parsers, discovery side effects
 or connection policy to `NodeServer`.

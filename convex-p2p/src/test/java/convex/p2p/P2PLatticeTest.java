@@ -26,10 +26,10 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.ALattice;
-import convex.lattice.IndexComponent;
 import convex.lattice.Lattice;
 import convex.lattice.LatticeContext;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.LazyCursor;
 import convex.lattice.cursor.Root;
 import convex.lattice.generic.KeyedLattice;
 import convex.lattice.generic.MaxLattice;
@@ -134,13 +134,19 @@ public class P2PLatticeTest {
 
 	// ===== :id region =====
 
+
+	/** Merges Alice's signed identity into the root's identity region by the identity lattice */
+	private static void mergeIdentity(Root<Index<Keyword,ACell>> root,AHashMap<Keyword,ACell> identity) {
+		LazyCursor.<AHashMap<ACell,SignedData<ACell>>>create(root,P2PLattice.KEY_ID)
+			.updateAndGet(own -> P2PLattice.ID_LATTICE.merge(own,P2PLattice.createSignedIdentity(KP,identity)));
+	}
 	@Test
 	public void testIdentityMergeAndRead() {
 		AHashMap<Keyword, ACell> identity = P2PLattice.createIdentity(
 			Strings.create("alice"), Vectors.of(KEY), null, 1000L);
 
 		Root<Index<Keyword, ACell>> cursor = Cursors.root(P2PLattice.ROOT.zero());
-		new IndexComponent<>(cursor).<AHashMap<ACell,SignedData<ACell>>>path(P2PLattice.KEY_ID).updateAndGet(own -> P2PLattice.ID_LATTICE.merge(own, P2PLattice.createSignedIdentity(KP, identity)));
+		mergeIdentity(cursor, identity);
 
 		AHashMap<ACell, SignedData<ACell>> merged = ownerMap(cursor.get(P2PLattice.KEY_ID));
 
@@ -157,20 +163,67 @@ public class P2PLatticeTest {
 	public void testIdentityLWWByTimestamp() {
 		Root<Index<Keyword, ACell>> cursor = Cursors.root(P2PLattice.ROOT.zero());
 
-		new IndexComponent<>(cursor).<AHashMap<ACell,SignedData<ACell>>>path(P2PLattice.KEY_ID).updateAndGet(own -> P2PLattice.ID_LATTICE.merge(own, P2PLattice.createSignedIdentity(KP,
-			P2PLattice.createIdentity(Strings.create("old"), null, null, 1000L))));
+		mergeIdentity(cursor,
+			P2PLattice.createIdentity(Strings.create("old"), null, null, 1000L));
 
 		// Newer timestamp wins
-		new IndexComponent<>(cursor).<AHashMap<ACell,SignedData<ACell>>>path(P2PLattice.KEY_ID).updateAndGet(own -> P2PLattice.ID_LATTICE.merge(own, P2PLattice.createSignedIdentity(KP,
-			P2PLattice.createIdentity(Strings.create("new"), null, null, 2000L))));
+		mergeIdentity(cursor,
+			P2PLattice.createIdentity(Strings.create("new"), null, null, 2000L));
 
 		// Older timestamp is ignored
-		new IndexComponent<>(cursor).<AHashMap<ACell,SignedData<ACell>>>path(P2PLattice.KEY_ID).updateAndGet(own -> P2PLattice.ID_LATTICE.merge(own, P2PLattice.createSignedIdentity(KP,
-			P2PLattice.createIdentity(Strings.create("stale"), null, null, 500L))));
+		mergeIdentity(cursor,
+			P2PLattice.createIdentity(Strings.create("stale"), null, null, 500L));
 
 		AHashMap<ACell, SignedData<ACell>> merged = ownerMap(cursor.get(P2PLattice.KEY_ID));
 		assertEquals(Strings.create("new"),
 			P2PLattice.getIdentity(merged, KEY).get(P2PLattice.ID_NAME));
+	}
+
+	/** A relay cannot carry the old node association into the principal's new publication. */
+	@Test
+	public void testIdentityMergePreservesWholeSignedPublication() {
+		var relay=new P2PIdentities(new Root<>());
+		var node=AKeyPair.generate().getAccountKey();
+		var old=P2PLattice.createSignedIdentity(KP,
+			P2PLattice.createIdentity(Strings.create("old"),Vectors.of(node),null,1L));
+		var current=P2PLattice.createSignedIdentity(KP,
+			P2PLattice.createIdentity(Strings.create("new"),Vectors.empty(),null,2L));
+
+		relay.merge(old);
+		assertEquals(old.get(KEY),relay.get(KEY));
+		relay.mergeAt(current.get(KEY),KEY);
+		assertEquals(current.get(KEY),relay.get(KEY));
+		relay.merge(old);
+		assertEquals(current.get(KEY),relay.get(KEY));
+		assertEquals(Vectors.empty(),P2PLattice.getIdentityNodes(relay.value(),KEY));
+	}
+
+	@Test
+	public void testTimestampOnlyTombstoneSuppressesReplayWhileRetained() {
+		var relay=new P2PIdentities(new Root<>());
+		var old=P2PLattice.createSignedIdentity(KP,
+			P2PLattice.createIdentity(Strings.create("old"),null,null,1L));
+		relay.merge(old);
+		var withdrawn=KP.signData(Maps.of(Keywords.TIMESTAMP,2L));
+		relay.mergeAt(withdrawn,KEY);
+		assertEquals(withdrawn,relay.get(KEY));
+		relay.merge(old);
+		relay.mergeAt(old.get(KEY),KEY);
+		assertEquals(withdrawn,relay.get(KEY));
+		assertEquals(0,relay.publications().size());
+		assertNull(relay.publication(KEY));
+		assertNull(P2PLattice.getIdentity(relay.value(),KEY).get(P2PLattice.ID_NAME));
+
+		// A replica with no retained version cannot distinguish an old record from a first publication.
+		var fresh=new P2PIdentities(new Root<>());
+		fresh.merge(old);
+		assertEquals(old.get(KEY),fresh.get(KEY));
+
+		var next=P2PLattice.createSignedIdentity(KP,
+			P2PLattice.createIdentity(Strings.create("new"),null,null,3L));
+		relay.merge(next);
+		assertEquals(next.get(KEY),relay.get(KEY));
+		assertEquals(next.get(KEY),relay.publication(KEY).signed());
 	}
 
 	// ===== Reserved :kad region =====
@@ -267,31 +320,30 @@ public class P2PLatticeTest {
 		assertNull(merged.get(Social.KEY_SOCIAL), ":social ignored, not fatal");
 	}
 
-	/**
-	 * Region sets are not a closed set either: an application not bundled here composes
-	 * the same way NODE_ROOT composes social.
-	 */
+	/** Application state under :app coexists with the P2P infrastructure. */
 	@Test
 	public void testApplicationRegionCanBeComposedOnto() {
 		Keyword appKey = Keyword.intern("someapp");
-		KeyedLattice composed = P2PLattice.ROOT.addLattice(appKey, MaxLattice.create());
+		KeyedLattice apps = KeyedLattice.create(appKey, MaxLattice.create());
+		KeyedLattice composed = P2PLattice.ROOT.addLattice(Keywords.APP, apps);
 
 		// P2P regions still resolve at their original paths
 		assertSame(P2PLattice.ROOT.path(Keywords.P2P, Keywords.NODES),
 			composed.path(Keywords.P2P, Keywords.NODES));
 		assertNotNull(composed.path(P2PLattice.KEY_ID));
-		assertNotNull(composed.path(appKey));
+		assertNotNull(composed.path(Keywords.APP, appKey));
 
 		@SuppressWarnings("unchecked")
 		Index<Keyword, ACell> incoming = (Index<Keyword, ACell>) Index.EMPTY
 			.assoc(P2PLattice.KEY_ID, P2PLattice.createSignedIdentity(KP,
 				P2PLattice.createIdentity(Strings.create("erin"), null, null, 1000L)))
-			.assoc(appKey, CVMLong.create(42));
+			.assoc(Keywords.APP, Index.of(appKey, CVMLong.create(42)));
 
 		Index<Keyword, ACell> merged = composed.merge(
 			LatticeContext.EMPTY, composed.zero(), incoming);
 
-		assertEquals(CVMLong.create(42), merged.get(appKey), "App region merges");
+		assertEquals(Index.of(appKey, CVMLong.create(42)), merged.get(Keywords.APP), "App region merges");
+		assertNull(P2PLattice.ROOT.merge(P2PLattice.ROOT.zero(), incoming).get(Keywords.APP));
 		assertEquals(Strings.create("erin"),
 			P2PLattice.getIdentity(ownerMap(merged.get(P2PLattice.KEY_ID)), KEY)
 				.get(P2PLattice.ID_NAME),

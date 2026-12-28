@@ -212,7 +212,7 @@ public class PeerResolver {
 		}
 		if (endpoints.isEmpty()) endpoints=located(keys);
 		if (endpoints.isEmpty()) throw new PeerConnectionException("No address known for peer "+did);
-		return new PeerTarget(label,keys,endpoints);
+		return new PeerTarget(label,keys,endpoints,true);
 	}
 
 	/** Transports this node's records hold for any of the keys. */

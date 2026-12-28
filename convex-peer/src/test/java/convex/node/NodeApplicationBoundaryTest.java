@@ -24,9 +24,10 @@ class NodeApplicationBoundaryTest {
 	private static class App extends ALatticeApplication<ASet<CVMLong>> {
 		private static final SetLattice<CVMLong> LATTICE=SetLattice.create();
 		int preparations;
-		App(LatticeHost<ASet<CVMLong>> host) { super(host.cursor().fork(),host::persist); }
-		@Override public ASet<CVMLong> merge(ASet<CVMLong> other) {
-			return cursor().updateAndGet(own -> LATTICE.merge(own,other));
+		App(LatticeHost<ASet<CVMLong>> host) { super(host.cursor().fork()); }
+		@SuppressWarnings("unchecked")
+		@Override public ASet<CVMLong> merge(ACell other) {
+			return cursor().updateAndGet(own -> LATTICE.merge(own,(ASet<CVMLong>)other));
 		}
 		@Override protected ASet<CVMLong> reconcile(ASet<CVMLong> own,ASet<CVMLong> other) {
 			return LATTICE.merge(own,other);
@@ -44,7 +45,7 @@ class NodeApplicationBoundaryTest {
 			var outcome=node.mergeInbound(new ACell[0],first);
 			assertTrue(outcome.accepted());
 			assertFalse(outcome.changed(),"changed reports published host state, not application drafts");
-			assertEquals(first,app.cursor().get());
+			assertEquals(first,app.value());
 			assertEquals(0,app.preparations);
 			assertEquals(lattice.zero(),store.getRootData());
 			app.sync();
@@ -53,7 +54,7 @@ class NodeApplicationBoundaryTest {
 			var published=node.getLocalValue();
 			assertEquals(published,store.getRootData());
 			node.mergeInbound(new ACell[0],Sets.of(CVMLong.TWO));
-			assertEquals(Sets.of(CVMLong.ONE,CVMLong.TWO),app.cursor().get());
+			assertEquals(Sets.of(CVMLong.ONE,CVMLong.TWO),app.value());
 			node.close();
 			assertEquals(published,store.getRootData());
 			assertEquals(1,app.preparations);

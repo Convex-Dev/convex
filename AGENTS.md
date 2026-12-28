@@ -7,19 +7,22 @@ Contributor conventions (terminology, immutable data, security mindset) are in
 ## Build and verify
 
 Maven multi-module project with the checked-in wrapper (`./mvnw`; `.\mvnw.cmd` in
-PowerShell). Builds on Java 21+ (CI: JDK 21 and 25; release and Docker: JDK 25) and
+PowerShell). Builds on Java 21+ (CI: JDK 21 and 25; release: JDK 25; Docker: JDK 27) and
 targets Java 21 bytecode. [BUILD.md](BUILD.md) covers builds, test setup, CI and
 releases.
 
 - One module: `./mvnw -B -T1C test -pl <module> -am`.
 - Cross-module, build-system, protocol or release changes: the full
-  `./mvnw -B clean verify`.
+  `./mvnw -B '-Dconvex.test.extended=true' clean verify`. Plain `clean verify`
+  runs the everyday suite. Check both modes when changing test selection.
 - Docs and comments: check the diff.
 
 ## Branches and commits
 
 - Commit tested work directly to `develop`, the active branch; no feature branch
-  unless asked. `master` is the release branch.
+  unless asked. `qa` tests promoted candidates. Release the tested development
+  commit on `master` as described in [BUILD.md](BUILD.md#release-process).
+  Pushes, QA promotion and releases need separate authorisation.
 - Pushes go in occasional batches: don't push each commit, and don't ask about
   pushing. `origin` is the only remote.
 - `develop` has no branch protection or required checks, by choice; don't propose
@@ -60,6 +63,8 @@ methods) live only in code comments. Each module also has a README.
 
 ## Design rules
 
+- Use the [lattice design principles](convex-core/docs/LATTICE_APPLICATIONS.md#design-principles)
+  when designing and reviewing lattice components, applications and networking.
 - Protocol version 1 is the target: write and test against v1 semantics. Before
   changing CVM behaviour, read the `protocol-versions` skill.
 - Changes to core data and encoding code (`Index`, `CAD3Encoder`, `Format`, `Ref`,

@@ -6,6 +6,9 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -22,6 +25,7 @@ import convex.core.data.Vectors;
 import convex.core.lang.RT;
 import convex.core.util.JSON;
 import convex.auth.did.DID;
+import convex.auth.did.DIDVerifier;
 import convex.auth.jwt.JWT;
 import convex.auth.ucan.Capability;
 import convex.auth.ucan.UCAN;
@@ -295,7 +299,11 @@ public class AuthTest {
 	 * Make an MCP tools/call request, optionally with a bearer token.
 	 */
 	private AMap<AString, ACell> mcpToolCall(String toolName, AMap<AString, ACell> arguments, String token) throws Exception {
-		String mcpURL = "http://localhost:" + server.getPort() + "/mcp";
+		return mcpToolCall(server, toolName, arguments, token);
+	}
+
+	private AMap<AString, ACell> mcpToolCall(DLFSServer target, String toolName, AMap<AString, ACell> arguments, String token) throws Exception {
+		String mcpURL = "http://localhost:" + target.getPort() + "/mcp";
 		AMap<AString, ACell> request = Maps.of(
 			"jsonrpc", "2.0",
 			"method", "tools/call",
@@ -436,6 +444,28 @@ public class AuthTest {
 
 	private String aliceJWT() {
 		return createSelfIssuedJWT(clientKeyPair, 3600);
+	}
+
+	/** A server checks UCAN signatures with the DID verifier it was given. */
+	@Test
+	void testUcanVerifiedByConfiguredVerifier() throws Exception {
+		List<AString> issuers = Collections.synchronizedList(new ArrayList<>());
+		DIDVerifier refusing = (did, message, signature) -> {
+			issuers.add(did);
+			return false;
+		};
+		try (DLFSServer refusingServer = DLFSServer.createEphemeralWithAudience(serverKeyPair).setDIDVerifier(refusing)) {
+			refusingServer.start(0);
+			String aliceDID = getDID(clientKeyPair);
+			refusingServer.getDriveManager().createDrive(aliceDID, "ucan-verifier");
+			AString ucan = createDlfsUcanJWT(clientKeyPair, bobKeyPair, "ucan-verifier", null, "crud/read", 3600);
+
+			AMap<AString, ACell> result = mcpToolCall(refusingServer, "dlfs_list",
+				Maps.of("drive", "ucan-verifier", "ucans", Vectors.of(ucan)), bobJWT());
+			String json = JSON.print(result).toString();
+			assertTrue(json.contains("Drive not found"), "A UCAN the verifier refuses grants nothing: " + json);
+			assertTrue(issuers.contains(Strings.create(aliceDID)), "The configured verifier checks the issuer");
+		}
 	}
 
 	// --- Happy path ---

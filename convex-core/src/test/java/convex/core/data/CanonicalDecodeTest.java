@@ -16,8 +16,12 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import convex.core.ErrorCodes;
 import convex.core.Result;
@@ -44,16 +48,17 @@ import convex.test.Samples;
  * as its encoding, and an inline cell's encoding length is the bytes it consumed.
  *
  * Seeds are every cell of the committed genesis, Belief and DLFS snapshots plus fixed
- * sample values. Each seed, its mutations and every short byte string are checked with
- * the CVM and the plain CAD3 decoder.
+ * sample values. Both decoders check all seeds. Everyday runs mutate the shortest and
+ * longest samples per class. Extended runs cover the full mutation corpus.
  */
 public class CanonicalDecodeTest {
 
 	private static final AStore STORE = new MemoryStore();
 	private static final CAD3Encoder[] ENCODERS = { new CVMEncoder(STORE), new CAD3Encoder(STORE) };
 
+	private static final boolean EXTENDED = Boolean.getBoolean("convex.test.extended");
 	/** Seeds per decoded class taken for mutation, spread over that class's encoding lengths */
-	private static final int SEEDS_PER_CLASS = 16;
+	private static final int SEEDS_PER_CLASS = EXTENDED ? 16 : 2;
 	/** Leading bytes mutated exhaustively: tags, counts and the first fields */
 	private static final int HEADER_POSITIONS = 8;
 	private static final int RANDOM_MUTANTS_PER_SEED = 200;
@@ -74,6 +79,10 @@ public class CanonicalDecodeTest {
 	@Test
 	public void testSeedsRoundTrip() throws BadFormatException {
 		assertFalse(ALL_SEEDS.isEmpty());
+		// These samples enter the corpus only as children of a vector.
+		for (ACell ch : new ACell[] { Samples.CHAR_UTF_1, Samples.CHAR_UTF_2, Samples.CHAR_UTF_3, Samples.CHAR_UTF_4 }) {
+			assertTrue(ALL_SEEDS.contains(Cells.encode(ch)), "Missing embedded character seed");
+		}
 		for (CAD3Encoder enc : ENCODERS) {
 			for (Blob seed : ALL_SEEDS) {
 				// A valid encoding must decode, as well as re-encode identically
@@ -85,29 +94,34 @@ public class CanonicalDecodeTest {
 		}
 	}
 
-	@Test
-	public void testHeaderMutations() {
+	/** Each seed is independent; let JUnit share the exhaustive work across its workers. */
+	static Stream<Blob> mutationSeeds() {
+		return MUTATION_SEEDS.stream();
+	}
+
+	@ParameterizedTest(name="header mutations for seed {index}")
+	@MethodSource("mutationSeeds")
+	public void testHeaderMutations(Blob seed) {
 		for (CAD3Encoder enc : ENCODERS) {
-			for (Blob seed : MUTATION_SEEDS) {
-				byte[] orig = seed.getBytes();
-				int lim = Math.min(HEADER_POSITIONS, orig.length);
-				for (int p = 0; p < lim; p++) {
-					for (int v = 0; v < 256; v++) {
-						if ((byte) v == orig[p]) continue;
-						byte[] bs = orig.clone();
-						bs[p] = (byte) v;
-						checkCanonical(enc, bs);
-					}
-					// Padding and truncation of VLQ counts and integers
-					checkCanonical(enc, insert(orig, p, (byte) 0x80));
-					checkCanonical(enc, insert(orig, p, (byte) 0x00));
-					checkCanonical(enc, delete(orig, p));
+			byte[] orig = seed.getBytes();
+			int lim = Math.min(HEADER_POSITIONS, orig.length);
+			for (int p = 0; p < lim; p++) {
+				for (int v = 0; v < 256; v++) {
+					if ((byte) v == orig[p]) continue;
+					byte[] bs = orig.clone();
+					bs[p] = (byte) v;
+					checkCanonical(enc, bs);
 				}
+				// Padding and truncation of VLQ counts and integers
+				checkCanonical(enc, insert(orig, p, (byte) 0x80));
+				checkCanonical(enc, insert(orig, p, (byte) 0x00));
+				checkCanonical(enc, delete(orig, p));
 			}
 		}
 	}
 
 	@Test
+	@EnabledIfSystemProperty(named="convex.test.extended", matches="true")
 	public void testRandomMutations() {
 		for (CAD3Encoder enc : ENCODERS) {
 			Random r = new Random(99);
@@ -135,6 +149,7 @@ public class CanonicalDecodeTest {
 			for (int v = 0; v < 256; v++) {
 				checkCanonical(enc, new byte[] { (byte) v });
 			}
+			if (!EXTENDED) continue;
 			for (int v = 0; v < 65536; v++) {
 				checkCanonical(enc, new byte[] { (byte) (v >>> 8), (byte) v });
 			}
@@ -197,7 +212,7 @@ public class CanonicalDecodeTest {
 		Result[] results = { Result.create(CVMLong.ONE, Samples.INT_VECTOR_10), Result.error(ErrorCodes.FUNDS, Samples.RUSSIAN_STRING) };
 		roots.add(BlockResult.create((State) roots.get(0), results));
 
-		// Every cell reachable through direct refs, once per encoding
+		// Every cell reachable through direct or embedded refs, once per encoding
 		Map<Blob, ACell> cells = new LinkedHashMap<>();
 		Set<ACell> seen = Collections.newSetFromMap(new IdentityHashMap<>());
 		for (ACell root : roots) collect(root, cells, seen);
@@ -227,7 +242,9 @@ public class CanonicalDecodeTest {
 		int n = c.getRefCount();
 		for (int i = 0; i < n; i++) {
 			Ref<ACell> ref = c.getRef(i);
-			if (ref.isDirect()) collect(ref.getValue(), out, seen);
+			// Another test may have persisted a shared sample, giving even an
+			// inline child a soft ref. Its bytes are still part of the parent.
+			if (ref.isDirect() || ref.isEmbedded()) collect(ref.getValue(), out, seen);
 		}
 	}
 

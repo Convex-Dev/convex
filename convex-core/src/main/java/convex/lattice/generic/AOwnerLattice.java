@@ -10,6 +10,7 @@ import convex.core.data.AccountKey;
 import convex.core.data.SignedData;
 import convex.core.util.MergeFunction;
 import convex.lattice.ALattice;
+import convex.lattice.PayloadMerge;
 
 /**
  * Shared machinery for maps of owner identities to signed values: a union of owners
@@ -35,7 +36,13 @@ public abstract class AOwnerLattice<K extends ACell, V extends ACell,
 	/** Creates a lattice with an explicit owner verification rule. */
 	protected AOwnerLattice(ALattice<V> valueLattice,
 			BiPredicate<? super K, ? super AccountKey> ownerVerifier) {
-		this.signedLattice=SignedLattice.create(Objects.requireNonNull(valueLattice));
+		this((PayloadMerge<V>)valueLattice,ownerVerifier);
+	}
+
+	/** A signed collection needs only admission and delivery for the payload. */
+	protected AOwnerLattice(PayloadMerge<V> payload,
+			BiPredicate<? super K, ? super AccountKey> ownerVerifier) {
+		this.signedLattice=SignedLattice.create(payload);
 		this.ownerVerifier=Objects.requireNonNull(ownerVerifier);
 	}
 
@@ -80,11 +87,14 @@ public abstract class AOwnerLattice<K extends ACell, V extends ACell,
 			:signedLattice.withOwner(owner,this::verifyOwner);
 	}
 
+	/** The admission and delivery functions shared by all owner slots. */
+	public PayloadMerge<V> payloadMerge() { return signedLattice.payloadMerge(); }
+
 	/**
-	 * Returns the lattice of the unsigned value inside every owner's envelope: the
-	 * merge a component passes when forking a cursor over one owner's value.
+	 * Returns the lattice supplied by a lattice-based caller.
 	 *
 	 * @return Value lattice shared by all owner slots
+	 * @throws UnsupportedOperationException If the payload has no lattice
 	 */
 	public ALattice<V> getValueLattice() {
 		return signedLattice.getValueLattice();

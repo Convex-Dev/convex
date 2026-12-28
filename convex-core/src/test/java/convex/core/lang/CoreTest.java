@@ -95,7 +95,6 @@ import convex.core.data.prim.CVMLong;
 import convex.core.exceptions.BadFormatException;
 import convex.core.exceptions.BadSignatureException;
 import convex.core.exceptions.InvalidDataException;
-import convex.core.init.BaseTest;
 import convex.core.init.Init;
 import convex.core.init.InitTest;
 import convex.core.lang.impl.AClosure;
@@ -3198,7 +3197,7 @@ public abstract class CoreTest extends ACVMTest {
 		assertFalse(evalB(ctx,"(actor? [ctr])"));
 		assertFalse(evalB(ctx,"(actor? 'ctr)"));
 
-		// non-existant account is not an actor
+		// non-existent account is not an actor
 		assertFalse(evalB(ctx,"(actor? (address 99999999))"));
 		assertFalse(evalB(ctx,"(actor? #4512)"));
 		assertFalse(evalB(ctx,"(actor? -1234)"));

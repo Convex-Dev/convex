@@ -176,10 +176,7 @@ public class DLFSProvider extends FileSystemProvider {
 		if (!(path2 instanceof DLPath second) || second.getFileSystem().provider()!=this) return false;
 		second.getFileSystem().checkOpen();
 		if (first.equals(second)) return true;
-		first.getFileSystem().checkAccess(first);
-		second.getFileSystem().checkAccess(second);
-		return first.getFileSystem().isSameDrive(second.getFileSystem())
-			&& first.toAbsolutePath().normalize().toString().equals(second.toAbsolutePath().normalize().toString());
+		return first.getFileSystem().isSameFile(first,second);
 	}
 
 	@Override
@@ -196,12 +193,17 @@ public class DLFSProvider extends FileSystemProvider {
 	@Override
 	public void checkAccess(Path path, AccessMode... modes) throws IOException {
 		DLPath dlp=DLFS.checkPath(path);
-        dlp.getFileSystem().checkAccess(dlp);
+		dlp.getFileSystem().checkAccess(dlp);
+		if (dlp.getFileSystem().isReadOnly()) {
+			for (AccessMode mode:modes) {
+				if (mode==AccessMode.WRITE) throw new java.nio.file.AccessDeniedException(path.toString());
+			}
+		}
 	}
 
 	@Override
 	public <V extends FileAttributeView> V getFileAttributeView(Path path, Class<V> type, LinkOption... options) {
-		DLPath file=checkProviderPath(path).toAbsolutePath().normalize();
+		DLPath file=checkProviderPath(path).absoluteNormal();
 		checkLinkOptions(options);
 		Objects.requireNonNull(type);
 		if (type==BasicFileAttributeView.class) return type.cast(new BasicFileAttributeView() {
@@ -227,7 +229,7 @@ public class DLFSProvider extends FileSystemProvider {
 		Objects.requireNonNull(type);
 		checkLinkOptions(options);
 		if (type==BasicFileAttributes.class) {
-			DLPath dlp=checkProviderPath(path).toAbsolutePath().normalize();
+			DLPath dlp=checkProviderPath(path).absoluteNormal();
 			return (A) dlp.getFileSystem().getFileAttributes(dlp);
 		} else {
 			throw new UnsupportedOperationException("No support of attributes type: "+type);

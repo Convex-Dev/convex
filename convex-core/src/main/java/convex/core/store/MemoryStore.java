@@ -1,6 +1,7 @@
 package convex.core.store;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
@@ -14,7 +15,6 @@ import convex.core.data.Format;
 import convex.core.data.Hash;
 import convex.core.data.Ref;
 import convex.core.data.RefDirect;
-import convex.core.data.Refs;
 import convex.core.exceptions.BadFormatException;
 import convex.core.exceptions.MissingDataException;
 
@@ -39,8 +39,8 @@ public class MemoryStore extends AStore {
 	 */
 	private final ConcurrentHashMap<Hash, Ref<ACell>> hashRefs = new ConcurrentHashMap<>();
 
-	// Set and read on different peer threads
-	private volatile ACell rootData;
+	// Publish only after the entire tree is available to readers in hashRefs.
+	private volatile Hash rootHash;
 
 	@Override
 	@SuppressWarnings("unchecked")
@@ -203,24 +203,25 @@ public class MemoryStore extends AStore {
 
 	@Override
 	public Hash getRootHash() throws IOException {
-		if (rootData==null) return null;
-		return rootData.getHash();
-	}
-	
-	@SuppressWarnings("unchecked")
-	@Override
-	public <T extends ACell> T getRootData() throws IOException {
-		return (T) rootData;
+		return rootHash;
 	}
 
 	/**
-	 * Sets the root data, held in memory. Unlike {@link AStore#setRootData}, this
-	 * does not persist the root's tree in this store.
+	 * Persists the tree before replacing the root. Previously stored entries
+	 * remain in memory until the store is closed.
+	 * @throws MissingDataException if the tree is incomplete
 	 */
 	@Override
 	public <T extends ACell> Ref<T> setRootData(T data) {
-		rootData=data;
-		return Ref.get(data);
+		Ref<T> ref=storeTopRef(Ref.get(data),Ref.PERSISTED,null);
+		// Partial writes are useful during acquisition but cannot become roots.
+		if (!ref.isPersisted()) {
+			HashSet<Hash> missing=new HashSet<>();
+			ref.findMissing(missing,1);
+			throw new MissingDataException(this,missing.isEmpty()?ref.getHash():missing.iterator().next());
+		}
+		rootHash=ref.getHash();
+		return ref;
 	}
 
 	@Override
@@ -230,8 +231,8 @@ public class MemoryStore extends AStore {
 
 	@Override
 	public void close() {
+		rootHash=null;
 		hashRefs.clear();
-		rootData=null;
 	}
 
 	@Override

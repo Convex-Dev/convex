@@ -26,8 +26,9 @@ class ApplicationLifecycleTest {
 
 	private static class Values extends ALatticeComponent<ASet<CVMLong>> {
 		Values(AForkableCursor<ASet<CVMLong>> cursor) { super(cursor); }
-		@Override public ASet<CVMLong> merge(ASet<CVMLong> incoming) {
-			return cursor().updateAndGet(own -> union(own,incoming));
+		@SuppressWarnings("unchecked")
+		@Override public ASet<CVMLong> merge(ACell incoming) {
+			return cursor().updateAndGet(own -> union(own,(ASet<CVMLong>)incoming));
 		}
 		@Override protected ASet<CVMLong> reconcile(ASet<CVMLong> own,ASet<CVMLong> other) {
 			return union(own,other);
@@ -80,7 +81,7 @@ class ApplicationLifecycleTest {
 	/** Children publish into a staged application before its own boundary becomes visible. */
 	@Test void childFailureDefersApplicationPublicationAndCanRetry() {
 		var host=LatticeHost.<ASet<CVMLong>>create(Sets.empty(),null);
-		var app=new ALatticeApplication<ASet<CVMLong>>(host.cursor().fork(),host::persist) {
+		var app=new ALatticeApplication<ASet<CVMLong>>(host.cursor().fork()) {
 			final Values child=new Values(cursor().fork());
 			boolean fail=true;
 			@Override protected void beforeSync() { child.merge(Sets.of(1)); }
@@ -89,7 +90,7 @@ class ApplicationLifecycleTest {
 				assertTrue(host.cursor().get().isEmpty());
 				if (fail) throw new IllegalStateException("later child failed");
 			}
-			@Override public ASet<CVMLong> merge(ASet<CVMLong> incoming) { return child.merge(incoming); }
+			@Override public ASet<CVMLong> merge(ACell incoming) { return child.merge(incoming); }
 			@Override protected ASet<CVMLong> reconcile(ASet<CVMLong> own,ASet<CVMLong> other) {
 				return union(own,other);
 			}
@@ -108,9 +109,10 @@ class ApplicationLifecycleTest {
 		var ready=new CountDownLatch(2);
 		var publish=new CountDownLatch(1);
 		class App extends ALatticeApplication<ASet<CVMLong>> {
-			App() { super(host.cursor().fork(),host::persist); }
-			@Override public ASet<CVMLong> merge(ASet<CVMLong> incoming) {
-				return cursor().updateAndGet(own -> union(own,incoming));
+			App() { super(host.cursor().fork()); }
+			@SuppressWarnings("unchecked")
+			@Override public ASet<CVMLong> merge(ACell incoming) {
+				return cursor().updateAndGet(own -> union(own,(ASet<CVMLong>)incoming));
 			}
 			@Override protected ASet<CVMLong> reconcile(ASet<CVMLong> own,ASet<CVMLong> other) {
 				return union(own,other);

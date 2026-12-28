@@ -24,15 +24,16 @@ import convex.core.data.Sets;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
-import convex.lattice.ALatticeComponent;
 import convex.lattice.LatticeComponent;
 import convex.lattice.IndexComponent;
 import convex.lattice.LatticeHost;
 import convex.lattice.SingleRegion;
-import convex.lattice.Timestamped;
+import convex.lattice.ATimestampedComponent;
 import convex.lattice.TransactionalComponent;
+import convex.lattice.cursor.Root;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.generic.IndexLattice;
+import convex.test.lattice.ComponentChecks;
 
 /**
  * A task board with stable IDs and independently ordered task records:
@@ -51,7 +52,7 @@ import convex.lattice.generic.IndexLattice;
  * IDs must be unique across the writers of a board; the test IDs are fixtures.</p>
  *
  * <p>The clock is an explicit capability shared by rebound transaction views.
- * {@link Timestamped} handles local stamping and supplies the payload ordering to
+ * {@link ATimestampedComponent} handles local stamping and supplies the payload ordering to
  * the board's index lattice. This example has no signing policy.</p>
  */
 class TaskBoardApplicationTest {
@@ -59,7 +60,7 @@ class TaskBoardApplicationTest {
 	private static final Keyword TITLE=Keyword.intern("title");
 	private static final Keyword DONE=Keyword.intern("done");
 	private static final IndexLattice<ABlobLike<?>,AHashMap<Keyword,ACell>> BOARD_LATTICE=
-		IndexLattice.create(Timestamped.lattice());
+		IndexLattice.create(ATimestampedComponent.lattice());
 
 	/** Makes the board over a working copy of its region, which the application's sync publishes. */
 	static final class TaskBoardApp extends SingleRegion<Board> {
@@ -78,14 +79,14 @@ class TaskBoardApplicationTest {
 	static final class Board extends LatticeComponent<Index<ABlobLike<?>,AHashMap<Keyword,ACell>>>
 			implements TransactionalComponent<Index<ABlobLike<?>,AHashMap<Keyword,ACell>>,Board> {
 		private final Supplier<CVMLong> getTimestamp;
-		private final IndexComponent<ABlobLike<?>,AHashMap<Keyword,ACell>> tasks;
+		private final Tasks tasks;
 
 
 		// Rebinding shares the supplied draft directly and retains the clock, not the source board.
 		Board(AForkableCursor<Index<ABlobLike<?>,AHashMap<Keyword,ACell>>> cursor,Supplier<CVMLong> getTimestamp) {
 			super(BOARD_LATTICE,cursor);
 			this.getTimestamp=getTimestamp;
-			tasks=new IndexComponent<>(cursor);
+			tasks=new Tasks(cursor,getTimestamp);
 		}
 
 		@Override public Board rebind(AForkableCursor<Index<ABlobLike<?>,AHashMap<Keyword,ACell>>> cursor) {
@@ -94,7 +95,7 @@ class TaskBoardApplicationTest {
 		@Override public Board fork() { return rebind(storage.fork()); }
 
 		Task task(String id) {
-			return new Task(tasks.path(Strings.create(id)),getTimestamp);
+			return tasks.task(id);
 		}
 
 		void plan(String id,String title) { task(id).create(title); }
@@ -111,10 +112,20 @@ class TaskBoardApplicationTest {
 		}
 	}
 
+	/** The board's tasks by ID, each made on its entry, which refuses a board that is not an index. */
+	static final class Tasks extends IndexComponent<ABlobLike<?>,AHashMap<Keyword,ACell>> {
+		private final Supplier<CVMLong> getTimestamp;
+		Tasks(AForkableCursor<Index<ABlobLike<?>,AHashMap<Keyword,ACell>>> cursor,Supplier<CVMLong> getTimestamp) {
+			super(cursor);
+			this.getTimestamp=getTimestamp;
+		}
+		Task task(String id) { return new Task(entry(Strings.create(id)),getTimestamp); }
+	}
+
 	/** Local operations on one timestamped record; no extra fork or publication step. */
-	static final class Task extends ALatticeComponent<AHashMap<Keyword,ACell>> {
+	static final class Task extends ATimestampedComponent<AHashMap<Keyword,ACell>> {
 		Task(AForkableCursor<AHashMap<Keyword,ACell>> storage,Supplier<CVMLong> getTimestamp) {
-			super(Timestamped.create(storage.withDefault(Maps.empty()),getTimestamp).cursor());
+			super(storage,Maps.empty(),getTimestamp);
 		}
 
 		boolean isCreated() { return cursor().get().containsKey(TITLE); }
@@ -141,13 +152,26 @@ class TaskBoardApplicationTest {
 	}
 
 	/** Completion does not require interpreting a remote title or unrelated fields. */
+	@Test void boardKeepsTheComponentMergeRules() {
+		var board=new Board(new Root<>(),() -> CVMLong.create(50));
+		var t1=Strings.create("t1");
+		var t2=Strings.create("t2");
+		assertNull(ComponentChecks.checkCommutingDeliveries(board,
+			Index.of(t1,Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("one")),t2,Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("two"))),
+			Index.of(t1,Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(6),TITLE,Strings.create("one, renamed")))));
+		// Two versions of a task at one timestamp tie: the held version stays
+		assertNull(ComponentChecks.checkDeliveries(board,
+			Index.of(t1,Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("one"))),
+			Index.of(t1,Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.create(5),TITLE,Strings.create("other")))));
+	}
+
 	@Test void taskOperationsPreserveUnfamiliarFields() {
 		var board=new TaskBoardApp(LatticeHost.create(),() -> CVMLong.TWO).board();
 		assertNull(board.pending());
 		var title=Maps.of("text","A structured title","language","en");
 		var extra=Maps.of("version",2);
 		var extension=Keyword.intern("future-field");
-		AHashMap<Keyword,ACell> record=Maps.of(Timestamped.TIMESTAMP,CVMLong.ONE,
+		AHashMap<Keyword,ACell> record=Maps.of(ATimestampedComponent.TIMESTAMP,CVMLong.ONE,
 			TITLE,title,DONE,Strings.create("waiting"),extension,extra);
 		var remoteId=Blob.fromHex("abcd");
 		board.merge(Index.of(Strings.create("remote"),record,remoteId,record));
@@ -155,16 +179,16 @@ class TaskBoardApplicationTest {
 		assertSame(title,task.title());
 		assertFalse(task.isDone());
 		assertTrue(board.pending().contains(remoteId));
-		board.mergeAt(record.assoc(Timestamped.TIMESTAMP,CVMLong.TWO),remoteId);
-		assertEquals(CVMLong.TWO,board.cursor().get().get(remoteId).get(Timestamped.TIMESTAMP));
+		board.mergeAt(record.assoc(ATimestampedComponent.TIMESTAMP,CVMLong.TWO),remoteId);
+		assertEquals(CVMLong.TWO,board.value().get(remoteId).get(ATimestampedComponent.TIMESTAMP));
 		task.complete();
 		assertTrue(task.isDone());
 		assertSame(title,task.title());
-		assertSame(extra,task.cursor().get().get(extension));
+		assertSame(extra,task.value().get(extension));
 		assertEquals(Sets.of(remoteId),board.pending());
 		task.rename("Local title"); // An explicit replacement changes only this field and its timestamp.
 		assertEquals(Strings.create("Local title"),task.title());
-		assertSame(extra,task.cursor().get().get(extension));
+		assertSame(extra,task.value().get(extension));
 	}
 
 	/** Readers see the old board until commit; the async continuation publishes only after commit. */
@@ -189,7 +213,7 @@ class TaskBoardApplicationTest {
 		// The future signals commit and publication; the timeout only bounds test failure.
 		board.executeAsync(draft -> draft.task("review").complete())
 			.thenRun(app::sync).get(10,TimeUnit.SECONDS);
-		assertEquals(board.cursor().get(),host.cursor().get().get(BOARD));
+		assertEquals(board.value(),host.cursor().get().get(BOARD));
 		assertTrue(board.pending().isEmpty());
 	}
 
@@ -223,20 +247,20 @@ class TaskBoardApplicationTest {
 		assertEquals(Sets.of("publish","other"),board.pending());
 		assertTrue(host.cursor().get().isEmpty());
 		app.sync();
-		assertEquals(board.cursor().get(),host.cursor().get().get(BOARD));
+		assertEquals(board.value(),host.cursor().get().get(BOARD));
 	}
 
 	/** Failure after changing two task records must leak neither change into the live board. */
 	@Test void abandonedPlanLeavesTheBoardUnchanged() {
 		var board=new TaskBoardApp(LatticeHost.create(),() -> CVMLong.ONE).board();
 		board.plan("review","Review");
-		var before=board.cursor().get();
+		var before=board.value();
 		assertThrows(IllegalStateException.class,() -> board.execute(draft -> {
 			draft.plan("publish","Publish");
 			draft.task("review").complete();
 			throw new IllegalStateException("Review not approved");
 		}));
-		assertSame(before,board.cursor().get());
+		assertSame(before,board.value());
 		assertEquals(Sets.of("review"),board.pending());
 		assertFalse(board.task("publish").isCreated());
 	}
@@ -257,11 +281,11 @@ class TaskBoardApplicationTest {
 		assertEquals(Sets.of("first","second"),board.pending());
 		assertEquals(Strings.create("Review revised draft"),board.task("first").title());
 		assertEquals(Strings.create("Review"),board.task("second").title());
-		var before=board.cursor().get();
+		var before=board.value();
 		assertThrows(IllegalStateException.class,() -> board.plan("first","Replacement"));
 		clock.set(CVMLong.create(4));
 		first.reopen(); // An unchanged edit must not stamp, even after the clock advances.
-		assertSame(before,board.cursor().get());
+		assertSame(before,board.value());
 	}
 
 	/** Stale completion cannot undo a later reopen; different IDs survive replica merges. */
@@ -286,10 +310,10 @@ class TaskBoardApplicationTest {
 			for (var incoming:deliveries) host.merge(incoming);
 			host.merge(completed);
 			assertEquals(Sets.of("review","other"),replica.board().pending());
-			assertEquals(CVMLong.create(3),replica.board().task("review").cursor().get().get(Timestamped.TIMESTAMP));
+			assertEquals(CVMLong.create(3),replica.board().task("review").value().get(ATimestampedComponent.TIMESTAMP));
 			assertTrue(host.cursor().get().isEmpty());
 			replica.sync();
-			assertEquals(replica.board().cursor().get(),host.cursor().get().get(BOARD));
+			assertEquals(replica.board().value(),host.cursor().get().get(BOARD));
 		}
 	}
 
@@ -298,10 +322,10 @@ class TaskBoardApplicationTest {
 		var clock=new AtomicReference<>(CVMLong.ONE);
 		var source=new TaskBoardApp(LatticeHost.create(),clock::get).board();
 		source.plan("review","Review");
-		var planned=source.cursor().get();
+		var planned=source.value();
 		clock.set(CVMLong.TWO);
 		source.task("review").complete();
-		var completed=source.cursor().get();
+		var completed=source.value();
 		var whole=new TaskBoardApp(LatticeHost.create(),clock::get).board();
 		var partial=new TaskBoardApp(LatticeHost.create(),clock::get).board();
 		whole.plan("other","Independent task");
@@ -310,13 +334,13 @@ class TaskBoardApplicationTest {
 		for (var delivery:List.of(completed,planned,completed)) {
 			whole.merge(delivery);
 			partial.mergeAt(delivery.get(id),id);
-			assertEquals(whole.cursor().get(),partial.cursor().get());
+			assertEquals(whole.value(),partial.value());
 		}
 		assertTrue(partial.task("review").isDone());
 		assertEquals(Sets.of("other"),partial.pending());
-		var before=partial.cursor().get();
+		var before=partial.value();
 		partial.mergeAt(CVMBool.FALSE,id,DONE);
-		assertSame(before,partial.cursor().get());
+		assertSame(before,partial.value());
 	}
 
 	/** Read-only handles and failed edits of absent tasks do not create records. */

@@ -8,6 +8,7 @@ import convex.core.data.AccountKey;
 import convex.core.data.Index;
 import convex.core.data.SignedData;
 import convex.lattice.ALattice;
+import convex.lattice.PayloadMerge;
 
 /**
  * Index-backed owner lattice with an instance-bound verifier. Supports strings
@@ -22,6 +23,12 @@ public class OwnerIndexLattice<K extends ABlobLike<?>,V extends ACell>
 	public OwnerIndexLattice(ALattice<V> valueLattice,
 			BiPredicate<? super K, ? super AccountKey> verifier) {
 		super(valueLattice,verifier);
+	}
+
+	/** Binds a payload with independent admission and delivery functions. */
+	public OwnerIndexLattice(PayloadMerge<V> payload,
+			BiPredicate<? super K, ? super AccountKey> verifier) {
+		super(payload,verifier);
 	}
 
 	/** Creates an owner index with the supplied authorisation rule. */

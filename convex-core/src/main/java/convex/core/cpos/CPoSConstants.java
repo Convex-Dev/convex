@@ -50,17 +50,19 @@ public class CPoSConstants {
 	public static final long MAX_BLOCK_BACKDATE = 15*60*1000;
 
 	/**
-	 * Clock-skew allowance for confirming forward-dated blocks (30 seconds).
+	 * Allowance for confirming forward-dated blocks: zero.
 	 *
 	 * <p>A peer declines to advance consensus (and hence execution) past any block
-	 * dated further ahead than its own wall clock plus this allowance, until its clock
-	 * catches up (#595 stage (i), see convex-core/docs/CONSENSUS.md). This prevents a
-	 * future-dated block from teleporting the consensus clock forward and firing
-	 * scheduled network upgrades early. Deliberately much tighter than
+	 * dated ahead of its own wall clock, until its clock catches up (#595 stage (i),
+	 * see convex-core/docs/CONSENSUS.md). This prevents a future-dated block from
+	 * teleporting the consensus clock forward and firing scheduled operations and
+	 * network upgrades early. There is no clock-skew allowance: a block gains nothing
+	 * from a timestamp later than the moment it reaches other peers, so proposers are
+	 * rewarded for accurate clocks. Deliberately much tighter than
 	 * {@link #MAX_BLOCK_BACKDATE}: forward-dating is the attack surface, backdating is
 	 * harmless.</p>
 	 */
-	public static final long MAX_BLOCK_FORWARD = 30*1000;
+	public static final long MAX_BLOCK_FORWARD = 0;
 	
 	/**
 	 * Initial timestamp for a Peer before it has any blocks

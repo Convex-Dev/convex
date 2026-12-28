@@ -15,6 +15,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -236,14 +238,14 @@ public class DLFSDriveManagerTest {
 		DLFSDriveManager manager=new DLFSDriveManager(drives);
 		assertTrue(manager.createDrive(null,"home"));
 		FileSystem first=manager.getDrive(null,"home");
-		AHashMap<AString,AVector<ACell>> registry=drives.cursor().get();
+		AHashMap<AString,AVector<ACell>> registry=drives.value();
 
 		first.close();
 		FileSystem reopened=manager.getDrive(null,"home");
 
 		assertNotSame(first,reopened);
 		assertTrue(reopened.isOpen());
-		assertEquals(registry,drives.cursor().get());
+		assertEquals(registry,drives.value());
 		assertEquals(List.of("home"),manager.listDrives(null));
 	}
 
@@ -252,15 +254,54 @@ public class DLFSDriveManagerTest {
 		AForkableCursor<AHashMap<AString, AVector<ACell>>> cursor=createCursor();
 		DLFSDriveManager first=new DLFSDriveManager(cursor);
 		DLFSDriveManager second=new DLFSDriveManager(cursor);
+		CountDownLatch ready=new CountDownLatch(2);
 		CountDownLatch start=new CountDownLatch(1);
 
-		try (ExecutorService executor=Executors.newFixedThreadPool(2)) {
-			Future<Boolean> a=executor.submit(()->{ start.await(); return first.createDrive(null, "same"); });
-			Future<Boolean> b=executor.submit(()->{ start.await(); return second.createDrive(null, "same"); });
+		// Daemon workers and bounded shutdown keep a deadlock regression from hanging the JVM.
+		ExecutorService executor=Executors.newFixedThreadPool(2,Thread.ofPlatform().daemon().factory());
+		try {
+			Future<Boolean> a=executor.submit(()->{
+				ready.countDown();
+				assertTrue(start.await(5,TimeUnit.SECONDS),"first creator was not released");
+				return first.createDrive(null,"same");
+			});
+			Future<Boolean> b=executor.submit(()->{
+				ready.countDown();
+				assertTrue(start.await(5,TimeUnit.SECONDS),"second creator was not released");
+				return second.createDrive(null,"same");
+			});
+			assertTrue(ready.await(5,TimeUnit.SECONDS),"both creators must be ready");
 			start.countDown();
-			assertTrue(a.get() ^ b.get(), "exactly one concurrent creator must report success");
+			assertTrue(a.get(10,TimeUnit.SECONDS) ^ b.get(10,TimeUnit.SECONDS),
+				"exactly one concurrent creator must report success");
+		} finally {
+			start.countDown();
+			executor.shutdownNow();
+			assertTrue(executor.awaitTermination(5,TimeUnit.SECONDS),"drive creators did not stop");
 		}
 		assertEquals(List.of("same"), first.listDrives(null));
+	}
+
+	@Test
+	public void aDriveCreatedMeanwhileThroughTheManagerCountsAgainstTheLimit() {
+		var manager=new AtomicReference<DLFSDriveManager>();
+		var interleaved=new AtomicBoolean();
+		// Another creation lands after this one has counted the drives, before it commits
+		var cursor=new Root<AHashMap<AString,AVector<ACell>>>(LATTICE.zero()) {
+			@Override protected boolean install(AHashMap<AString,AVector<ACell>> held,AHashMap<AString,AVector<ACell>> next) {
+				if (manager.get()!=null && interleaved.compareAndSet(false,true)) manager.get().createDrive(null,"other");
+				return super.install(held,next);
+			}
+		};
+		DLFSDriveManager drives=new DLFSDriveManager(cursor);
+		for (int i=0; i<DLFSDriveManager.MAX_DRIVES_PER_IDENTITY-1; i++) assertTrue(drives.createDrive(null,"drive"+i));
+		manager.set(drives);
+
+		assertFalse(drives.createDrive(null,"last"));
+		assertTrue(interleaved.get());
+		List<String> names=drives.listDrives(null);
+		assertEquals(DLFSDriveManager.MAX_DRIVES_PER_IDENTITY,names.size());
+		assertTrue(names.contains("other"));
 	}
 
 	@Test

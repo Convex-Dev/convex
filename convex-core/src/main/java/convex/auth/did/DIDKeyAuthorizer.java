@@ -10,6 +10,7 @@ import convex.core.cvm.State;
 import convex.core.data.ACell;
 import convex.core.data.AString;
 import convex.core.data.AccountKey;
+import convex.core.util.Utils;
 
 /**
  * Resolves whether an {@link AccountKey} is currently authorised for a DID.
@@ -46,6 +47,18 @@ public interface DIDKeyAuthorizer {
 	}
 
 	/**
+	 * As {@link #forState(State)}, also trusting the given CNS DIDs in this
+	 * snapshot. Resolves them once, outside merges. Rebuild on a state change.
+	 */
+	static DIDKeyAuthorizer forState(State state,Iterable<AString> names) {
+		var keys=DIDConvex.bindings(state,names);
+		return forState(state).or((did,key) -> {
+			var allowed=keys.get(did);
+			return allowed!=null && allowed.contains(key);
+		});
+	}
+
+	/**
 	 * Builds an authoriser from authenticated {@code alsoKnownAs} aliases.
 	 * A {@code did:key} alias authorises exactly the key encoded by that alias;
 	 * aliases never rewrite or equate the subject DID itself.
@@ -70,6 +83,7 @@ public interface DIDKeyAuthorizer {
 					if (aliasKey!=null && aliasKey.equals(key)) return true;
 				}
 			} catch (Throwable t) {
+				Utils.checkRequestFailure(t);
 				return false;
 			}
 			return false;
@@ -82,11 +96,15 @@ public interface DIDKeyAuthorizer {
 		return (did,key) -> safeAuthorises(did,key)||other.safeAuthorises(did,key);
 	}
 
-	/** Fail-closed invocation suitable for security boundaries. */
+	/**
+	 * Fail-closed invocation suitable for security boundaries: a check that fails counts
+	 * as not authorised, unless the failure is of the JVM itself, which propagates.
+	 */
 	default boolean safeAuthorises(AString did, AccountKey key) {
 		try {
 			return DID.isCanonicalBase(did) && key!=null && authorises(did,key);
 		} catch (Throwable t) {
+			Utils.checkRequestFailure(t);
 			return false;
 		}
 	}
@@ -130,7 +148,7 @@ public interface DIDKeyAuthorizer {
 		String s=did.toString();
 		if (!s.startsWith("did:convex:")) return null;
 		try {
-			Address address=Address.parse(s.substring("did:convex:".length()));
+			Address address=DIDConvex.accountAddress(s.substring("did:convex:".length()));
 			if (address==null) return null;
 			AccountStatus account=state.getAccount(address);
 			return (account==null)?null:account.getAccountKey();

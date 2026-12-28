@@ -15,6 +15,7 @@ import convex.core.exceptions.Panic;
 import convex.core.exceptions.TODOException;
 import convex.core.util.Bits;
 import convex.core.util.MergeFunction;
+import convex.core.util.ThreeWayMerge;
 import convex.core.util.Utils;
 
 /**
@@ -416,6 +417,8 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 			// child exists, so assoc in new ref at lower shift level
 			AHashMap<K, V> child = children[i].getValue();
 			AHashMap<K, V> newChild = child.assocRef(keyRef, value);
+			// Compared as objects: a loaded child's own reference is not the one this tree holds
+			if (child == newChild) return this;
 			return replaceChild(i, newChild.getRef());
 		}
 	}
@@ -509,6 +512,12 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 	public static int MAX_ENCODING_LENGTH = 4 + Format.MAX_EMBEDDED_LENGTH * FANOUT;
 
 	@Override
+	protected int copyKeys(ACell[] keys, int offset) {
+		for (Ref<AHashMap<K,V>> child:children) offset=child.getValue().copyKeys(keys,offset);
+		return offset;
+	}
+
+	@Override
 	public void forEach(BiConsumer<? super K, ? super V> action) {
 		for (Ref<AHashMap<K, V>> sub : children) {
 			sub.getValue().forEach(action);
@@ -551,6 +560,77 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		if (newChildren == children) return this;
 		// Note: we assume no key hashes have changed, so structure is the same
 		return new MapTree<>(newChildren, shift, mask, count);
+	}
+
+	/** Corresponding branch of a map with possibly different splits, for Maps.preferRepresentation. */
+	Ref<?> matchingChild(AHashMap<?,?> held,int i) {
+		if (held instanceof MapTree<?,?> tree && tree.shift==shift && tree.mask==mask) return tree.children[i];
+		// A deletion can promote a deeper split to this level.
+		while (held instanceof MapTree<?,?> tree && tree.shift<shift) {
+			int digit=getFirstHash().getHexDigit(tree.shift);
+			held=tree.childForDigit(digit).getValue();
+		}
+		int bit=Integer.expand(1<<i,mask & 0xffff);
+		if (held instanceof MapTree<?,?> tree) {
+			int digit=Integer.numberOfTrailingZeros(bit);
+			if (tree.shift==shift) return ((tree.mask & bit)==0) ? null : tree.childForDigit(digit);
+			// A new split above the old tree puts the whole old prefix under one digit.
+			return tree.getFirstHash().getHexDigit(shift)==digit ? tree.getRef() : null;
+		}
+		// A leaf may span several new children. Match their entries against
+		// the original leaf to keep the original key and value refs.
+		for (int j=0;j<held.count();j++) {
+			if ((1<<held.entryAt(j).getKeyHash().getHexDigit(shift))==bit) return held.getRef();
+		}
+		return null;
+	}
+
+	@Override
+	public AHashMap<K, V> merge(AHashMap<K, V> b) {
+		if ((b == this) || b.isEmpty()) return this;
+		if (b.count == 1) return assocEntry(b.entryAt(0));
+		// A small right operand needs at most fifteen insertions, without scanning this tree.
+		if (!(b instanceof MapTree<K, V> tree)) return super.merge(b);
+		return mergeTree(tree);
+	}
+
+	@SuppressWarnings("unchecked")
+	private AHashMap<K, V> mergeTree(MapTree<K, V> tree) {
+		int common = getFirstHash().commonHexPrefixLength(tree.getFirstHash(), Math.min(shift, tree.shift));
+		if (common < Math.min(shift, tree.shift)) return join(common, this, tree);
+		if (shift < tree.shift) {
+			int digit = tree.getFirstHash().getHexDigit(shift);
+			int i = Bits.indexForDigit(digit, mask);
+			if (i < 0) return insertChild(digit, tree.getRef());
+			AHashMap<K, V> child = children[i].getValue();
+			AHashMap<K, V> merged = child.merge(tree);
+			return (merged == child) ? this : replaceChild(i, merged.getRef());
+		}
+		if (shift > tree.shift) {
+			int digit = getFirstHash().getHexDigit(tree.shift);
+			int i = Bits.indexForDigit(digit, tree.mask);
+			if (i < 0) return tree.insertChild(digit, getRef());
+			AHashMap<K, V> child = tree.children[i].getValue();
+			AHashMap<K, V> merged = merge(child);
+			return (merged == child) ? tree : tree.replaceChild(i, merged.getRef());
+		}
+		// Equal prefixes and shifts: retain whole branches unless both sides occupy them.
+		Ref<AHashMap<K, V>>[] merged = null;
+		int fullMask = mask | tree.mask;
+		for (int digit = 0; digit < FANOUT; digit++) {
+			if ((fullMask & (1 << digit)) == 0) continue;
+			Ref<AHashMap<K, V>> aRef = childForDigit(digit);
+			Ref<AHashMap<K, V>> bRef = tree.childForDigit(digit);
+			AHashMap<K, V> aChild = aRef.getValue(), bChild = bRef.getValue();
+			AHashMap<K, V> child = aChild.merge(bChild);
+			if ((merged == null) && (child != aChild)) {
+				merged = (Ref<AHashMap<K, V>>[]) new Ref<?>[FANOUT];
+				for (int i = 0; i < digit; i++) merged[i] = childForDigit(i);
+			}
+			if (merged != null) merged[digit] = (child == aChild) ? aRef
+					: ((child == bChild) ? bRef : child.getRef());
+		}
+		return (merged == null) ? this : createFull(merged, shift);
 	}
 
 	@Override
@@ -725,6 +805,164 @@ public class MapTree<K extends ACell, V extends ACell> extends AHashMap<K, V> {
 		return result;
 	}
 	
+	/**
+	 * Partition at the first branch. Check skipped digits against the selection
+	 * before descent, since even a single selected digit can lead to a large subtree.
+	 */
+	static <K extends ACell,V extends ACell> void visitChanges(AHashMap<K,V> before,AHashMap<K,V> after,
+			AHashMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,int prefix) {
+		if (before instanceof MapLeaf<K,V> a && after instanceof MapLeaf<K,V> b) {
+			a.visitLeafChanges(b,selection,visitor);
+			return;
+		}
+		if (selection instanceof MapLeaf<?,?> keys) {
+			for (int i=0;i<keys.count;i++) visitKey(before,after,keys.entryAt(i).getKeyHash(),prefix,visitor);
+			return;
+		}
+		int split=Math.min(branchAt(before),branchAt(after));
+		if (selection!=null) split=Math.min(split,branchAt(selection));
+		int sm=selection==null?0xffff:digitsAt(selection,split);
+		int am=digitsAt(before,split),bm=digitsAt(after,split);
+		if (split>prefix && selection instanceof MapTree<?,?> keys) {
+			if ((am&sm)!=0 && before instanceof MapTree<?,?> a && !a.matchesPrefix(keys,split)) am=0;
+			if ((bm&sm)!=0 && after instanceof MapTree<?,?> b && !b.matchesPrefix(keys,split)) bm=0;
+		}
+		Ref<AHashMap<K,V>> empty=Maps.emptyRef();
+		for (int bits=sm & (am|bm);bits!=0;bits&=bits-1) {
+			int digit=Integer.numberOfTrailingZeros(bits);
+			var a=(am & (1<<digit))==0?empty:part(before,split,digit);
+			var b=(bm & (1<<digit))==0?empty:part(after,split,digit);
+			if (sameBranch(a,b)) continue;
+			var keys=selection==null?null:part(selection,split,digit).getValue();
+			visitChanges(a.getValue(),b.getValue(),keys,visitor,split+1);
+		}
+	}
+
+	private boolean matchesPrefix(MapTree<?,?> keys,int split) {
+		return sameBranch(children[0],keys.children[0])
+				|| getFirstHash().commonHexPrefixLength(keys.getFirstHash(),split)==split;
+	}
+
+	private static int digitsAt(AHashMap<?,?> map,int split) {
+		if (map instanceof MapTree<?,?> tree) {
+			if (tree.shift==split) return tree.mask&0xffff;
+			return 1<<tree.getFirstHash().getHexDigit(split);
+		}
+		int bits=0;
+		for (int i=0;i<map.count;i++) bits|=1<<map.entryAt(i).getKeyHash().getHexDigit(split);
+		return bits;
+	}
+
+	/** Probe a sparse key on both sides, holding back a promoted subtree until its split. */
+	private static <K extends ACell,V extends ACell> void visitKey(AHashMap<K,V> before,AHashMap<K,V> after,
+			Hash key,int prefix,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		while (before instanceof MapTree || after instanceof MapTree) {
+			int split=Math.min(branchAt(before),branchAt(after));
+			int digit=key.getHexDigit(split);
+			Ref<AHashMap<K,V>> left=before instanceof MapTree<K,V> a && a.shift==split?a.childForDigit(digit):before.getRef();
+			Ref<AHashMap<K,V>> right=after instanceof MapTree<K,V> b && b.shift==split?b.childForDigit(digit):after.getRef();
+			if (sameBranch(left,right)) return;
+			before=followKey(before,left,key,prefix);
+			after=followKey(after,right,key,prefix);
+			prefix=split+1;
+		}
+		var old=before.getEntryByHash(key);
+		var next=after.getEntryByHash(key);
+		if (!Utils.equals(old,next)) visitor.accept(old,next);
+	}
+
+	/** Check compressed digits only after ruling out shared and absent branches. */
+	private static <K extends ACell,V extends ACell> AHashMap<K,V> followKey(AHashMap<K,V> map,
+			Ref<AHashMap<K,V>> branch,Hash key,int prefix) {
+		Ref<AHashMap<K,V>> empty=Maps.emptyRef();
+		if (branch==empty) return Maps.empty();
+		if (map instanceof MapTree<K,V> tree && tree.shift>prefix
+				&& tree.getFirstHash().commonHexPrefixLength(key,tree.shift)<tree.shift) return Maps.empty();
+		return branch.getValue();
+	}
+
+	/**
+	 * Split at the first digit on which any of the three maps branches or their
+	 * prefixes diverge. A deeper tree occupies one digit intact. Only a small
+	 * leaf that straddles a split needs partitioning.
+	 */
+	@SuppressWarnings("unchecked")
+	static <K extends ACell,V extends ACell> AHashMap<K,V> mergeThree(AHashMap<K,V> base,AHashMap<K,V> own,
+			AHashMap<K,V> dest,ThreeWayMerge<MapEntry<K,V>> merge,int prefix) {
+		if (base instanceof MapLeaf<K,V> b && own instanceof MapLeaf<K,V> o && dest instanceof MapLeaf<K,V> d) {
+			return MapLeaf.mergeThree(b,o,d,merge);
+		}
+		int split=Math.min(branchAt(base),Math.min(branchAt(own),branchAt(dest)));
+		if (split>prefix && !sharedPrefix(base,own,dest)) {
+			Hash first=(base.isEmpty()?own:base).getFirstHash();
+			split=common(first,base,split);
+			split=common(first,own,split);
+			split=common(first,dest,split);
+		}
+
+		Ref<AHashMap<K,V>> empty=Maps.emptyRef();
+		Ref<AHashMap<K,V>>[] out=null;
+		long size=dest.count;
+		int mask=0;
+		for (int digit=0;digit<FANOUT;digit++) {
+			Ref<AHashMap<K,V>> b=part(base,split,digit);
+			Ref<AHashMap<K,V>> o=part(own,split,digit);
+			Ref<AHashMap<K,V>> d=part(dest,split,digit);
+			Ref<AHashMap<K,V>> kept=d;
+			if (b!=o && !b.equals(o)) {
+				if (b==d || b.equals(d)) {
+					kept=o;
+				} else {
+					AHashMap<K,V> prior=d.getValue();
+					AHashMap<K,V> next=mergeThree(b.getValue(),o.getValue(),prior,merge,split+1);
+					if (next!=prior) kept=next.isEmpty()?empty:next.getRef();
+				}
+			}
+			if (kept!=d) {
+				size+=kept.getValue().count-d.getValue().count;
+				if (out==null) {
+					out=new Ref[FANOUT];
+					for (int i=0;i<digit;i++) if ((mask & (1<<i))!=0) {
+						out[Bits.indexForDigit(i,(short)mask)]=part(dest,split,i);
+					}
+				}
+			}
+			if (kept!=empty) {
+				if (out!=null) out[Integer.bitCount(mask)]=kept;
+				mask|=1<<digit;
+			}
+		}
+		if (out==null) return dest;
+		if (size==0) return Maps.empty();
+		int n=Integer.bitCount(mask);
+		if (n==1) return out[0].getValue();
+		if (n<FANOUT) out=Arrays.copyOf(out,n);
+		if (size<=MapLeaf.MAX_ENTRIES) return create(out,split,(short)mask,size);
+		return new MapTree<>(out,split,(short)mask,size);
+	}
+
+	private static int branchAt(AHashMap<?,?> map) {
+		return (map instanceof MapTree<?,?> tree)?tree.shift:Hash.HEX_LENGTH;
+	}
+
+	private static int common(Hash first,AHashMap<?,?> map,int limit) {
+		if (map.isEmpty() || limit==0) return limit;
+		int n=first.commonHexPrefixLength(map.getFirstHash(),limit);
+		if (map instanceof MapLeaf<?,?> && map.count>1) {
+			n=first.commonHexPrefixLength(map.entryAt(map.count-1).getKeyHash(),n);
+		}
+		return n;
+	}
+
+	private static <K extends ACell,V extends ACell> Ref<AHashMap<K,V>> part(AHashMap<K,V> map,int split,int digit) {
+		if (map instanceof MapTree<K,V> tree) {
+			if (tree.shift==split) return tree.childForDigit(digit);
+			return tree.getFirstHash().getHexDigit(split)==digit?tree.getRef():Maps.emptyRef();
+		}
+		MapLeaf<K,V> part=((MapLeaf<K,V>)map).filterHexDigits(split,1<<digit);
+		return part.isEmpty()?Maps.emptyRef():part.getRef();
+	}
+
 	@Override
 	protected AHashMap<K, V> mergeDifferences(AHashMap<K, V> b, MergeFunction<V> func, int prefix) {
 		if ((b instanceof MapTree)) {

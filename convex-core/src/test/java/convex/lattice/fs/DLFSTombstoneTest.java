@@ -32,6 +32,80 @@ public class DLFSTombstoneTest {
 		fs.setClock(() -> CVMLong.create(timestamp));
 	}
 
+	/** A deletion competes with the directory entry, not with each descendant's clock. */
+	@Test
+	void newerOfflineDirectoryRestoresItsWholeTree() throws IOException {
+		try (var fs = DLFS.create()) {
+			setTime(fs, 1);
+			Files.createDirectory(fs.getPath("/work"));
+			setTime(fs, 10);
+			Files.createFile(fs.getPath("/work/old"));
+			var original = fs.getNode(fs.getRoot());
+			try (var offline = fs.clone()) {
+				setTime(fs, 19);
+				Files.delete(fs.getPath("/work/old"));
+				setTime(fs, 20);
+				Files.delete(fs.getPath("/work"));
+				var deleted = fs.getNode(fs.getRoot());
+
+				setTime(offline, 30);
+				Files.createFile(offline.getPath("/work/new"));
+				var edited = offline.getNode(offline.getRoot());
+				var merge = DLFSLattice.INSTANCE;
+				assertEquals(deleted, merge.merge(original, deleted));
+				assertEquals(deleted, merge.merge(deleted, original));
+				assertEquals(edited, merge.merge(deleted, edited));
+				assertEquals(edited, merge.merge(edited, deleted));
+
+				// The offline version already contains everything in the original.
+				// Check both groupings for all six orders, including a late deletion.
+				var states = List.of(original, deleted, edited);
+				for (int i = 0; i < 3; i++) {
+					for (int j = 0; j < 3; j++) {
+						if (i == j) continue;
+						var a = states.get(i);
+						var b = states.get(j);
+						var c = states.get(3 - i - j);
+						assertEquals(edited, merge.merge(merge.merge(a, b), c));
+						assertEquals(edited, merge.merge(a, merge.merge(b, c)));
+					}
+				}
+			}
+		}
+	}
+
+	@Test
+	void movingOntoADeletedNamePreservesChildrenAndTheirTombstones() throws IOException {
+		try (var fs = DLFS.create()) {
+			var source = fs.getPath("/source");
+			var target = fs.getPath("/target");
+			setTime(fs, 1);
+			Files.createDirectory(source);
+			Files.createDirectory(target);
+			setTime(fs, 5);
+			Files.createFile(source.resolve("keep"));
+			Files.createFile(source.resolve("gone"));
+			setTime(fs, 8);
+			Files.delete(source.resolve("gone"));
+			var tree = fs.getNode(source);
+			setTime(fs, 20);
+			Files.delete(target);
+			var deleted = fs.getNode(fs.getRoot());
+			assertEquals(CVMLong.create(20), DLFSNode.getTombstones(deleted).get(Strings.create("target")));
+
+			setTime(fs, 30);
+			Files.move(source, target, DLFSOption.RECURSIVE);
+			var moved = fs.getNode(fs.getRoot());
+			var restored = fs.getNode(target);
+			assertEquals(CVMLong.create(30), DLFSNode.getUTime(restored));
+			assertEquals(CVMLong.create(30), DLFSNode.getTombstones(moved).get(Strings.create("source")));
+			assertSame(DLFSNode.getDirectoryEntries(tree), DLFSNode.getDirectoryEntries(restored));
+			assertEquals(CVMLong.create(8), DLFSNode.getTombstones(restored).get(Strings.create("gone")));
+			assertEquals(moved, DLFSLattice.INSTANCE.merge(deleted, moved));
+			assertEquals(moved, DLFSLattice.INSTANCE.merge(moved, deleted));
+		}
+	}
+
 	/** Extended directories retain null tombstone padding when there are no deletions. */
 	@Test
 	public void testCanonicalNodeShape() throws IOException {
@@ -50,7 +124,7 @@ public class DLFSTombstoneTest {
 		Files.delete(f);
 		AVector<ACell> r1 = fs.getNode(root);
 		assertEquals(6L, r1.count());
-		Index<AString, CVMLong> tombs = DLFSNode.getTombstones(r1);
+		var tombs = DLFSNode.getTombstones(r1);
 		assertEquals(1L, tombs.count());
 		assertEquals(CVMLong.create(200), tombs.get(Strings.create("f.txt")));
 		assertTrue(DLFSNode.isEmpty(r1));        // no live children

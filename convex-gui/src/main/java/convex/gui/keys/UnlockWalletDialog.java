@@ -80,6 +80,7 @@ public class UnlockWalletDialog extends JDialog {
 		buttonPanel.add(btnCancel);
 		btnCancel.addActionListener(e -> close());
 		mainPanel.add(buttonPanel, "dock south");
+		getRootPane().setDefaultButton(btnUnlock);
 
 		Action closeAction = new AbstractAction() {
 			@Override

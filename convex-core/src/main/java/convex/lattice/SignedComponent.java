@@ -1,6 +1,5 @@
 package convex.lattice;
 
-import java.util.Objects;
 import java.util.function.Function;
 
 import convex.core.data.ACell;
@@ -14,10 +13,9 @@ import convex.lattice.generic.SignedLattice;
  * An owned unsigned working subtree which publishes a signed envelope.
  *
  * <p>Lightweight domain components use this component's working cursor. Their
- * updates do not sign or publish. Sync reconciles a snapshot with the destination
- * using the unsigned lattice and signs the result in the destination update, signing
- * again if that update retries. An unchanged publication does not sign.
- * The bound lattice supplies both the merge and the authorisation rule.</p>
+ * updates stay private and unsigned. {@link #signedValue()} and sync share
+ * the last signature. Sync first reconciles the working value. A changed
+ * payload needs a new signature under the bound owner rule.</p>
  *
  * <p>This component composes an ordinary fork with a {@link SignedCursor} over its
  * destination. The fork reconciles unsigned values; the cursor signs on publication.
@@ -26,8 +24,9 @@ import convex.lattice.generic.SignedLattice;
  * syncing the map never implicitly publishes this draft. This component retains
  * no parent component or store.</p>
  *
- * <p>Domain components may extend this class to add operations directly over
- * {@link #cursor()}, inheriting verification, batched signing and publication.
+ * <p>Use {@link SignedWrapper} to give an ordinary component this draft's
+ * signing boundary. Domain components may also extend this class to add
+ * operations over {@link #cursor()}, inheriting verification, batched signing and publication.
  * Choose this boundary explicitly when edits should remain unsigned until sync.</p>
  *
  * @param <V> Unsigned working value
@@ -44,8 +43,7 @@ public class SignedComponent<V extends ACell> extends ASignedComponent<V> {
 	 */
 	public SignedComponent(SignedLattice<V> lattice, ACursor<SignedData<V>> destination,
 			Function<V,SignedData<V>> signer) {
-		super(lattice,SignedCursor.create(destination,value -> lattice.sign(value,signer)).fork(),
-			Objects.requireNonNull(signer,"Signer must not be null"));
+		super(destination,new LazySignature<>(lattice,signer),true);
 	}
 
 	/**

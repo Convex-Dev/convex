@@ -21,6 +21,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import convex.core.data.ACell;
+import convex.core.data.Blob;
+import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMBigInteger;
@@ -30,6 +32,7 @@ import convex.db.calcite.ConvexTypeSystem;
 import convex.db.jdbc.IdentifierPolicy;
 import convex.db.lattice.RowLWW;
 import convex.db.lattice.SQLDatabase;
+import convex.db.lattice.SQLRow;
 import convex.db.psql.PgServer;
 import convex.db.psql.PgType;
 import convex.db.psql.msg.RowDescription;
@@ -344,7 +347,11 @@ public class IntegerColumnsTest {
 		// INTEGER columns are presented as BIGINT, which cannot hold this stored value.
 		// A table of this test's own, so the shared ints table stays as read.
 		db.tables().createTable("ints_out_of_range", new String[] {"id", "v"}, new ConvexType[] {ConvexType.INTEGER, ConvexType.INTEGER});
-		assertTrue(db.tables().insert("ints_out_of_range", Vectors.of(CVMLong.create(4), CVMBigInteger.wrap(ABOVE))));
+		var invalid = Vectors.<ACell>of(CVMLong.create(4), CVMBigInteger.wrap(ABOVE));
+		assertThrows(IllegalArgumentException.class, () -> db.tables().insert("ints_out_of_range", invalid));
+		db.mergeAt(SQLRow.create(invalid, CVMLong.MAX_VALUE), ConvexDB.KEY_TABLES,
+				Strings.create("ints_out_of_range"), CVMLong.ONE, Blob.fromHex("0000000000000004"));
+		assertEquals(invalid, db.tables().selectByKey("ints_out_of_range", CVMLong.create(4)));
 		try (Connection conn = jdbc()) {
 			SQLException e = assertThrows(SQLException.class, () -> column(conn, "SELECT v FROM ints_out_of_range WHERE id = 4"));
 			assertEquals("22003", sqlState(e));

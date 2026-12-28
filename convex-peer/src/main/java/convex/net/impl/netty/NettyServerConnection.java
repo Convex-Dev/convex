@@ -1,7 +1,9 @@
 package convex.net.impl.netty;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.channels.ClosedChannelException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -9,6 +11,7 @@ import convex.core.message.Message;
 import convex.core.message.AConnection;
 import convex.core.util.Utils;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 
 /**
  * AConnection for server-side inbound Netty channels.
@@ -23,9 +26,12 @@ import io.netty.channel.Channel;
  */
 class NettyServerConnection extends AConnection {
 
-	private Channel channel;
+	private volatile Channel channel;
 	private final NettyInboundHandler inboundHandler;
 	private final ServerOutboundQueue outbound;
+
+	/** Most recent write handed to Netty for this channel; updated only by the outbound writer. */
+	private volatile ChannelFuture lastWrite;
 
 	/** Encoded bytes handed to Netty for this channel and not yet reported written. */
 	private final AtomicLong pendingBytes = new AtomicLong();
@@ -63,6 +69,28 @@ class NettyServerConnection extends AConnection {
 		} catch (ClosedChannelException e) {
 			return false;
 		}
+	}
+
+	/**
+	 * Completes once every message already queued for this connection in the shared
+	 * {@link ServerOutboundQueue} has been handed to Netty and written to the socket.
+	 * Fails if the connection or outbound queue closes first.
+	 */
+	@Override
+	public CompletableFuture<Void> flushOutbound() {
+		Channel ch = channel;
+		if (ch == null || !ch.isActive()) {
+			return CompletableFuture.failedFuture(new IOException("Connection is closed"));
+		}
+		return outbound.flush(this, ch);
+	}
+
+	void setLastWrite(ChannelFuture future) {
+		this.lastWrite = future;
+	}
+
+	ChannelFuture getLastWrite() {
+		return lastWrite;
 	}
 
 	void addPendingBytes(int delta) {

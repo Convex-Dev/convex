@@ -106,10 +106,11 @@ public abstract class AKeyedLattice<K extends ACell, M extends AMap<K, ACell>> e
 			ALattice<ACell> lattice = (ALattice<ACell>) lattices.get(i);
 			K key = keys.get(i);
 
-			if (!otherValue.containsKey(key)) continue;
+			var entry = otherValue.getEntry(key);
+			if (entry == null) continue;
 
 			ACell a = ownValue.get(key);
-			ACell b = otherValue.get(key);
+			ACell b = entry.getValue();
 
 			// Thread context to the child merge (null context → plain merge) so a
 			// signed / owner-verified child is not silently merged without its context.

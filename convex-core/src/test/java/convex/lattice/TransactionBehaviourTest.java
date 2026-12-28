@@ -11,6 +11,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BinaryOperator;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
@@ -22,12 +24,15 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
+import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Claim;
 import convex.lattice.cursor.MissingValueException;
 import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
+import convex.lattice.cursor.StampedCursor;
 import convex.lattice.cursor.Transactions;
+import convex.test.Persisters;
 
 /**
  * Transactions on lattice components, one behaviour per test. A bank holds branch
@@ -51,7 +56,7 @@ class TransactionBehaviourTest {
 	private static final Keyword SEQ=Keyword.intern("seq");
 
 	/** Branch ledgers under one root; a bank transaction can span branches. */
-	private static final class Bank extends ALatticeComponent<AHashMap<Keyword,ACell>>
+	private static class Bank extends ALatticeComponent<AHashMap<Keyword,ACell>>
 			implements TransactionalComponent<AHashMap<Keyword,ACell>,Bank> {
 		private final Supplier<CVMLong> clock;
 
@@ -61,7 +66,7 @@ class TransactionBehaviourTest {
 		}
 
 		/** A branch is the bank's entry, created by its first changed edit. */
-		Ledger branch(Keyword name) { return new Ledger(new MapComponent<>(cursor()).path(name),clock); }
+		Ledger branch(Keyword name) { return new Ledger(new MapComponent<>(cursor()).entry(name),clock); }
 
 		@Override public Bank rebind(AForkableCursor<AHashMap<Keyword,ACell>> cursor) { return new Bank(cursor,clock); }
 		@Override public Bank fork() { return rebind(storage.fork()); }
@@ -71,15 +76,15 @@ class TransactionBehaviourTest {
 	private static final class Ledger extends ALatticeComponent<AHashMap<Keyword,ACell>>
 			implements TransactionalComponent<AHashMap<Keyword,ACell>,Ledger> {
 		private final Supplier<CVMLong> clock;
-		private final Timestamped<AHashMap<Keyword,ACell>> stamped;
+		private final AForkableCursor<AHashMap<Keyword,ACell>> stamped;
 
 		Ledger(AForkableCursor<AHashMap<Keyword,ACell>> cursor,Supplier<CVMLong> clock) {
 			super(cursor);
 			this.clock=clock;
-			stamped=Timestamped.create(cursor.withDefault(Maps.empty()),clock);
+			stamped=StampedCursor.create(DefaultCursor.create(cursor,Maps.empty()),clock,ATimestampedComponent::stamp);
 		}
 
-		@Override public AForkableCursor<AHashMap<Keyword,ACell>> cursor() { return stamped.cursor(); }
+		@Override protected AForkableCursor<AHashMap<Keyword,ACell>> cursor() { return stamped; }
 		@Override public Ledger rebind(AForkableCursor<AHashMap<Keyword,ACell>> cursor) { return new Ledger(cursor,clock); }
 
 		void open(String name,long amount) {
@@ -248,6 +253,37 @@ class TransactionBehaviourTest {
 		assertEquals(60,north.balance("alice"));
 	}
 
+	@Test void allTransactionFormsGoThroughTheOwnerOnceEvenOnRetry() {
+		var root=new ScriptedRoot();
+		var modes=new ArrayList<Boolean>();
+		var bank=new Bank(root,clock) {
+			@Override public <R> R runTransaction(boolean exclusive,Function<? super Bank,? extends R> action) {
+				modes.add(exclusive);
+				return super.runTransaction(exclusive,action);
+			}
+		};
+		bank.branch(NORTH).open("alice",100);
+		root.competeWith(deposit(NORTH,"alice",50));
+		var attempts=new AtomicInteger();
+		Consumer<Bank> credit=draft -> {
+			attempts.incrementAndGet();
+			draft.branch(NORTH).deposit("alice",1);
+		};
+		Function<Bank,Long> balance=draft -> draft.branch(NORTH).balance("alice");
+
+		bank.execute(credit);
+		assertEquals(2,attempts.get());
+		assertEquals(151L,bank.transact(balance).longValue());
+
+		var exclusive=bank.exclusive();
+		exclusive.execute(credit);
+		assertEquals(152L,exclusive.transact(balance).longValue());
+
+		bank.executeAsync(credit,Runnable::run).join();
+		assertEquals(153L,bank.transactAsync(balance,Runnable::run).join().longValue());
+		assertEquals(List.of(false,false,true,true,false,false),modes);
+	}
+
 	// ===== Conflicts =====
 
 	@Test void competingCommitRerunsTheOperationsAndLosesNeitherChange() {
@@ -365,7 +401,7 @@ class TransactionBehaviourTest {
 		var south=bank.value().get(SOUTH);
 		bank.branch(NORTH).execute(draft -> draft.transfer("alice","bob",30));
 		assertSame(south,bank.value().get(SOUTH));
-		assertNull(bank.value().get(Timestamped.TIMESTAMP),"The stamp stays on the branch that changed");
+		assertNull(bank.value().get(ATimestampedComponent.TIMESTAMP),"The stamp stays on the branch that changed");
 	}
 
 	@Test void nestedTransactionIsASavepoint() {
@@ -415,7 +451,7 @@ class TransactionBehaviourTest {
 		long before=ticks.get();
 		north.execute(draft -> draft.transfer("alice","bob",30));
 		assertEquals(before+3,ticks.get(),"Debit, credit and receipt are each stamped once");
-		assertEquals(CVMLong.create(before+3),north.storage().get().get(Timestamped.TIMESTAMP));
+		assertEquals(CVMLong.create(before+3),north.storage().get().get(ATimestampedComponent.TIMESTAMP));
 	}
 
 	@Test void retainedDraftAndItsForksCannotChangeCommittedState() {
@@ -496,7 +532,7 @@ class TransactionBehaviourTest {
 		assertThrows(ReadOnlyCursorException.class,() -> exclusive.cursor().set(Maps.empty()));
 		assertThrows(ReadOnlyCursorException.class,exclusive::sync);
 		assertThrows(UnsupportedOperationException.class,exclusive::fork);
-		assertThrows(UnsupportedOperationException.class,exclusive::persist);
+		assertThrows(ReadOnlyCursorException.class,() -> exclusive.persist(Persisters.UNCHANGED));
 		assertThrows(UnsupportedOperationException.class,() -> exclusive.merge(Maps.empty()));
 		assertSame(before,bank.value());
 	}
@@ -516,5 +552,17 @@ class TransactionBehaviourTest {
 		var failed=north.executeAsync(draft -> draft.transfer("alice","nobody",10),Runnable::run);
 		assertInstanceOf(IllegalStateException.class,assertThrows(CompletionException.class,failed::join).getCause());
 		assertSame(before,bank.value());
+	}
+
+	/** Transactions run over a lattice component's bound storage, so nothing else can be transactional. */
+	@Test void onlyALatticeComponentCanTransact() {
+		var stranger=new TransactionalComponent<CVMLong,Object>() {
+			@Override public Object rebind(AForkableCursor<CVMLong> cursor) { return this; }
+		};
+		var runs=new AtomicInteger();
+		assertThrows(UnsupportedOperationException.class,() -> stranger.execute(view -> runs.incrementAndGet()));
+		assertThrows(UnsupportedOperationException.class,() -> stranger.transact(view -> runs.incrementAndGet()));
+		assertThrows(UnsupportedOperationException.class,stranger::exclusive);
+		assertEquals(0,runs.get(),"the callback never runs");
 	}
 }

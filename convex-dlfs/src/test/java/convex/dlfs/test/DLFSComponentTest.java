@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -25,11 +26,14 @@ import org.junit.jupiter.api.Test;
 import convex.core.cvm.Keywords;
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
+import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.RefSoft;
+import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
 import convex.core.crypto.AKeyPair;
@@ -42,18 +46,19 @@ import convex.dlfs.DLFSDrives;
 import convex.dlfs.DLFSRegion;
 import convex.dlfs.DLFSServer;
 import convex.core.util.Utils;
-import convex.lattice.IndexComponent;
 import convex.lattice.LatticeComponent;
+import convex.lattice.IndexComponent;
 import convex.lattice.LatticeHost;
-import convex.lattice.cursor.Cursors;
-import convex.lattice.fs.DLFS;
+import convex.lattice.MapComponent;
+import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.LazyCursor;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLFileSystem;
 import convex.lattice.fs.DLPath;
 import convex.lattice.generic.KeyedLattice;
 import convex.node.NodeConfig;
 import convex.node.NodeServer;
-import convex.node.RelayHost;
 
 public class DLFSComponentTest {
 
@@ -65,11 +70,11 @@ public class DLFSComponentTest {
 		var lattice=KeyedLattice.create(projects,convex.lattice.generic.MapLattice.create(workspace));
 		var store=new MemoryStore();
 		try (var root=LatticeHost.create(lattice.zero(),store)) {
-			var app=new LatticeComponent<>(lattice,root.cursor().fork());
+			var working=root.cursor().fork();
+			var app=new LatticeComponent<>(lattice,working);
 			var key=AKeyPair.generate();
-			var attached=DLFSRegion.connect(LatticeComponent.resolve(app.cursor(),lattice,projects,project,KEY_DOCUMENTS),
-				null,key::signData,() -> CVMLong.create(123));
-			var destination=attached.cursor();
+			var attached=new Projects(LazyCursor.create(working,projects))
+				.workspace(project).documents(null,key::signData,() -> CVMLong.create(123));
 			var files=attached.fork();
 			var liveDrive=files.drives(key.getAccountKey()).getOrCreateDrive("home");
 			var draft=liveDrive.fork();
@@ -77,19 +82,19 @@ public class DLFSComponentTest {
 			assertFalse(Files.exists(liveDrive.fileSystem().getPath("/draft.txt")));
 			draft.fileSystem().sync();
 			assertEquals("embedded subsystem",Files.readString(liveDrive.fileSystem().getPath("/draft.txt")));
-			assertEquals(lattice.zero(),app.cursor().get());
+			assertEquals(lattice.zero(),app.value());
 			liveDrive.sync();
-			assertEquals(lattice.zero(),app.cursor().get(),"child sync cannot publish its enclosing component");
+			assertEquals(lattice.zero(),app.value(),"child sync cannot publish its enclosing component");
 			files.sync();
-			assertNotNull(destination.get());
+			assertTrue(attached.exists());
 			assertEquals(lattice.zero(),root.cursor().get());
 			app.sync();
-			assertEquals(app.cursor().get(),root.cursor().get());
+			assertEquals(app.value(),root.cursor().get());
 			org.junit.jupiter.api.Assertions.assertNull(store.getRootData());
 			root.sync();
 			assertEquals(root.cursor().get(),store.getRootData());
-			var restored=DLFSRegion.connect(
-				LatticeComponent.resolve(root.cursor(),lattice,projects,project,KEY_DOCUMENTS),store);
+			var restored=new Projects(LazyCursor.create(root.cursor(),projects))
+				.workspace(project).documents(store,null,Utils::getCurrentTimestampCell);
 			assertEquals("embedded subsystem",Files.readString(restored.drives(key.getAccountKey())
 				.drive("home").fileSystem().getPath("/draft.txt")));
 		}
@@ -107,6 +112,23 @@ public class DLFSComponentTest {
 	}
 
 	private static final Keyword KEY_DOCUMENTS=Keyword.intern("documents");
+
+	/** A project's documents region, each level created by its entry view on a changed write. */
+	/** The projects, each a workspace made on its entry. */
+	private static final class Projects extends MapComponent<ACell,ACell> {
+		Projects(AForkableCursor<AHashMap<ACell,ACell>> cursor) { super(cursor); }
+		Workspace workspace(AString project) { return new Workspace(entry(project)); }
+	}
+
+	/** One project's workspace, whose documents region is made on its entry. */
+	private static final class Workspace extends IndexComponent<Keyword,ACell> {
+		Workspace(AForkableCursor<Index<Keyword,ACell>> cursor) { super(cursor); }
+		DLFSRegion documents(convex.core.store.Persister persister,
+				java.util.function.Function<AHashMap<AString,AVector<ACell>>,SignedData<AHashMap<AString,AVector<ACell>>>> signer,
+				java.util.function.Supplier<CVMLong> clock) {
+			return DLFSRegion.connect(entry(KEY_DOCUMENTS),persister,signer,clock);
+		}
+	}
 	private static final Keyword KEY_ARCHIVE=Keyword.intern("archive");
 
 	@Test
@@ -120,10 +142,18 @@ public class DLFSComponentTest {
 			assertEquals(java.util.List.of(Keywords.FS,key.getAccountKey(),Strings.create("home")),first.location().path());
 			var source=first.fileSystem().getPath("/source");
 			Files.writeString(source,"same working drive");
+			var historical=app.snapshot();
 			assertTrue(Files.isSameFile(source,second.fileSystem().getPath("/source")));
 			Files.move(source,second.fileSystem().getPath("/target"),StandardCopyOption.ATOMIC_MOVE);
 			assertEquals("same working drive",Files.readString(first.fileSystem().getPath("/target")));
 			assertFalse(first.fileSystem().isSameDrive(first.fork().fileSystem()));
+			try (var old=historical.drives(key.getAccountKey()).drive("home")) {
+				assertTrue(old.fileSystem().isReadOnly());
+				assertTrue(old.resolve("source").isReadOnly());
+				assertFalse(old.resolve("target").exists());
+				assertThrows(ReadOnlyCursorException.class,() -> old.resolve("source").delete());
+				assertEquals("same working drive",Files.readString(old.resolve("source").path()));
+			}
 		}
 	}
 
@@ -170,7 +200,8 @@ public class DLFSComponentTest {
 
 		CompositeDLFSApplication(LatticeHost<Index<Keyword,ACell>> host,AKeyPair keyPair) {
 			super(host,keyPair::signData,KEY_DOCUMENTS);
-			this.archive=region(KEY_ARCHIVE,DLFSRegion.connect(new IndexComponent<>(cursor()).path(KEY_ARCHIVE),persister(),keyPair::signData,Utils::getCurrentTimestampCell));
+			this.archive=create(KEY_ARCHIVE,(AForkableCursor<AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>>> region) ->
+				DLFSRegion.connect(region,persister(),keyPair::signData,Utils::getCurrentTimestampCell));
 		}
 	}
 
@@ -217,7 +248,7 @@ public class DLFSComponentTest {
 			application.sync();
 			host.sync();
 			store.flush();
-			assertEquals(application.cursor().get(),store.getRootData());
+			assertEquals(application.value(),store.getRootData());
 		}
 
 		try (EtchStore reopened=EtchStore.create(storeFile);
@@ -240,13 +271,11 @@ public class DLFSComponentTest {
 				var host=LatticeHost.open(convex.lattice.Lattice.ROOT.zero(),store)) {
 			DLFSApplication application=
 				new DLFSApplication(host,hostKey::signData);
-			Index<Keyword,ACell> before=application.cursor().get();
+			Index<Keyword,ACell> before=application.value();
 
 			assertNotSame(application.drives(hostKey.getAccountKey()),
 				application.drives(hostKey.getAccountKey()));
-			assertNotSame(application.drives(hostKey.getAccountKey()).cursor(),
-				application.drives(otherOwner).cursor());
-			assertSame(before,application.cursor().get(),
+			assertSame(before,application.value(),
 				"looking up an owner component must not write signed state");
 		}
 	}
@@ -297,27 +326,24 @@ public class DLFSComponentTest {
 			var reopened=region.drives(keyPair.getAccountKey()).getOrCreateDrive("large",0);
 			assertSame(before,root.cursor().get(),"opening must preserve the signed envelope");
 			Path path=drive.fileSystem().getPath("/stream.bin");
-			byte[] megabyte=new byte[1024*1024];
-			for (int i=0; i<megabyte.length; i++) megabyte[i]=(byte)i;
+			int interval=DLFileSystem.BLOB_PERSIST_INTERVAL;
+			byte[] content=new byte[interval+1];
+			for (int i=0; i<content.length; i++) content[i]=(byte)(i+1);
 
 			try (SeekableByteChannel channel=Files.newByteChannel(path,
 					StandardOpenOption.CREATE,StandardOpenOption.WRITE)) {
-				for (int i=0; i<17; i++) {
-					ByteBuffer source=ByteBuffer.wrap(megabyte);
-					assertEquals(megabyte.length,channel.write(source));
-				}
+				assertEquals(content.length,channel.write(ByteBuffer.wrap(content)));
 			}
 
-			assertEquals(17L*megabyte.length,Files.size(path));
+			assertEquals(content.length,Files.size(path));
 			AVector<ACell> fileNode=drive.fileSystem().getNode(
 				(convex.lattice.fs.DLPath)path);
 			ABlob data=DLFSNode.getData(fileNode);
 			assertTrue(data.getRefCount()>0);
 			assertInstanceOf(RefSoft.class,data.getRef(0),
-				"the completed 16 MiB branch should be reclaimable through Etch");
-			assertEquals(megabyte[0],data.byteAt(16L*megabyte.length));
-			assertEquals(megabyte[megabyte.length-1],data.byteAt(data.count()-1));
-			assertEquals(DLFileSystem.BLOB_PERSIST_INTERVAL,16*megabyte.length);
+				"the completed 1 MiB branch should be reclaimable through Etch");
+			assertEquals(content[interval-1],data.byteAt(interval-1));
+			assertEquals(content[interval],data.byteAt(interval));
 			assertEquals(Files.size(path),Files.size(reopened.fileSystem().getPath("/stream.bin")));
 		}
 	}
@@ -346,8 +372,8 @@ public class DLFSComponentTest {
 			try (EtchStore store=EtchStore.createTemp("dlfs-files-copy");
 					var root=LatticeHost.create(DLFSRegion.LATTICE.zero(),store)) {
 				var region=DLFSRegion.connect(root.cursor(),store,keyPair::signData,Utils::getCurrentTimestampCell);
-				var drives=region.drives(keyPair.getAccountKey()).cursor();
-				try (var fileSystem=DLFS.connect(drives,Strings.create("large"),store)) {
+				try (var drive=region.drives(keyPair.getAccountKey()).createDrive("large")) {
+					var fileSystem=drive.fileSystem();
 					Path target=fileSystem.getPath("/copy.bin");
 
 					Files.copy(source,target);

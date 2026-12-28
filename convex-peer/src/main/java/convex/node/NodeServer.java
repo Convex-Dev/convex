@@ -16,6 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import convex.api.Convex;
+import convex.core.Result;
 import convex.core.data.ACell;
 import convex.core.exceptions.StoreException;
 import convex.core.lang.RT;
@@ -180,6 +181,21 @@ public class NodeServer<V extends ACell> implements Closeable {
 
 	private static void addCleanupFailure(Throwable failure,Throwable cleanupFailure) {
 		if (failure!=cleanupFailure) failure.addSuppressed(cleanupFailure);
+	}
+
+	/** Sends the attached group's latest announced root to a peer for a confirmed merge. */
+	public CompletableFuture<Result> push(LatticePropagator group,Convex peer) {
+		return pushPath(group,peer);
+	}
+
+	/**
+	 * Sends a subtree of the attached group's announced view to the same remote path.
+	 * Does not sync the host or publish pending edits.
+	 * @see LatticePropagator#pushPath(Convex, ACell...)
+	 */
+	public CompletableFuture<Result> pushPath(LatticePropagator group,Convex peer,ACell... path) {
+		requireAttached(group);
+		return group.pushPath(peer,path);
 	}
 
 	/**

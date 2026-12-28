@@ -13,6 +13,7 @@ import convex.core.exceptions.ParseException;
 import convex.core.json.JSONReader;
 import convex.core.store.AStore;
 import convex.core.util.JSON;
+import convex.restapi.handler.HttpConnector;
 import convex.restapi.handler.RequestBody;
 import io.javalin.http.ContentTooLargeResponse;
 import convex.peer.Server;
@@ -150,15 +151,12 @@ public abstract class ABaseAPI extends AGenericAPI {
 
 
 	public static String getHostname(Context ctx) {
-		String host =ctx.header("X-Forwarded-Host");
-	    if (host == null) {
-	        host = ctx.host(); // e.g., "localhost:8080" or "my-server.org"
-	    }
-	    int colon=host.indexOf(':');
-	    if (colon>=0) {
-	    	host=host.substring(0,colon);
-	    }
-	    return host;
+		String host = HttpConnector.requestAuthority(ctx);
+		int colon = host.indexOf(':');
+		if (colon >= 0) {
+			host = host.substring(0, colon);
+		}
+		return host;
 	}
 
 	

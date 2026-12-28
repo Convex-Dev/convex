@@ -2,6 +2,7 @@ package convex.lattice;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -21,9 +22,11 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.prim.AInteger;
+import convex.core.data.prim.CVMBigInteger;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Root;
+import convex.test.lattice.ComponentChecks;
 
 class AccessListTest {
 
@@ -49,6 +52,12 @@ class AccessListTest {
 	}
 
 	/** A bare entry lists a key until it is removed; reads and no-op edits create nothing. */
+	@Test void keepsTheComponentReconcileRules() {
+		var component=new AccessList<ABlobLike<?>>(new Root<>(),() -> CVMLong.create(10));
+		assertNull(ComponentChecks.checkConcurrentEdits(component,null,list -> list.add(A),list -> list.add(B)));
+		assertNull(ComponentChecks.checkConcurrentEdits(component,Index.of(A,Maps.empty()),list -> list.remove(A),list -> list.add(B,until(20))));
+	}
+
 	@Test void aBareEntryListsAKeyUntilRemoved() {
 		var root=new Root<Index<ABlobLike<?>,ACell>>();
 		var list=list(root);
@@ -111,6 +120,18 @@ class AccessListTest {
 		time.set(30);
 		assertFalse(list.remove(A),"an expired entry does not count as listed");
 		assertFalse(root.get().containsKey(A));
+	}
+
+	@Test void expiryDependsOnTheIntegerValue() {
+		AInteger[] expiries={CVMLong.create(20),CVMBigInteger.wrap(BigInteger.valueOf(20)),CVMBigInteger.wrap(new byte[]{20})};
+		for (var expiry:expiries) {
+			var list=list(new Root<>());
+			time.set(19);
+			list.add(A,Maps.of(AccessList.UNTIL,expiry));
+			assertTrue(list.contains(A));
+			time.set(20);
+			assertFalse(list.contains(A));
+		}
 	}
 
 	/** An {@code :until} that is not an integer is ignored: the entry stays live. */
@@ -285,9 +306,9 @@ class AccessListTest {
 		final AccessList<ABlobLike<?>> listed;
 
 		Service(AForkableCursor<Index<Keyword,ACell>> root) {
-			super(root,SERVICE,KEY.getAccountKey(),KEY::signData,() -> CVMLong.create(time.get()),null);
+			super(root,SERVICE,KEY.getAccountKey(),KEY::signData,() -> CVMLong.create(time.get()));
 			listed=new AccessList<ABlobLike<?>>(new MapComponent<Keyword,ACell>(cursor())
-				.<Index<ABlobLike<?>,ACell>>path(LISTED),() -> CVMLong.create(time.get()));
+				.<Index<ABlobLike<?>,ACell>>entry(LISTED),() -> CVMLong.create(time.get()));
 		}
 	}
 

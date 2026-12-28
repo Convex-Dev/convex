@@ -28,7 +28,7 @@ public final class LatticePropagatorConfig {
 	/**
 	 * Consecutive rejected messages before this group's circuit breaker closes a
 	 * route. Only messages that show the sender at fault count: malformed,
-	 * unmergeable, refused by the application handler, DATA over an unverified
+	 * unmergeable, refused by the push policy or application handler, DATA over an unverified
 	 * route, or a value whose missing data the sender answers for wrongly. A :LOAD
 	 * refusal from either side, an unanswered data request and a local failure
 	 * count neither way. An accepted merge, DATA or application message resets the

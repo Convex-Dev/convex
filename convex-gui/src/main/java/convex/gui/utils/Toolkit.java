@@ -53,7 +53,6 @@ import javax.swing.text.DefaultEditorKit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.formdev.flatlaf.FlatDarculaLaf;
 import com.formdev.flatlaf.intellijthemes.materialthemeuilite.FlatMTMaterialOceanicIJTheme;
 import com.formdev.flatlaf.util.SystemInfo;
 
@@ -98,22 +97,20 @@ public class Toolkit {
 			}
 			loadFonts();
 			UIManager.getLookAndFeelDefaults().put("defaultFont", DEFAULT_FONT);
-			// LookAndFeel laf = installMDLaf();
-			LookAndFeel laf = installFlatLaf();
+
+			FlatMTMaterialOceanicIJTheme.setup();
 
 			if (System.getProperty("os.name").toLowerCase().startsWith("mac")) {
 				InputMap im = (InputMap) UIManager.get("TextField.focusInputMap");
-				im.put(KeyStroke.getKeyStroke(KeyEvent.VK_C, KeyEvent.META_DOWN_MASK), DefaultEditorKit.copyAction);
-				im.put(KeyStroke.getKeyStroke(KeyEvent.VK_V, KeyEvent.META_DOWN_MASK), DefaultEditorKit.pasteAction);
-				im.put(KeyStroke.getKeyStroke(KeyEvent.VK_X, KeyEvent.META_DOWN_MASK), DefaultEditorKit.cutAction);
+				if (im != null) {
+					im.put(KeyStroke.getKeyStroke(KeyEvent.VK_C, KeyEvent.META_DOWN_MASK), DefaultEditorKit.copyAction);
+					im.put(KeyStroke.getKeyStroke(KeyEvent.VK_V, KeyEvent.META_DOWN_MASK), DefaultEditorKit.pasteAction);
+					im.put(KeyStroke.getKeyStroke(KeyEvent.VK_X, KeyEvent.META_DOWN_MASK), DefaultEditorKit.cutAction);
+				}
 			}
-
-			UIManager.setLookAndFeel(laf);
-			FlatMTMaterialOceanicIJTheme.setup();
 
 			// Override button foreground, too dark by default
 			UIManager.put("Button.foreground", UIManager.get("Label.foreground"));
-			// System.out.println(UIManager.get("Label.foreground"));
 		} catch (HeadlessException e) {
 			// We need this to stop things like tests failing in headless mode (e.g. in CI
 			// builds)
@@ -135,8 +132,7 @@ public class Toolkit {
 	}
 
 	protected static LookAndFeel installFlatLaf() {
-		FlatDarculaLaf laf = new FlatDarculaLaf();
-		return laf;
+		return new FlatMTMaterialOceanicIJTheme();
 	}
 
 	private static float getUIScale() {
@@ -454,6 +450,26 @@ public class Toolkit {
 		panel.add(passArea, "dock center");
 		panel.add(eye, "dock east");
 		return panel;
+	}
+
+	/**
+	 * Prompts the user for a password using a masked {@link JPasswordField} with a show/hide toggle.
+	 * @param parent Parent component for the dialog
+	 * @param title Dialog title
+	 * @param prompt Label shown above the password field
+	 * @return Password characters entered, or {@code null} if cancelled
+	 */
+	public static char[] promptPassword(Component parent, String title, String prompt) {
+		JPasswordField field = new JPasswordField(24);
+		JPanel panel = new JPanel(new MigLayout("wrap 1", "[fill,grow]"));
+		panel.add(new JLabel(prompt));
+		panel.add(wrapPasswordField(field));
+		int result = JOptionPane.showConfirmDialog(parent, panel, title,
+				JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
+		if (result != JOptionPane.OK_OPTION) {
+			return null;
+		}
+		return field.getPassword();
 	}
 
 	public static JFileChooser createCAD3Chooser(String fileName) {

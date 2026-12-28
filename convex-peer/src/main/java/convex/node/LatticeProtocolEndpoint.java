@@ -20,7 +20,6 @@ import convex.api.Acquiror;
 import convex.api.Convex;
 import convex.core.ErrorCodes;
 import convex.core.Result;
-import convex.core.cpos.CPoSConstants;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
@@ -38,7 +37,6 @@ import convex.core.exceptions.ResultException;
 import convex.core.exceptions.ValidationException;
 import convex.core.lang.RT;
 import convex.core.message.AConnection;
-import convex.core.message.BoundedMessageQueue;
 import convex.core.message.ChallengeSigner;
 import convex.core.message.Message;
 import convex.core.message.MessageTag;
@@ -79,7 +77,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 	private final NodeServer<?> node;
 	private final LatticePropagatorConfig config;
 	private final AStore store;
-	private final BoundedMessageQueue inboundQueue;
+	private final FairInboundQueue inboundQueue;
 	private final Semaphore acquisitionPermits;
 	private final Predicate<Message> inboundRetry=this::offerInboundBlocking;
 	private final Predicate<Message> inboundRejected=message -> false;
@@ -105,7 +103,6 @@ final class LatticeProtocolEndpoint implements Closeable {
 	private volatile ChallengeSigner transportSigner;
 	private volatile Predicate<Message> applicationMessageHandler;
 	private volatile InboundLatticeListener inboundLatticeListener;
-	private volatile Predicate<AccountKey> challengerAdmission;
 
 	LatticeProtocolEndpoint(LatticePropagator propagator,NodeServer<?> node,
 			LatticePropagatorConfig config) {
@@ -113,7 +110,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 		this.node=node;
 		this.config=config;
 		this.store=propagator.getStore();
-		this.inboundQueue=new BoundedMessageQueue(
+		this.inboundQueue=new FairInboundQueue(
 			config.getInboundQueueSize(),config.getMaxInboundQueueBytes());
 		this.acquisitionPermits=new Semaphore(config.getInboundQueueSize());
 		this.inboundVerifier=new LatticeInboundVerifier(() -> transportSigner);
@@ -132,11 +129,6 @@ final class LatticeProtocolEndpoint implements Closeable {
 	/** Configures the post-merge observer for values received through this group. */
 	void setInboundLatticeListener(InboundLatticeListener listener) {
 		this.inboundLatticeListener=listener;
-	}
-
-	/** Configures which nodes that challenge this group over inbound connections are challenged back. */
-	void setChallengerAdmission(Predicate<AccountKey> admission) {
-		this.challengerAdmission=admission;
 	}
 
 	/** Starts this group's ordered ingress and maintenance workers. */
@@ -241,23 +233,36 @@ final class LatticeProtocolEndpoint implements Closeable {
 		return inboundVerifier.claimedKeys();
 	}
 
-	/** Releases every resource scoped to one physical connection. */
+	/** A normal disconnect can follow the last byte of a complete checkpoint. */
 	void removeConnection(AConnection connection) {
 		if (connection==null) return;
 		inboundConnections.remove(connection);
+		if (connection.isClosed()) {
+			inboundQueue.disconnect(connection);
+		} else {
+			evict(connection);
+		}
 		inboundVerifier.forget(connection);
 		connectionStats.remove(connection);
 		propagator.getConnectionManager().removeUpgradedInboundConnection(connection);
 		Set<Acquiror> acquisitions=activeAcquirors.get(connection);
 		if (acquisitions!=null) acquisitions.forEach(Acquiror::close);
+	}
+
+	private void evict(AConnection connection) {
+		inboundQueue.removeConnection(connection);
 		acquiredMessages.keySet().removeIf(message -> message.getConnection()==connection);
 		acquisitionFailures.keySet().removeIf(message -> message.getConnection()==connection);
 	}
 
 	/** Retires an unresponsive owned socket, allowing an outbound-only peer to reconnect. */
 	void retireConnection(AConnection connection) {
-		connection.close();
-		removeConnection(connection);
+		evict(connection);
+		try {
+			connection.close();
+		} finally {
+			removeConnection(connection);
+		}
 	}
 
 	/** Handles a message synchronously; primarily useful for deterministic tests. */
@@ -275,9 +280,11 @@ final class LatticeProtocolEndpoint implements Closeable {
 
 	private ConnectionContext prepare(Message message) {
 		AConnection connection=message.getConnection();
-		ConnectionStats stats=statsFor(connection);
+		boolean disconnected=connection!=null && connection.isClosed();
+		ConnectionStats stats=disconnected ? null : statsFor(connection);
 		Throwable acquisitionFailure=acquisitionFailures.remove(message);
 		boolean acquired=acquiredMessages.remove(message)!=null;
+		if (disconnected && acquisitionFailure!=null) return null;
 		if (!acquired && acquisitionFailure==null) recordReceived(stats);
 		if (acquisitionFailure!=null) {
 			if (isSenderFault(acquisitionFailure)) recordMergeReject(connection,stats);
@@ -285,7 +292,10 @@ final class LatticeProtocolEndpoint implements Closeable {
 			return null;
 		}
 		if (!decodeOrAcquire(message,connection,acquired,stats)) return null;
-		if (connection!=null && connection.isTrusted()) {
+		if (connection!=null && connection.isClosed()) {
+			MessageType type=message.getType();
+			if (type!=MessageType.LATTICE_VALUE && type!=MessageType.DATA) return null;
+		} else if (connection!=null && connection.isTrusted()) {
 			propagator.getConnectionManager().received(connection.getTrustedKey(),connection);
 		}
 		return new ConnectionContext(connection,stats,acquired);
@@ -299,7 +309,9 @@ final class LatticeProtocolEndpoint implements Closeable {
 			return true;
 		} catch (MissingDataException e) {
 			if (!acquired && connection!=null && connection.isTrusted()) {
-				beginLatticeAcquisition(message,stats);
+				// Only a lattice push can initiate acquisition, even when the
+				// incomplete envelope has yet to reveal its message type.
+				if (admitPush(message,stats)) beginLatticeAcquisition(message,stats);
 				return false;
 			}
 			recordDecodeError(connection,stats);
@@ -308,6 +320,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 			return false;
 		} catch (Exception e) {
 			recordDecodeError(connection,stats);
+			if (connection!=null && connection.isClosed()) return false;
 			try {
 				message.returnMessage(Message.createResult(Result.fromException(e).withID(message.getRequestID())));
 			} catch (Exception ignored) {
@@ -350,6 +363,11 @@ final class LatticeProtocolEndpoint implements Closeable {
 	}
 
 	private void processLatticeQuery(Message message) throws BadFormatException {
+		Result refusal=propagator.readRefusal(message.getConnection());
+		if (refusal!=null) {
+			message.returnResult(refusal);
+			return;
+		}
 		AVector<?> payload=convex.core.lang.RT.ensureVector(message.getPayload());
 		if (payload==null || payload.count()!=3 || !MessageTag.LATTICE_QUERY.equals(payload.get(0))) {
 			message.returnResult(Result.create(message.getRequestID(),
@@ -405,7 +423,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 
 		if (trusted) {
 			long budget=propagator.getMaxDeltaBroadcastSize();
-			ArrayList<ACell> cells=(bound<=budget) ? collectBranches(result.getValue(),budget) : null;
+			ArrayList<ACell> cells=(bound<=budget) ? LatticeTransfer.collectBranches(result.getValue(),budget) : null;
 			if (cells!=null && !cells.isEmpty()) {
 				try {
 					List<Message> chunks=Message.createDataMessages(cells,singleLimit,budget);
@@ -422,28 +440,6 @@ final class LatticeProtocolEndpoint implements Closeable {
 		// Root only: the result and the value's top cell, always small
 		message.returnMessage(Message.create(MessageType.RESULT,result,
 			Format.encodeMultiCell(result,false,0)));
-	}
-
-	/**
-	 * Collects every non-embedded cell reachable from a value, or returns null if
-	 * their encodings exceed the byte budget.
-	 */
-	private static ArrayList<ACell> collectBranches(ACell value, long byteBudget) {
-		ArrayList<ACell> cells=new ArrayList<>();
-		ArrayList<Ref<?>> stack=new ArrayList<>();
-		HashSet<Ref<?>> seen=new HashSet<>();
-		Cells.visitBranchRefs(value,stack::add);
-		long total=0;
-		while (!stack.isEmpty()) {
-			Ref<?> ref=stack.remove(stack.size()-1);
-			if (!seen.add(ref)) continue;
-			ACell cell=ref.getValue();
-			total+=cell.getEncodingLength();
-			if (total>byteBudget) return null;
-			cells.add(cell);
-			Cells.visitBranchRefs(cell,stack::add);
-		}
-		return cells;
 	}
 
 	private void processData(Message message,ConnectionStats stats)
@@ -467,7 +463,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 	}
 
 	private void processDataRequest(Message message) throws BadFormatException {
-		Message response=message.makeDataResponse(store);
+		Message response=propagator.getConnectionManager().dataResponse(message);
 		if (!message.returnMessage(response)) log.debug("Unable to return lattice data: send buffer full");
 	}
 
@@ -480,15 +476,13 @@ final class LatticeProtocolEndpoint implements Closeable {
 
 	/**
 	 * Challenges back a node that challenged this group by name over an inbound
-	 * connection, when the application admits its key; proving it makes the
-	 * connection an outbound route. A challenge naming no key, or another node's, is
-	 * one any node could replay, so it admits nothing.
+	 * connection when the group wants to authenticate its key. A challenge
+	 * naming no key, or another node's, could be replayed and admits nothing.
 	 */
 	private void admitChallenger(Message message) {
-		Predicate<AccountKey> admission=challengerAdmission;
 		ChallengeSigner signer=transportSigner;
 		AConnection connection=message.getConnection();
-		if (admission==null || signer==null || connection==null || connection.isTrusted()
+		if (signer==null || connection==null || connection.isTrusted()
 				|| !ownsInbound(connection)) return;
 		try {
 			AVector<ACell> payload=message.getPayload();
@@ -498,8 +492,9 @@ final class LatticeProtocolEndpoint implements Closeable {
 			if (!Message.LATTICE_PEER_CHALLENGE_CONTEXT.equals(challenge.get(2))) return;
 			if (!signed.checkSignature()) return;
 			AccountKey challenger=signed.getAccountKey();
-			if (challenger==null || challenger.equals(signer.getAccountKey()) || !admission.test(challenger)) return;
-			inboundVerifier.maybeStart(connection,propagator,challenger);
+			if (challenger==null || challenger.equals(signer.getAccountKey())
+					|| !propagator.shouldAuthenticate(challenger)) return;
+			inboundVerifier.maybeStart(connection,propagator,challenger,false);
 		} catch (RuntimeException e) {
 			log.debug("Unable to admit challenger on {}: {}",connection.getRemoteAddress(),e.getMessage());
 		}
@@ -519,7 +514,26 @@ final class LatticeProtocolEndpoint implements Closeable {
 		}
 	}
 
+	private boolean admitPush(Message message,ConnectionStats stats) {
+		LatticeGroupPolicy policy=propagator.getPolicy();
+		if (policy==LatticeGroupPolicy.DEFAULT) return true;
+		AConnection connection=message.getConnection();
+		try {
+			if (policy.allowsPush(connection==null ? null : connection.getTrustedKey())) return true;
+		} catch (Throwable e) {
+			Utils.checkRequestFailure(e);
+			propagator.recordFailure("push policy",e);
+			returnLatticeResult(message,Result.error(ErrorCodes.EXCEPTION,"Push policy failed"));
+			return false;
+		}
+		recordMergeReject(connection,stats);
+		returnLatticeResult(message,Result.error(ErrorCodes.TRUST,"Lattice push refused"));
+		return false;
+	}
+
 	private void prepareLatticeValue(Message message,ConnectionStats stats) {
+		// Even reading the value slot can require acquisition of an indirect cell.
+		if (!admitPush(message,stats)) return;
 		try {
 			Message complete=completeLatticeMessage(message);
 			processLatticeValue(complete,stats);
@@ -573,6 +587,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 		ACell value=payload.value();
 
 		ACell[] path=payload.path().toCellArray();
+		if (!admitPush(message,stats)) return;
 		NodeServer.MergeOutcome outcome=node.mergeInbound(path,value);
 		if (!outcome.accepted()) {
 			if (outcome.senderFault()) {
@@ -587,7 +602,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 		recordAccept(stats);
 		notifyAccepted(message.getConnection(),path,value,outcome.changed());
 		ACell id=message.getRequestID();
-		if (id!=null && message.getConnection()!=null
+		if (id!=null && message.getConnection()!=null && !message.getConnection().isClosed()
 				&& !message.returnMessage(Message.createResult(id,null,null))) {
 			log.debug("Unable to return lattice result: send buffer full");
 		}
@@ -639,6 +654,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 
 	private void beginLatticeAcquisition(Message message,ConnectionStats stats) {
 		AConnection connection=message.getConnection();
+		if (connection!=null && connection.isClosed()) return;
 		if (connection==null) {
 			recordMergeReject(null,stats);
 			return;
@@ -660,15 +676,23 @@ final class LatticeProtocolEndpoint implements Closeable {
 			try {
 				if (error==null) {
 					acquiredMessages.put(complete,propagator);
-					if (!offerInboundBlocking(complete)) acquiredMessages.remove(complete);
+					if (!offerInternal(complete)) acquiredMessages.remove(complete);
 				} else {
 					acquisitionFailures.put(message,unwrapCompletion(error));
-					if (!offerInboundBlocking(message)) acquisitionFailures.remove(message);
+					if (!offerInternal(message)) acquisitionFailures.remove(message);
 				}
 			} finally {
 				acquisitionPermits.release();
 			}
 		});
+	}
+
+	/** Enqueues an internal acquisition completion/failure on the reserved lane. */
+	private boolean offerInternal(Message message) {
+		if (!acceptingInbound) return false;
+		if (!inboundQueue.offerInternal(message)) return false;
+		if (!acceptingInbound && inboundQueue.remove(message)) return false;
+		return true;
 	}
 
 	private CompletableFuture<Message> acquireLatticeMessage(Message message,AConnection connection) {
@@ -787,19 +811,16 @@ final class LatticeProtocolEndpoint implements Closeable {
 		} catch (Error e) {
 			Utils.checkRequestFailure(e);
 			messageFailures.log(e,"Rejected propagation message");
-			closeFaultingConnection(message);
+			closeFaultingConnection(message.getConnection());
 		}
 	}
 
-	private void closeFaultingConnection(Message message) {
-		AConnection connection=message.getConnection();
+	private void closeFaultingConnection(AConnection connection) {
 		if (connection==null) return;
 		try {
-			connection.close();
+			retireConnection(connection);
 		} catch (Exception ignored) {
 			// Best effort.
-		} finally {
-			removeConnection(connection);
 		}
 	}
 
@@ -834,6 +855,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 		HashSet<AConnection> candidates=new HashSet<>(connectionStats.keySet());
 		candidates.addAll(inboundConnections);
 		candidates.addAll(activeAcquirors.keySet());
+		candidates.addAll(inboundQueue.trackedConnections());
 		for (AConnection connection:candidates) if (connection.isClosed()) removeConnection(connection);
 	}
 
@@ -863,12 +885,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 		stats.consecutiveRejects++;
 		long limit=config.getMaxConsecutiveRejects();
 		if (limit>0 && stats.consecutiveRejects>=limit && connection!=null && !connection.isClosed()) {
-			try {
-				connection.close();
-			} catch (Exception ignored) {
-				// Best effort.
-			}
-			removeConnection(connection);
+			closeFaultingConnection(connection);
 		}
 	}
 
@@ -892,6 +909,22 @@ final class LatticeProtocolEndpoint implements Closeable {
 			decodeErrors+=stats.decodeErrors;
 		}
 		return new InboundStats(connections,received,accepted,rejected,decodeErrors);
+	}
+
+	FairInboundQueue.QueueSnapshot getInboundQueueStats() {
+		return inboundQueue.getQueueStats();
+	}
+
+	ConnectionInboundStats getInboundConnectionStats(AConnection connection) {
+		ConnectionStats stats=(connection==null) ? null : connectionStats.get(connection);
+		FairInboundQueue.ConnectionQueueSnapshot q=inboundQueue.getConnectionStats(connection);
+		if (stats==null) {
+			return new ConnectionInboundStats(0,0,0,0,q.backpressured(),
+				q.queuedMessages(),q.queuedBytes(),q.maxObservedMessages(),q.maxObservedBytes());
+		}
+		return new ConnectionInboundStats(stats.messagesReceived,stats.mergesAccepted,
+			stats.mergesRejected,stats.decodeErrors,q.backpressured(),
+			q.queuedMessages(),q.queuedBytes(),q.maxObservedMessages(),q.maxObservedBytes());
 	}
 
 	private void returnLatticeResult(Message message,Result result) {
@@ -938,10 +971,14 @@ final class LatticeProtocolEndpoint implements Closeable {
 		}
 	}
 
-	@Override
-	public void close() throws IOException {
-		// Stop admission before collecting sockets below: a connection attached after
-		// this is turned away by its own check
+	/**
+	 * Stops admitting new inbound connections and protocol messages, cancels pending
+	 * verifications and acquisitions, and drains the inbound worker, while leaving
+	 * established inbound sockets open so final broadcasts can be written to them.
+	 */
+	void stopIngress() throws IOException {
+		// Stop admission before collecting acquisitions and workers: a connection
+		// attached after this is turned away by its own check.
 		acceptingInbound=false;
 		inboundRunning=false;
 
@@ -953,10 +990,26 @@ final class LatticeProtocolEndpoint implements Closeable {
 		cleanup.run(this::stopAcquisitions);
 		cleanup.run(this::stopInboundWorker);
 		cleanup.run(this::stopMaintenance);
+		cleanup.finish(IOException.class);
+	}
+
+	/** Closes all physical inbound connections owned by this endpoint and clears stats. */
+	void closeInboundConnections() throws IOException {
+		acceptingInbound=false;
+		inboundRunning=false;
+		Cleanup cleanup=new Cleanup();
 		for (AConnection connection:Set.copyOf(inboundConnections)) {
 			cleanup.run(() -> closeInboundConnection(connection));
 		}
 		connectionStats.clear();
+		cleanup.finish(IOException.class);
+	}
+
+	@Override
+	public void close() throws IOException {
+		Cleanup cleanup=new Cleanup();
+		cleanup.run(this::stopIngress);
+		cleanup.run(this::closeInboundConnections);
 		cleanup.finish(IOException.class);
 	}
 
@@ -997,6 +1050,11 @@ final class LatticeProtocolEndpoint implements Closeable {
 	/** Immutable aggregate of connection-scoped ingress counters for one group. */
 	record InboundStats(long connections,long messagesReceived,long mergesAccepted,
 		long mergesRejected,long decodeErrors) {}
+
+	/** Immutable per-connection ingress and fair-queue counters. */
+	record ConnectionInboundStats(long messagesReceived,long mergesAccepted,long mergesRejected,
+		long decodeErrors,long backpressured,int queuedMessages,long queuedBytes,
+		int maxObservedMessages,long maxObservedBytes) {}
 
 	private static final class ConnectionStats {
 		long messagesReceived;

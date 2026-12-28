@@ -15,12 +15,13 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.core.util.MergeFunction;
 import convex.core.util.Utils;
 import convex.db.jdbc.ConvexDriver;
 import convex.db.lattice.SQLDatabase;
 import convex.lattice.ALatticeComponent;
-import convex.lattice.MapComponent;
+import convex.lattice.AMapComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
 
@@ -77,7 +78,7 @@ import convex.lattice.cursor.Cursors;
  * Connection conn = DriverManager.getConnection("jdbc:convex:database=mydb");
  * </pre>
  */
-public class ConvexDB extends ALatticeComponent<AHashMap<AString, Index<Keyword, ACell>>> {
+public class ConvexDB extends AMapComponent<AString, Index<Keyword, ACell>, AHashMap<AString, Index<Keyword, ACell>>> {
 
 	/** Keyword for the tables section within a database. */
 	public static final Keyword KEY_TABLES = Keyword.intern("tables");
@@ -186,21 +187,6 @@ public class ConvexDB extends ALatticeComponent<AHashMap<AString, Index<Keyword,
 		return new ConvexDB(parent.path(), policy);
 	}
 
-	/**
-	 * Connects to a containing component at the database-map level, as a live view of
-	 * the component's cursor that receives no incoming values and stamps writes with the
-	 * runtime clock.
-	 *
-	 * @param parent Containing database-map component
-	 * @param policy Merge policy for each database, for example {@code RowLWW::merge}
-	 * @return ConvexDB over the containing component's cursor
-	 */
-	public static ConvexDB connect(ALatticeComponent<AHashMap<AString, Index<Keyword, ACell>>> parent,
-			BinaryOperator<Index<Keyword, ACell>> policy) {
-		if (parent==null) throw new IllegalArgumentException("Parent component must not be null");
-		return new ConvexDB(parent.cursor(), policy);
-	}
-
 	/** Subclasses override this to return their own type, so forks keep their databases, policy and clock. */
 	@Override
 	public ConvexDB rebind(AForkableCursor<AHashMap<AString, Index<Keyword, ACell>>> cursor) {
@@ -222,29 +208,31 @@ public class ConvexDB extends ALatticeComponent<AHashMap<AString, Index<Keyword,
 		return rebind(storage.fork());
 	}
 
-	/**
-	 * Returns the cursor of a named database's state, for constructing database
-	 * components. A missing database map is created only by a changed write.
-	 *
-	 * @param name Database name
-	 * @return Cursor of the database's state, which may be absent
-	 */
-	public AForkableCursor<Index<Keyword, ACell>> path(AString name) {
-		return new MapComponent<>(cursor()).path(name);
+	@Override
+	protected AHashMap<AString, Index<Keyword, ACell>> requireMap(ACell value) {
+		if (value == null) return null;
+		AHashMap<AString, Index<Keyword, ACell>> map = RT.ensureHashMap(value);
+		if (map == null) throw new IllegalStateException("Database map must be a hash map");
+		return map;
+	}
+
+	@Override
+	protected AHashMap<AString, Index<Keyword, ACell>> createContainer() {
+		return EMPTY;
 	}
 
 	/**
 	 * Returns the component for a named database, which may be absent, with this
 	 * ConvexDB's policy and clock. Connecting and reading create nothing; the first
-	 * changed write creates the database. Merge, delivery and database operations all
-	 * use this component, so an override supplying a database with another policy
-	 * changes how that database merges.
+	 * changed write creates the database, and the database map if it is missing.
+	 * Merge, delivery and database operations all use this component, so an override
+	 * supplying a database with another policy changes how that database merges.
 	 *
 	 * @param name Database name
-	 * @return SQLDatabase bound to {@link #path(AString)}
+	 * @return SQLDatabase bound to the named entry of this database map
 	 */
 	public SQLDatabase database(AString name) {
-		return SQLDatabase.connect(this, name);
+		return SQLDatabase.connect(entry(name), name, policy, clock);
 	}
 
 	/**
@@ -261,17 +249,17 @@ public class ConvexDB extends ALatticeComponent<AHashMap<AString, Index<Keyword,
 	 * This database map's merge: a union of database names, with each database's state
 	 * merged by the policy of its {@link #database(AString)} component. Databases merge
 	 * independently, since nothing spans them. It is a pure function that reads and
-	 * writes no state. Entries that are not database states are ignored, and an absent
-	 * map stays absent when nothing is accepted.
+	 * writes no state. Each database judges its own entry, and an absent map stays
+	 * absent when nothing is accepted.
 	 *
 	 * @param own Established database map, kept on ties; null if absent
-	 * @param other Database map to merge in; null if absent
+	 * @param incoming Database map to merge in, of any type; null if absent. A value
+	 *        that is not a hash map is not merged.
 	 * @return Merged database map
 	 */
 	@SuppressWarnings({"unchecked", "rawtypes"})
 	public AHashMap<AString, Index<Keyword, ACell>> mergeValues(AHashMap<AString, Index<Keyword, ACell>> own,
-			AHashMap<AString, Index<Keyword, ACell>> other) {
-		ACell incoming = other;
+			ACell incoming) {
 		if (!(incoming instanceof AHashMap)) return own;
 		// Foreign entries stay untyped until they are checked as database states
 		AHashMap<AString, ACell> base = (own == null) ? Maps.empty() : (AHashMap) own;
@@ -283,16 +271,17 @@ public class ConvexDB extends ALatticeComponent<AHashMap<AString, Index<Keyword,
 
 			@Override
 			public ACell merge(Object key, ACell a, ACell b) {
-				if (!(key instanceof AString name) || !(b instanceof Index)) return a;
+				if (!(key instanceof AString name)) return a;
 				if (a != null && !(a instanceof Index)) return a;
-				return database(name).mergeValues((Index<Keyword, ACell>) a, (Index<Keyword, ACell>) b);
+				// The database judges its own incoming state
+				return database(name).mergeValues((Index<Keyword, ACell>) a, b);
 			}
 		});
 		return (own == null && merged.isEmpty()) ? null : (AHashMap) merged;
 	}
 
 	@Override
-	public AHashMap<AString, Index<Keyword, ACell>> merge(AHashMap<AString, Index<Keyword, ACell>> incoming) {
+	public AHashMap<AString, Index<Keyword, ACell>> merge(ACell incoming) {
 		return cursor().updateAndGet(own -> mergeValues(own, incoming));
 	}
 

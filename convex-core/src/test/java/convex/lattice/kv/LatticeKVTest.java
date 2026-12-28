@@ -22,11 +22,28 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMDouble;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.ReadOnlyCursorException;
+import convex.test.lattice.ComponentChecks;
 
 /**
  * Tests for the LatticeKV key-value store.
  */
 public class LatticeKVTest {
+
+	@Test
+	void snapshotFreezesBothValuesAndExpiry() {
+		var clock = new AtomicReference<>(CVMLong.ONE);
+		var kv = LatticeKV.create(Strings.create("a"), clock::get);
+		kv.set("first", CVMLong.ONE, 10);
+		var captured = kv.snapshot();
+		clock.set(CVMLong.create(11));
+		assertFalse(kv.exists("first"));
+		assertTrue(captured.exists("first"));
+		assertEquals(10, captured.ttl("first"));
+		kv.set("first", CVMLong.ZERO);
+		assertEquals(CVMLong.ONE, captured.get("first"));
+		assertThrows(ReadOnlyCursorException.class, () -> captured.del("first"));
+	}
 
 	// ===== KVEntry Tests =====
 
@@ -58,6 +75,21 @@ public class LatticeKVTest {
 		assertEquals(fixed, KVEntry.getUTime(entry), "utime should be the injected clock timestamp");
 	}
 
+	@Test public void keepsTheComponentMergeRules() {
+		LatticeKV kv=LatticeKV.create(Strings.create("replica"),() -> CVMLong.create(5000));
+		AString a=Strings.create("a");
+		AString b=Strings.create("b");
+		assertNull(ComponentChecks.checkCommutingDeliveries(kv,
+			Index.of(a,KVEntry.createValue(Strings.create("x"),CVMLong.create(1000)),b,KVEntry.createValue(Strings.create("y"),CVMLong.create(1000))),
+			Index.of(a,KVEntry.createValue(Strings.create("z"),CVMLong.create(2000)))));
+		// Equal timestamps tie: the held entry stays
+		assertNull(ComponentChecks.checkDeliveries(kv,
+			Index.of(a,KVEntry.createValue(Strings.create("x"),CVMLong.create(1000))),
+			Index.of(a,KVEntry.createValue(Strings.create("z"),CVMLong.create(1000)))));
+		assertNull(ComponentChecks.checkRefusedDeliveries(kv,
+			Index.of(a,KVEntry.createValue(Strings.create("x"),CVMLong.create(1000))),CVMLong.ONE,Vectors.of(a)));
+	}
+
 	@Test public void forksRetainTheClockForWritesAndExpiry() {
 		var time=new AtomicReference<>(CVMLong.create(100));
 		var kv=LatticeKV.create(Strings.create("replica"),time::get);
@@ -67,7 +99,7 @@ public class LatticeKVTest {
 		time.set(CVMLong.create(120));
 		assertEquals(30,draft.ttl("a"));
 		draft.set("b",Strings.create("second"));
-		assertEquals(time.get(),KVEntry.getUTime(draft.cursor().get().get(Strings.create("b"))));
+		assertEquals(time.get(),KVEntry.getUTime(draft.value().get(Strings.create("b"))));
 		// Publication reconciles state without consulting a mutation clock.
 		time.set(null);
 		draft.sync();
@@ -121,6 +153,33 @@ public class LatticeKVTest {
 		assertTrue(KVEntry.isExpired(entry, 6000));
 		assertTrue(KVEntry.isLive(entry, 4999));
 		assertFalse(KVEntry.isLive(entry, 5000));
+	}
+
+	@Test
+	void expiryIsAnOrderedEditAndUsesOneClockReading() {
+		var clock = new java.util.concurrent.atomic.AtomicLong(100);
+		var writer = LatticeKV.create(Strings.create("a"), () -> CVMLong.create(clock.getAndIncrement()));
+		writer.set("k", CVMLong.ONE);
+		var previous = writer.value();
+		assertEquals(1, writer.expire("k", 10));
+		assertEquals(9, writer.ttl("k"));
+		assertEquals(103, clock.get());
+		var other = LatticeKV.create(Strings.create("b"), () -> CVMLong.create(111));
+		other.merge(previous);
+		other.merge(writer.value());
+		other.merge(previous);
+		assertFalse(other.exists("k"));
+		assertEquals(writer.value(), other.value());
+	}
+
+	@Test
+	void overflowingExpiryDoesNotReplaceTheValue() {
+		var kv = LatticeKV.create(Strings.create("test"), () -> CVMLong.ONE);
+		kv.set("k", CVMLong.ONE);
+		var before = kv.value();
+		assertThrows(ArithmeticException.class, () -> kv.expire("k", Long.MAX_VALUE));
+		assertThrows(ArithmeticException.class, () -> kv.set("k", CVMLong.ZERO, Long.MAX_VALUE));
+		assertEquals(before, kv.value());
 	}
 
 	@Test
@@ -194,10 +253,10 @@ public class LatticeKVTest {
 		var time = new AtomicReference<>(CVMLong.create(100));
 		LatticeKV kv = LatticeKV.create(Strings.create("replica"), time::get);
 		kv.set("a", Strings.create("1"));
-		Index<AString, AVector<ACell>> stale = kv.cursor().get();
+		Index<AString, AVector<ACell>> stale = kv.value();
 		time.set(CVMLong.create(200));
 		assertTrue(kv.del("a"));
-		Index<AString, AVector<ACell>> current = kv.cursor().get();
+		Index<AString, AVector<ACell>> current = kv.value();
 
 		assertEquals(current, KVStoreLattice.INSTANCE.merge(current, stale));
 		assertEquals(current, KVStoreLattice.INSTANCE.merge(stale, current));
@@ -437,6 +496,33 @@ public class LatticeKVTest {
 	}
 
 	// ===== Counter Operations =====
+
+	@Test
+	void counterContributionsCannotWrapAndGoBackwards() {
+		var kv = LatticeKV.create();
+		kv.incrby("c", Long.MAX_VALUE);
+		kv.decrby("c", Long.MAX_VALUE);
+		var before = kv.value();
+		assertThrows(ArithmeticException.class, () -> kv.incr("c"));
+		assertThrows(ArithmeticException.class, () -> kv.decr("c"));
+		assertThrows(ArithmeticException.class, () -> kv.incrby("other", Long.MIN_VALUE));
+		assertThrows(ArithmeticException.class, () -> kv.decrby("other", Long.MIN_VALUE));
+		assertEquals(before, kv.value());
+	}
+
+	@Test
+	void mergedCounterChecksTheFinalTotalRegardlessOfReplicaOrder() {
+		var kv = LatticeKV.create(Strings.create("a"));
+		var b = LatticeKV.create(Strings.create("b"));
+		var c = LatticeKV.create(Strings.create("c"));
+		kv.incrby("c", Long.MAX_VALUE);
+		b.incr("c");
+		c.decr("c");
+		kv.merge(b.value());
+		assertThrows(ArithmeticException.class, () -> KVCounter.getValue(kv.get("c")));
+		kv.merge(c.value());
+		assertEquals(Long.MAX_VALUE, KVCounter.getValue(kv.get("c")));
+	}
 
 	@Test
 	public void testCounter() {

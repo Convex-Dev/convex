@@ -3,12 +3,17 @@ package convex.net.impl.netty;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -32,6 +37,7 @@ import convex.core.message.AConnection;
 import convex.core.message.Message;
 import convex.core.message.MessageTag;
 import convex.core.store.NullStore;
+import io.netty.channel.SingleThreadEventLoop;
 import io.netty.channel.embedded.EmbeddedChannel;
 
 @Execution(ExecutionMode.CONCURRENT)
@@ -48,6 +54,80 @@ public class NettyServerTest {
 		assertTrue(boss.isDaemon(), "non-daemon boss event loop thread: "+boss.getName());
 		Thread worker=NettyConnection.getEventLoopGroup().next().submit(Thread::currentThread).get(5,TimeUnit.SECONDS);
 		assertTrue(worker.isDaemon(), "non-daemon worker event loop thread: "+worker.getName());
+	}
+
+	/**
+	 * Once the listening channel has closed, its port refuses connections, even before
+	 * the event loop selects again.
+	 */
+	@Test public void testStopAcceptingReleasesPort() throws Exception {
+		try (NettyServer server=new NettyServer(0)) {
+			server.launch();
+			InetSocketAddress address=new InetSocketAddress(InetAddress.getLoopbackAddress(),server.getPort());
+			CountDownLatch stopped=new CountDownLatch(1);
+			CountDownLatch probed=new CountDownLatch(1);
+			// Stopping on the event loop, then holding it there, keeps it from selecting
+			NettyServer.getEventLoopGroup().next().execute(() -> {
+				server.stopAccepting();
+				stopped.countDown();
+				try {
+					probed.await(10,TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			});
+			try {
+				assertTrue(stopped.await(10,TimeUnit.SECONDS));
+				assertThrows(IOException.class,() -> {
+					try (Socket probe=new Socket()) {
+						probe.connect(address,2_000);
+					}
+				});
+			} finally {
+				probed.countDown();
+			}
+		}
+	}
+
+	/**
+	 * A server stops cleanly while another server, sharing the event loop, has just
+	 * accepted one connection and has a second waiting.
+	 */
+	@Test public void testStopAcceptingWhileOtherServerAccepts() throws Exception {
+		try (NettyServer busy=new NettyServer(0); NettyServer server=new NettyServer(0);
+				Socket first=new Socket(); Socket second=new Socket()) {
+			busy.launch();
+			server.launch();
+			InetSocketAddress address=new InetSocketAddress(InetAddress.getLoopbackAddress(),busy.getPort());
+			FutureTask<Void> stop=new FutureTask<>(server::stopAccepting,null);
+			Thread stopper=new Thread(stop);
+			CompletableFuture<Void> staged=new CompletableFuture<>();
+			SingleThreadEventLoop loop=(SingleThreadEventLoop) NettyServer.getEventLoopGroup().next();
+			loop.execute(() -> {
+				try {
+					first.connect(address,2_000);
+				} catch (Throwable e) {
+					staged.completeExceptionally(e);
+					return;
+				}
+				// Queued at the end of this pass, so it runs in the next one, after that
+				// pass has accepted the first connection
+				loop.executeAfterEventLoopIteration(() -> loop.execute(() -> {
+					try {
+						second.connect(address,2_000);
+						stopper.start();
+						// Holds the pass until the stop waits on the loop, so the close runs in it
+						long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+						while (stopper.getState()!=Thread.State.WAITING && System.nanoTime()<deadline) Thread.onSpinWait();
+						staged.complete(null);
+					} catch (Throwable e) {
+						staged.completeExceptionally(e);
+					}
+				}));
+			});
+			staged.get(20,TimeUnit.SECONDS);
+			stop.get(10,TimeUnit.SECONDS);
+		}
 	}
 
 	@Test public void testServerSetup() throws IOException, InterruptedException, TimeoutException, BadFormatException {

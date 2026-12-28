@@ -1,10 +1,12 @@
 package convex.lattice.cursor;
 
+import java.io.IOException;
 import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
 import convex.core.data.ACell;
+import convex.core.store.Persister;
 
 /**
  * Atomic view defined by caller-supplied read and write functions.
@@ -12,11 +14,11 @@ import convex.core.data.ACell;
  * including null, is the viewed value. A view that can find nothing in a stored
  * value is an {@link ATransformCursor} that reports it from {@code viewValue}.
  * The write function replaces the viewed value within the current source value.
- * Both functions must be pure: updates may retry against a changed source.
- * Reading a written value must return that value; writing the current view back
- * must leave the source unchanged (by value equality, including null).
- * The functions must preserve unrelated source data. Any construction or validation belongs to those functions;
- * this cursor has no knowledge of containers, paths or lattices.
+ * The write function must reject invalid input before returning a replacement.
+ * Reading that replacement must return the written value. Writing the current
+ * view back must leave the source unchanged by value, including null.
+ * Both functions must be pure and preserve unrelated source data. Updates may
+ * retry against a changed source.
  *
  * @param <S> Source value type
  * @param <V> Viewed value type
@@ -40,4 +42,11 @@ public final class ProjectionCursor<S extends ACell,V extends ACell> extends ATr
 
 	@Override protected V view(S stored) { return read.apply(stored); }
 	@Override protected S write(S current,V value) { return write.apply(current,value); }
+
+	/** Persists the projected value and returns the source as given. */
+	@Override protected S persistIn(S stored,Persister persister) throws IOException {
+		V value=view(stored);
+		if (value!=null) persister.persist(value);
+		return stored;
+	}
 }

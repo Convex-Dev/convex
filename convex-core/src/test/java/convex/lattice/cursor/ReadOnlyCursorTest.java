@@ -11,15 +11,9 @@ import org.junit.jupiter.api.function.Executable;
 
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
-import convex.core.data.AString;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
-import convex.core.data.Strings;
-import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
-import convex.core.lang.RT;
-import convex.lattice.JSONValueComponent;
-import convex.lattice.ValueComponent;
 import convex.test.Persisters;
 
 class ReadOnlyCursorTest {
@@ -56,7 +50,7 @@ class ReadOnlyCursorTest {
 		assertFalse(view.path(C).exists());
 		assertThrows(MissingValueException.class,() -> view.path(C).get());
 		assertEquals(CVMLong.TWO,view.getOrDefault(CVMLong.TWO,C));
-		assertEquals(Maps.empty(),view.path(C).withDefault(Maps.empty()).get());
+		assertEquals(Maps.empty(),DefaultCursor.create(view.path(C),Maps.empty()).get());
 		root.set(Maps.of(A,CVMLong.TWO));
 		assertEquals(CVMLong.TWO,view.get(A));
 	}
@@ -79,7 +73,7 @@ class ReadOnlyCursorTest {
 		assertRefused(() -> view.persist(Persisters.UNCHANGED));
 		assertRefused(() -> view.path(A).set(CVMLong.ONE));
 		assertRefused(() -> view.path(A).set(CVMLong.TWO));
-		assertRefused(() -> view.withDefault(Maps.empty()).path(B).set(CVMLong.TWO));
+		assertRefused(() -> DefaultCursor.create(view,Maps.empty()).path(B).set(CVMLong.TWO));
 		assertRefused(() -> Transactions.execute(view,draft -> draft.path(A).set(CVMLong.TWO)));
 		assertSame(value,root.get());
 		assertEquals(0,root.writes.get());
@@ -104,24 +98,9 @@ class ReadOnlyCursorTest {
 		assertRefused(() -> view.reconcile(merge));
 		assertRefused(() -> view.<AHashMap<Keyword,ACell>>path().reconcile(merge)); // an empty path is the view itself
 		assertEquals(CVMLong.ONE,view.path(A).reconcile((base,own,other) -> own));
-		assertEquals(root.get(),view.withDefault(Maps.empty()).reconcile((base,own,other) -> own));
+		assertEquals(root.get(),DefaultCursor.create(view,Maps.empty()).reconcile((base,own,other) -> own));
 		assertEquals(0,merges.get());
 		assertEquals(0,root.writes.get());
-	}
-
-	@Test void valueComponentsOverTheViewAreReadOnlyThroughout() {
-		AString a=Strings.create("a");
-		AString zero=Strings.create("0");
-		var root=new Root<ACell>(Maps.of(a,Vectors.of(CVMLong.ONE)));
-		var json=new JSONValueComponent<>(root.readOnly()).resolve(a,zero);
-		assertEquals(CVMLong.ONE,json.value());
-		assertRefused(() -> json.cursor().set(CVMLong.TWO));
-		var component=new ValueComponent<>(root.readOnly());
-		var literal=component.resolve(a);
-		assertRefused(() -> literal.cursor().set(Vectors.empty()));
-		assertRefused(component::sync);
-		assertEquals(Vectors.of(CVMLong.ONE),literal.sync());
-		assertEquals(Vectors.of(CVMLong.ONE),RT.getIn(root.get(),a));
 	}
 
 	@Test void viewsRefuseWithTheSameException() {

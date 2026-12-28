@@ -21,6 +21,17 @@ public final class ConsumerDispatcher<V> implements Consumer<V> {
 	private static final Consumer[] EMPTY_CONSUMERS=new Consumer[0];
 
 	private volatile Consumer<? super V>[] consumers=emptyConsumers();
+	private final System.Logger.Level failureLevel;
+
+	/** Logs uncaught consumer failures at DEBUG. */
+	public ConsumerDispatcher() {
+		this(System.Logger.Level.DEBUG);
+	}
+
+	/** Logs uncaught consumer failures at the supplied level. */
+	public ConsumerDispatcher(System.Logger.Level failureLevel) {
+		this.failureLevel=Objects.requireNonNull(failureLevel);
+	}
 
 	/**
 	 * Registers a consumer unless the same instance is already registered.
@@ -73,7 +84,7 @@ public final class ConsumerDispatcher<V> implements Consumer<V> {
 				consumer.accept(value);
 			} catch (Throwable e) {
 				Utils.checkRequestFailure(e);
-				log.log(System.Logger.Level.DEBUG,"Consumer failed during dispatch",e);
+				log.log(failureLevel,"Consumer failed during dispatch",e);
 			}
 		}
 	}

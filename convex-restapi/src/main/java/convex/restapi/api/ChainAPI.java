@@ -14,7 +14,6 @@ import javax.imageio.ImageIO;
 
 import convex.api.ContentTypes;
 import convex.api.Convex;
-import convex.core.ErrorCodes;
 import convex.core.Result;
 import convex.core.cpos.Block;
 import convex.core.cpos.Order;

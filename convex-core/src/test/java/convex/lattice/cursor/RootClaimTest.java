@@ -2,6 +2,7 @@ package convex.lattice.cursor;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.Duration;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -50,15 +51,16 @@ class RootClaimTest {
 		return Stream.of(
 			writer("set",r -> r.set(CVMLong.TWO)),
 			writer("getAndSet",r -> r.getAndSet(CVMLong.TWO)),
-			writer("compareAndSet",r -> r.compareAndSet(CVMLong.ZERO,CVMLong.TWO)),
+			writer("compareAndSet",r -> assertFalse(r.compareAndSet(CVMLong.ZERO,CVMLong.TWO))),
 			writer("updateAndGet",r -> r.updateAndGet(v -> CVMLong.TWO)),
 			writer("getAndUpdate",r -> r.getAndUpdate(v -> CVMLong.TWO)),
 			writer("accumulateAndGet",r -> r.accumulateAndGet(CVMLong.TWO,(a,b) -> b)),
 			writer("getAndAccumulate",r -> r.getAndAccumulate(CVMLong.TWO,(a,b) -> b)),
 			writer("incoming merge",r -> convex.lattice.ComponentTestSupport.merge(r,MaxLattice.INSTANCE,CVMLong.TWO)),
 			writer("component publication",r -> {
-				var working=new LatticeComponent<>(MaxLattice.INSTANCE,r.fork(),convex.lattice.LatticeContext.EMPTY);
-				working.cursor().set(CVMLong.TWO);
+				var fork=r.fork();
+				var working=new LatticeComponent<>(MaxLattice.INSTANCE,fork,convex.lattice.LatticeContext.EMPTY);
+				fork.set(CVMLong.TWO);
 				working.sync();
 			}));
 	}
@@ -114,7 +116,7 @@ class RootClaimTest {
 		AHashMap<Keyword,ACell> record=Maps.of(X,CVMLong.ZERO,Y,CVMLong.ZERO);
 		var root=new Root<AHashMap<Keyword,ACell>>(Maps.of(A,KEY.signData(record),B,CVMLong.ZERO));
 		AForkableCursor<AHashMap<Keyword,ACell>> signed=SignedCursor.create(root.<SignedData<AHashMap<Keyword,ACell>>>path(A),KEY);
-		AForkableCursor<AInteger> claimed=signed.withDefault(Maps.empty()).path(X);
+		AForkableCursor<AInteger> claimed=DefaultCursor.create(signed,Maps.empty()).path(X);
 		Thread[] writers=new Thread[2];
 		Transactions.executeExclusively(claimed,draft -> {
 			writers[0]=Thread.ofPlatform().start(() -> signed.<AInteger>path(Y).set(CVMLong.ONE));
@@ -132,7 +134,11 @@ class RootClaimTest {
 
 	/** Waits until a thread is parked, as one waiting for a claim is, or has finished. */
 	private static void awaitParked(Thread thread) {
-		while (thread.isAlive() && thread.getState()!=Thread.State.WAITING) Thread.onSpinWait();
+		long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+		while (thread.isAlive() && thread.getState()!=Thread.State.WAITING) {
+			if (System.nanoTime()-deadline>=0) fail("Writer did not park");
+			Thread.onSpinWait();
+		}
 	}
 
 	@SuppressWarnings("unchecked")
@@ -148,6 +154,62 @@ class RootClaimTest {
 	/** An equal tree in new cells, as persisting can give. Assoc would keep the existing map. */
 	private static AHashMap<Keyword,ACell> inNewCells(AHashMap<Keyword,ACell> tree) {
 		return Maps.of(A,copyOfBranch(tree,A),B,copyOfBranch(tree,B));
+	}
+
+	@Test void settersUnderAClaimKeepTheSuppliedReferenceEvenWhenEqual() {
+		var root=tree();
+		var held=root.get();
+		var copy=inNewCells(held);
+		try (var claim=root.claim()) {
+			assertSame(held,root.getAndSet(copy));
+			assertSame(copy,root.get());
+			root.set(held);
+			assertSame(held,root.get());
+		}
+		assertSame(held,root.get());
+	}
+
+	@Test void aClaimProtectsTheValueWhileCASChecksTheReference() {
+		var root=tree();
+		var held=root.get();
+		var copy=inNewCells(held);
+		try (var other=Executors.newVirtualThreadPerTaskExecutor(); var claim=root.claim()) {
+			assertTrue(result(other.submit(() -> root.compareAndSet(held,held))));
+			assertFalse(result(other.submit(() -> root.compareAndSet(copy,held))));
+			assertTrue(result(other.submit(() -> root.compareAndSet(held,copy))));
+			assertFalse(root.compareAndSet(held,null));
+		}
+		assertSame(copy,root.get());
+	}
+
+	@Test void waitersSurviveEqualReplacementAndOwnerEditsUntilRelease() throws Exception {
+		var root=Root.create(CVMLong.ZERO);
+		var interrupted=new AtomicBoolean();
+		Thread writer,claimant;
+		try (var other=Executors.newVirtualThreadPerTaskExecutor(); var claim=root.claim()) {
+			writer=Thread.ofVirtual().start(() -> {
+				Thread.currentThread().interrupt();
+				root.update(v -> CVMLong.create(v.longValue()+1));
+				interrupted.set(Thread.currentThread().isInterrupted());
+			});
+			awaitParked(writer);
+			assertTrue(writer.isAlive());
+			var copy=new CVMLong(0);
+			complete(other.submit(() -> root.set(copy)));
+			assertSame(copy,root.get());
+			claimant=Thread.ofVirtual().start(() -> {
+				try (var inner=root.claim()) {
+					root.update(v -> CVMLong.create(v.longValue()+10));
+				}
+			});
+			awaitParked(claimant);
+			assertTrue(claimant.isAlive());
+			root.set(CVMLong.TWO);
+		}
+		assertTrue(writer.join(Duration.ofSeconds(5)));
+		assertTrue(claimant.join(Duration.ofSeconds(5)));
+		assertTrue(interrupted.get(),"Waiting must preserve interrupt status");
+		assertEquals(CVMLong.create(13),root.get());
 	}
 
 	@Test void anEqualValueDoesNotWaitAndIsTheValueKept() {

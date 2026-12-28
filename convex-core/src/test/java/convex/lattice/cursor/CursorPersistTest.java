@@ -52,14 +52,16 @@ public class CursorPersistTest {
 		assertNotNull(store.refForHash(blob.getHash()));
 	}
 
-	@Test public void viewStoresCellsButLeavesItsSource() throws IOException {
+	@Test public void viewPersistsItsPlaceInTheCursorThatHoldsIt() throws IOException {
 		Keyword key=Keyword.intern("k");
 		ABlob blob=blob(2);
 		Root<Index<Keyword,ACell>> root=Root.create(Index.of(key,Sets.of(blob)));
 		var before=root.get();
-		root.<ASet<ACell>>path(key).persist(this::record);
+		var persisted=root.<ASet<ACell>>path(key).persist(this::record);
 		assertNotNull(store.refForHash(blob.getHash()));
-		assertSame(before,root.get());
+		assertEquals(before,root.get());
+		assertSame(outputs.get(0),persisted);
+		assertSame(persisted,root.get().get(key));
 	}
 
 	@Test public void forkPersistsItsWorkingValueThenItsBaseline() throws IOException {

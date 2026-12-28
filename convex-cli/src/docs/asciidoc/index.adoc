@@ -292,7 +292,7 @@ Index Public Key
 
 <1> First keypair stored in the keystore with the public key starting with `6e89035fce6...` or at index position #1
 
-See <<command-keys>> for more informaton.
+See <<command-keys>> for more information.
 
 
 To start up the local Convex network with the first 4 public keys for the first 4 peers you can run the following command:
@@ -300,7 +300,7 @@ To start up the local Convex network with the first 4 public keys for the first 
 .terminal command
     ./convex local start --public-key=6e89035 --public-key=13e691e --public-key=8291e89 --public-key=ce55bb8 --password=my-password
 
-or you can combine the public key fields together into a single comma seperated list option such as:
+or you can combine the public key fields together into a single comma separated list option such as:
 
 .terminal command
     ./convex local start --public-key=6e89035,13e691e,8291e89,ce55bb8 --password=my-password
@@ -587,7 +587,7 @@ S:: Synced
 |Consensus |Consensus level |Consensus:  20
 |State | First 6 characters of the State hash |State:cfa8fe
 |Belief |First 6 characters of the Belief hash |Belief:2c6f2a
-|Msg |Short message of the event that occured on this peer |Msg: trusted connection
+|Msg |Short message of the event that occurred on this peer |Msg: trusted connection
 |===
 
 [#command-keys]

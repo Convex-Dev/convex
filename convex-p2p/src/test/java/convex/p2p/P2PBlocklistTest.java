@@ -112,6 +112,9 @@ public class P2PBlocklistTest {
 		P2PNode first=track(P2PNode.create(store,NodeConfig.localNetwork(),hubKey));
 		assertTrue(first.block(bob));
 		assertTrue(first.block(s("10.0.0.9")));
+		assertTrue(first.isBlocked(s("167772169")),"the same address as one whole number");
+		assertTrue(first.block(s("blocked.example")));
+		assertTrue(first.isBlocked(s("blocked.example.")),"the same host, root-qualified");
 		closeKeepingStore(first);
 
 		P2PNode second=track(P2PNode.create(store,NodeConfig.localNetwork(),hubKey));

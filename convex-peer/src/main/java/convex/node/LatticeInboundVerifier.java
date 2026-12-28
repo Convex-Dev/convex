@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import org.slf4j.Logger;
@@ -27,8 +28,8 @@ import convex.core.message.Message;
 import convex.core.util.ThreadUtils;
 
 /**
- * Authenticates physically inbound lattice connections before explicitly
- * upgrading them into outbound propagation routes.
+ * Authenticates physically inbound lattice connections. A reader can prove
+ * its identity without becoming an outbound propagation route.
  *
  * <p>Operator assignment to a {@link LatticePropagator} permits inbound lattice
  * access but does not authenticate the remote endpoint. This verifier preserves
@@ -43,6 +44,7 @@ final class LatticeInboundVerifier {
 
 	private record PendingVerification(LatticePropagator owner,
 			AccountKey claimedKey,
+			AtomicBoolean explicitRoute,
 			CompletableFuture<Message> future) {}
 
 	/** Supplies the propagator group's transport identity at challenge time. */
@@ -60,13 +62,31 @@ final class LatticeInboundVerifier {
 
 	/** Starts at most one non-blocking authentication attempt per inbound connection, unless closed. */
 	void maybeStart(AConnection connection, LatticePropagator owner, AccountKey claimedKey) {
-		if (connection == null || owner == null || connection.isClosed()
-				|| connection.isTrusted() || !connection.supportsMessage()
-				|| claimedKey == null) return;
+		maybeStart(connection,owner,claimedKey,true);
+	}
 
+	void maybeStart(AConnection connection,LatticePropagator owner,AccountKey claimedKey,boolean explicitRoute) {
+		if (closed || connection == null || owner == null || connection.isClosed()
+				|| !connection.supportsMessage()
+				|| claimedKey == null) return;
+		if (connection.isTrusted()) {
+			if (explicitRoute && claimedKey.equals(connection.getTrustedKey())) upgrade(owner,connection,claimedKey);
+			return;
+		}
 		CompletableFuture<Message> resultFuture = new CompletableFuture<>();
-		PendingVerification pending = new PendingVerification(owner, claimedKey, resultFuture);
-		if (active.putIfAbsent(connection, pending) != null) return;
+		PendingVerification pending = new PendingVerification(owner, claimedKey, new AtomicBoolean(explicitRoute), resultFuture);
+		// Serialise an explicit request with completion of a challenge already
+		// started for a reader. Only the same claimed key can share its proof.
+		PendingVerification registered=active.compute(connection,(c,current) -> {
+			if (current==null) return c.isTrusted() ? null : pending;
+			if (explicitRoute && claimedKey.equals(current.claimedKey())) current.explicitRoute().set(true);
+			return current;
+		});
+		if (registered==null) {
+			if (explicitRoute && claimedKey.equals(connection.getTrustedKey())) upgrade(owner,connection,claimedKey);
+			return;
+		}
+		if (registered!=pending) return;
 
 		Thread thread = null;
 		try {
@@ -89,6 +109,11 @@ final class LatticeInboundVerifier {
 			if (thread != null) threads.remove(thread);
 			active.remove(connection, pending);
 		}
+	}
+
+	private void upgrade(LatticePropagator owner,AConnection connection,AccountKey key) {
+		LatticeConnectionManager manager=owner.getConnectionManager();
+		if (manager.getUpgradedInboundConnection(key)!=connection) manager.upgradeInboundConnection(connection);
 	}
 
 	private void verify(AConnection connection, PendingVerification pending) {
@@ -115,13 +140,20 @@ final class LatticeInboundVerifier {
 			AccountKey remoteKey = Message.verifyChallengeResponse(
 				result, token, ownKey, Message.LATTICE_PEER_CHALLENGE_CONTEXT,
 				pending.claimedKey());
-			if (remoteKey == null || connection.isClosed()) return;
+			if (remoteKey == null || connection.isClosed() || closed) return;
 
 			// Trust is established only here, for the key the application vouched for:
 			// the response above must be signed by that key. upgradeInboundConnection
 			// independently refuses a connection without a trusted key.
-			connection.setTrustedKey(remoteKey);
-			pending.owner().getConnectionManager().upgradeInboundConnection(connection);
+			active.computeIfPresent(connection,(c,current) -> {
+				if (current!=pending) return current;
+				c.setTrustedKey(remoteKey);
+				return null;
+			});
+			if (!remoteKey.equals(connection.getTrustedKey())) return;
+			if (pending.explicitRoute().get() || pending.owner().allowsUpdates(remoteKey)) {
+				upgrade(pending.owner(),connection,remoteKey);
+			}
 		} catch (Exception e) {
 			log.debug("Inbound lattice authentication failed for {}: {}",
 				connection.getRemoteAddress(), e.getMessage());

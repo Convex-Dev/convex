@@ -18,6 +18,7 @@ import convex.core.exceptions.TODOException;
 import convex.core.lang.RT;
 import convex.core.util.ErrorMessages;
 import convex.core.util.MergeFunction;
+import convex.core.util.ThreeWayMerge;
 import convex.core.util.Utils;
 
 /**
@@ -409,10 +410,19 @@ public abstract class AMap<K extends ACell, V extends ACell> extends ADataStruct
 	public AVector<K> getKeys() {
 		int n=Utils.checkedInt(count);
 		ACell[] keys=new ACell[n];
-		for (int i=0; i<n; i++) {
-			keys[i]=entryAt(i).getKey();
-		}
+		copyKeys(keys,0);
 		return Vectors.wrap(keys);
+	}
+
+	/**
+	 * Copies keys in entry order without loading values. The caller supplies space
+	 * for every key, with the total count already checked to fit a Java array.
+	 * Tree implementations override this to visit each node once.
+	 * @return First unused array position
+	 */
+	protected int copyKeys(ACell[] keys, int offset) {
+		for (int i=0;i<count;i++) keys[offset++]=entryAt(i).getKey();
+		return offset;
 	}
 	
 	/**
@@ -424,6 +434,112 @@ public abstract class AMap<K extends ACell, V extends ACell> extends ADataStruct
 		ArrayList<V> al = new ArrayList<V>(len);
 		accumulateValues(al);
 		return Vectors.create(al);
+	}
+
+	/**
+	 * Visits every changed slot from this map to after. See
+	 * {@link #visitDifferences(AMap, AMap, BiConsumer)} for the entry semantics.
+	 * @param after Later snapshot of the same map kind
+	 * @param visitor Receives each pair of previous and new entries
+	 */
+	public final void visitDifferences(AMap<K,V> after,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		visitDifferences(after,null,visitor);
+	}
+
+	/**
+	 * Visits each changed slot whose key occurs in selection, once. Compares
+	 * whole stored entries as in {@link #mergeThreeWay}. An Index key replaced
+	 * by an alias is one change even if the value is unchanged. A null entry
+	 * means absence, while a present entry may hold nil.
+	 *
+	 * <p>Visits immediate entries only, in unspecified order. The selection
+	 * guides descent so branches known to be unchanged or outside the selection
+	 * can be skipped. Disambiguating a compressed branch may require reading
+	 * a descendant to find its prefix. Exceptions propagate
+	 * without retry. No result map is built.</p>
+	 *
+	 * @param after Later snapshot of the same map kind
+	 * @param selection Map of the same kind, or null for all keys. Values are ignored.
+	 * @param visitor Receives the previous and new entries
+	 * @throws IllegalArgumentException For different map kinds
+	 * @throws UnsupportedOperationException For maps such as records without structural traversal
+	 */
+	public void visitDifferences(AMap<K,V> after,AMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		throw new UnsupportedOperationException("Difference visits not supported for "+getClass().getSimpleName());
+	}
+
+	final boolean sameRoot(AMap<?,?> other) {
+		if (this==other) return true;
+		Hash a=cachedHash();
+		if (a==null) return false;
+		Hash b=other.cachedHash();
+		return b!=null && a.equals(b);
+	}
+
+	/** Ref.equals can hash an entire fresh subtree. Only use evidence already available. */
+	static boolean sameBranch(Ref<?> a,Ref<?> b) {
+		if (a==b) return true;
+		if (a==null || b==null) return false;
+		Hash ah=a.cachedHash(),bh=b.cachedHash();
+		if (ah==null && a.isDirect()) ah=a.getValue().cachedHash();
+		if (bh==null && b.isDirect()) bh=b.getValue().cachedHash();
+		return ah!=null && bh!=null && ah.equals(bh);
+	}
+
+	/**
+	 * Applies the changes from base to own to this destination. Matches entries by
+	 * map slot and compares the whole stored entry, including the key. If one side
+	 * left a slot unchanged, the other side wins. Only a change on both sides
+	 * invokes the function, even for identical changes or two deletions.
+	 *
+	 * <p>A null entry means absence. A present entry may contain a nil value.
+	 * The function must be pure and return an entry for the same slot, or null to
+	 * remove it. Returns this object for an unchanged result. Unilateral changes
+	 * may reuse entire branches of own. Use an empty base for a union with a
+	 * function to resolve collisions.</p>
+	 *
+	 * @param base Common ancestor, of the same map kind as this map
+	 * @param own Edited map, of the same kind
+	 * @param merge Resolves concurrent changes given base, own and destination entries
+	 * @return Merged map
+	 * @throws IllegalArgumentException For different map kinds or a result in another slot
+	 * @throws UnsupportedOperationException For maps such as records without structural merge
+	 */
+	public AMap<K,V> mergeThreeWay(AMap<K,V> base,AMap<K,V> own,ThreeWayMerge<MapEntry<K,V>> merge) {
+		throw new UnsupportedOperationException("Three-way merge not supported for "+getClass().getSimpleName());
+	}
+
+	/**
+	 * A shared first subtree (or Index entry key) proves a common prefix through
+	 * the shallowest split, even when the subtree is only a hash. A hash-map
+	 * leaf can span several digits, so its first key alone is insufficient.
+	 */
+	static boolean sharedPrefix(AMap<?,?> base,AMap<?,?> own,AMap<?,?> dest) {
+		AMap<?,?> first=base.isEmpty()?own:base;
+		return sameStart(first,own) && sameStart(first,dest);
+	}
+
+	private static boolean sameStart(AMap<?,?> first,AMap<?,?> next) {
+		if (first==next || next.isEmpty()) return true;
+		if (first instanceof MapLeaf || next instanceof MapLeaf) return false;
+		return first.getRef(0).equals(next.getRef(0));
+	}
+
+	/** Called with entries already aligned to a single slot. Keep the destination on ties. */
+	final MapEntry<K,V> mergeSlot(MapEntry<K,V> base,MapEntry<K,V> own,
+			MapEntry<K,V> dest,ThreeWayMerge<MapEntry<K,V>> merge) {
+		if (Utils.equals(base,own)) return dest;
+		if (Utils.equals(base,dest)) return own;
+		MapEntry<K,V> result=merge.merge(base,own,dest);
+		if (result==null || result==dest) return result;
+		if (result!=own && result!=base) {
+			MapEntry<K,V> slot=(dest!=null)?dest:own!=null?own:base;
+			if (!slot.keyEquals(result) && !(this instanceof Index<?,?> && slot.getKey() instanceof ABlobLike<?> a
+					&& result.getKey() instanceof ABlobLike<?> b && Index.keyMatch(a,b))) {
+				throw new IllegalArgumentException("Merge changed the entry's slot");
+			}
+		}
+		return Utils.equals(dest,result)?dest:result;
 	}
 
 	/**

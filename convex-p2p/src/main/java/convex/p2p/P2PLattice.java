@@ -1,6 +1,9 @@
 package convex.p2p;
 
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.function.BiFunction;
 
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
@@ -11,15 +14,17 @@ import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Keyword;
+import convex.core.data.MapEntry;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.lattice.generic.KeyedLattice;
-import convex.lattice.generic.LWWLattice;
 import convex.lattice.generic.OwnerMapLattice;
 import convex.lattice.generic.ReservedLattice;
+import convex.lattice.generic.SignedLattice;
 import convex.social.Social;
 
 /**
@@ -44,11 +49,12 @@ import convex.social.Social;
  * serving {@code NODE_ROOT} interoperate on everything they have in common. That is what
  * makes switching a region off a safe local decision.
  *
- * <p>A region outside the rollup is composed the same way {@link #NODE_ROOT} composes
- * social; one that should ship with every node is added to {@code NODE_ROOT} instead.
+ * <p>Application-specific state belongs under {@code :app} (CAD045). Only allocated
+ * ecosystem regions such as {@code :social} belong directly under the root (CAD053).
  *
  * <pre>{@code
- * KeyedLattice root = P2PLattice.NODE_ROOT.addLattice(MyApp.KEY, MyApp.LATTICE);
+ * KeyedLattice apps = KeyedLattice.create(MyApp.KEY, MyApp.LATTICE);
+ * KeyedLattice root = P2PLattice.NODE_ROOT.addLattice(Keywords.APP, apps);
  * }</pre>
  *
  * <h2>Structure</h2>
@@ -56,7 +62,7 @@ import convex.social.Social;
  *   P2PLattice.ROOT (KeyedLattice)                 infrastructure floor
  *   ├── :p2p → KeyedLattice                        shared node registry
  *   │     └── :nodes → OwnerLattice(LWWLattice)      node key → Signed(NodeInfo)
- *   ├── :id  → OwnerLattice(LWWLattice)            user key → Signed(IdentityInfo)
+ *   ├── :id  → OwnerLattice(TimestampOrder)        principal key → Signed(IdentityInfo)
  *   └── :kad → ReservedLattice                     reserved, nothing merges yet
  *
  *   P2PLattice.NODE_ROOT                           what a node serves by default
@@ -79,7 +85,7 @@ import convex.social.Social;
  * carries an optimistic {@code [:LV [*path*] value]} or confirmed
  * {@code [:LV id [*path*] value]} push, and the receiver merges at that literal path.
  * {@link NodeDirectory} owns publication and discovery at exactly this path; the generic
- * generic propagation layer transports it without interpreting the path.
+ * propagation layer transports it without interpreting the path.
  *
  * <h2>Relationship to {@code convex.lattice.p2p.P2PLattice}</h2>
  *
@@ -126,7 +132,7 @@ public class P2PLattice {
 	/** The {@code :nodes} sub-region of {@code :p2p}: node records signed by their node key. */
 	public static final Keyword KEY_NODES = Keywords.NODES;
 
-	/** Top-level {@code :id} region: P2P user identity records. */
+	/** Top-level {@code :id} region: principals' signed identity records. */
 	public static final Keyword KEY_ID = Keywords.ID;
 
 	/** Top-level {@code :kad} region: reserved for Kademlia routing. */
@@ -140,7 +146,7 @@ public class P2PLattice {
 	/** Identity field: display name for this P2P user. */
 	public static final Keyword ID_NAME = Keywords.NAME;
 
-	/** Identity field: {@code AVector} of node {@link AccountKey}s this user operates. */
+	/** Identity field: node keys the principal lists, in published order. */
 	public static final Keyword ID_NODES = Keywords.NODES;
 
 	/** Identity field: optional additional metadata map. */
@@ -164,12 +170,12 @@ public class P2PLattice {
 		convex.lattice.p2p.P2PLattice.NODES_LATTICE;
 
 	/**
-	 * {@code :id} — each P2P user owns a signed, LWW identity record keyed by their
-	 * {@link AccountKey}. Separate from the node registry so one identity can advertise
-	 * several nodes, and so identity claims change independently of transport details.
+	 * {@code :id} — each principal owns a signed, LWW record about itself keyed by
+	 * its {@link AccountKey}. A principal may advertise zero or more nodes.
+	 * Its identity record is independent of any node advertisement.
 	 */
 	public static final OwnerMapLattice<ACell,ACell> ID_LATTICE =
-		OwnerMapLattice.create(LWWLattice.INSTANCE,(owner,key) -> key.equals(owner));
+		OwnerMapLattice.create(IdentityInfo.ORDER,(owner,key) -> key!=null && key.equals(owner));
 
 	/**
 	 * {@code :kad} — reserved for Kademlia routing state. Each node will keep its own
@@ -213,6 +219,18 @@ public class P2PLattice {
 	 */
 	public static final KeyedLattice NODE_ROOT =
 		ROOT.addLattice(Social.KEY_SOCIAL, Social.SOCIAL_LATTICE);
+
+	/**
+	 * Resolve concurrent edits to one identity or node record using its owner rule.
+	 * Keep the destination key and reuse its entry when its envelope wins.
+	 */
+	static MapEntry<ACell,SignedData<ACell>> reconcileRecord(SignedLattice<ACell> rule,
+			MapEntry<ACell,SignedData<ACell>> mine,MapEntry<ACell,SignedData<ACell>> theirs) {
+		if (rule==null) return null;
+		var signed=rule.merge(mine==null?null:mine.getValue(),theirs==null?null:theirs.getValue());
+		if (signed==null) return null;
+		return (theirs==null?mine:theirs).withValue(signed);
+	}
 
 	// ========== NodeInfo helpers ==========
 
@@ -334,6 +352,27 @@ public class P2PLattice {
 		return (AHashMap<Keyword, ACell>) signed.getValue();
 	}
 
+	/** Reads one immutable owner map, including keys decoded as ordinary blobs. */
+	static <T> Map<AccountKey,T> validated(ACell source,BiFunction<AccountKey,ACell,T> parse) {
+		if (!(source instanceof AHashMap<?,?> records)) return Map.of();
+		Map<AccountKey,T> result=new HashMap<>();
+		for (long i=0; i<records.count(); i++) {
+			var entry=records.entryAt(i);
+			AccountKey key=RT.ensureAccountKey(entry.getKey());
+			if (key==null) continue;
+			T record=parse.apply(key,entry.getValue());
+			if (record!=null) result.put(key,record);
+		}
+		return Map.copyOf(result);
+	}
+
+	static boolean keywordFields(AHashMap<?,?> record) {
+		for (long i=0; i<record.count(); i++) {
+			if (!(record.entryAt(i).getKey() instanceof Keyword)) return false;
+		}
+		return true;
+	}
+
 	// ========== Identity helpers ==========
 
 	/**
@@ -344,7 +383,7 @@ public class P2PLattice {
 	 * merges are reproducible and testable.
 	 *
 	 * @param name Display name for this identity (may be null)
-	 * @param nodes Node {@link AccountKey}s operated by this identity (may be null)
+	 * @param nodes Node {@link AccountKey}s listed by this principal (may be null)
 	 * @param metadata Additional metadata (may be null)
 	 * @param timestamp Timestamp in millis, used for LWW ordering
 	 * @return IdentityInfo map

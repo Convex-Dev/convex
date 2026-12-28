@@ -25,6 +25,139 @@ Application Code
 All three access methods share the same underlying cursor chain. Writes via JDBC
 are immediately visible to the lattice API and vice versa.
 
+## Custom database views
+
+Use [DatabaseView](LATTICE-DB-ARCHITECTURE.md#reading-a-database-component)
+to query a component directly, without registering it or creating a standard
+database. For example, given a `DatabaseView labels` exposing a table named
+`LABELS` with columns `ID` and `LABEL`, the following opens a read-only connection.
+
+```java
+try (var c = ConvexDriver.connectView("CUSTOM", labels);
+     var s = c.createStatement();
+     var rows = s.executeQuery("SELECT label FROM labels WHERE id = 2")) {
+    while (rows.next()) System.out.println(rows.getString(1));
+}
+```
+
+Unquoted identifiers fold to upper case on this connection. SQL writes are
+refused with SQLSTATE `25006`. The application owns the component's transaction
+scope. Starting a JDBC transaction on the view is unsupported (`0A000`).
+
+For a join, mount the same view on an existing Convex JDBC connection.
+Here `main` is a standard `SQLDatabase` containing an `ORDERS` table.
+
+```java
+try (var c = ConvexDriver.connect(main); var s = c.createStatement()) {
+    var root = c.unwrap(org.apache.calcite.jdbc.CalciteConnection.class).getRootSchema();
+    root.add("CUSTOM", new ConvexSchema(labels, "CUSTOM"));
+    try (var rows = s.executeQuery(
+            "SELECT l.label, o.amount FROM orders o JOIN custom.labels l ON o.id = l.id")) {
+        while (rows.next()) System.out.println(rows.getString(1));
+    }
+}
+```
+
+Use the same name for the mount and its `ConvexSchema`. A view mounted this
+way stays read-only on a writable connection. A transaction on the standard database
+forks only that database. Joining independent components gives no guarantee
+of an atomic snapshot across them.
+
+### Querying Convex KV
+
+`convex.db.lattice.KVDatabaseView` exposes a `LatticeKV` (including
+`KVDatabase.kv()`) as a read-only `ENTRIES` table. Use it on its own or mount
+it with `new ConvexSchema(view, "KV")` as above to join with standard tables.
+
+```java
+var view = new KVDatabaseView(kv);
+try (var c = ConvexDriver.connectView("KV", view);
+     var p = c.prepareStatement(
+         "SELECT entry_type, item_value FROM entries WHERE key_name = ?")) {
+    p.setString(1, "visits");
+    try (var r = p.executeQuery()) {
+        if (r.next()) System.out.println(r.getObject("ITEM_VALUE"));
+    }
+}
+```
+
+Each table opening takes a snapshot of the store and its expiry clock. Prepared
+queries see fresh state on execution. Pass `kv.snapshot()` to the constructor
+to hold the same state and time across multiple reads. Expired and deleted keys
+are absent. A live nil value has a row with a SQL null.
+
+| Column | Meaning |
+| --- | --- |
+| `KEY_NAME` | String primary key, with point lookup |
+| `ENTRY_TYPE` | `value`, `counter`, `hash`, `set`, `zset` or `list` |
+| `ITEM_VALUE` | Dynamic (`ANY`). Use JDBC `getObject`. Counters expose their total, hashes their live fields, sets their live members, sorted sets their members in score order and lists their ordered contents. |
+| `UPDATED_AT` | Entry update timestamp in milliseconds |
+| `EXPIRES_AT` | Expiry timestamp in milliseconds, null for no expiry |
+
+Use native KV operations for writes and for details such as sorted-set scores.
+The view leaves [KV replication and merge rules](https://docs.convex.world/docs/cad/kv_database) unchanged.
+
+### Application-owned writes
+
+To grant `INSERT`, `UPDATE` and `DELETE`, pass a
+[`DatabaseWriter`](../src/main/java/convex/db/calcite/DatabaseWriter.java)
+alongside the view. Both must refer to the same working state.
+
+```java
+try (var c = ConvexDriver.connectView("APP", view, writer);
+     var s = c.createStatement()) {
+    int moved = s.executeUpdate("UPDATE items SET item = 3 WHERE owner = 1 AND item = 2");
+}
+```
+
+For an additional schema use `new ConvexSchema(view, writer, "APP")`.
+Custom mounts can override `ConvexSchema.getConvexTable(name)` to supply a
+table adapter for both planning and execution. For example, a table can expose
+Calcite's `InitializerExpressionFactory` through `unwrap` to define a stored
+generated column. Include any change to those rules in the binding identity.
+
+The application starts, commits or discards its own transaction. JDBC does
+none of these on the application's behalf, including on connection close.
+The writer grants no DDL privileges. A JDBC transaction on a custom view
+remains unsupported.
+
+Calcite calls `writer.apply(table, binding, changes)` once per statement,
+including when no rows matched. The immutable list holds complete typed CVM
+rows before and after each change. INSERT omits the before row and DELETE
+omits the after row. UPDATE includes every assigned column's zero-based
+ordinal, even for `SET item = item`. In this example the writer can use both
+`owner` and `item` to locate the original row and check the new key.
+
+The writer must validate the binding, authority and constraints in its own
+atomic operation. Apply the whole list or leave the working state unchanged.
+The memory cost is proportional to the statement's affected rows. A JDBC
+batch of separate statements still has separate calls.
+
+#### Retrying an application transaction
+
+Keep the view and writer on the same private draft from the first read through
+the last write. Include every table the decision depends on in the snapshot.
+Finish consuming results before switching drafts. Only the application can
+decide whether to publish the draft.
+
+For example, an application might count an owner's items and label them
+according to that count. If another writer adds an item, applying the old
+list of row changes misses the new item and uses the wrong label. The list
+contains the effects of one execution. It cannot repeat the count or evaluate
+the predicate again.
+
+If the writer signals a serialization failure with SQLSTATE `40001`, JDBC
+passes it back without retrying. If the application refuses publication after
+SQL succeeds, it handles that conflict itself. In either case, discard the
+failed draft. To retry, start with a fresh snapshot and repeat the reads,
+decision and writes. Prepared statements can be reused across attempts with
+equal table bindings. Between attempts, replace the mount with a
+`ConvexSchema` over the new view and writer, or have both resolve the same
+current draft.
+
+[DatabaseWriterTest](../src/test/java/convex/db/calcite/DatabaseWriterTest.java)
+demonstrates both failures and an explicit retry with a composite-key table.
+
 ## URL Format
 
 Follows standard JDBC conventions (H2, Derby, HSQLDB style):
@@ -268,9 +401,49 @@ Connection conn2 = DriverManager.getConnection(
 
 ## Transaction Support
 
+For a single writer with multiple readers, keep one writer connection and
+give each reader its own [read-only connection](#read-only-access). Use a
+manual transaction on a reader when several queries must see the same snapshot.
+
+Connections start in auto-commit mode. The standard database reports
+`Connection.TRANSACTION_REPEATABLE_READ` as its fixed JDBC isolation level.
+Each query execution takes one snapshot of each standard database mount
+on first access. Table scans, primary key lookups and virtual catalogue
+reads within that mount see the same version, even if a writer commits
+between scans. Reusing a prepared query takes a fresh snapshot on each
+execution. Separate mounts have independent snapshots.
+
+Within a manual transaction, reads of that database see its starting snapshot
+plus the transaction's own edits, including DDL. Concurrent writers can make
+decisions from the same snapshot and merge their changes at commit. This can
+produce write skew. Requests for any other JDBC level, including
+`TRANSACTION_SERIALIZABLE`, fail with SQLSTATE `0A000`.
+
+An application-owned view reports `TRANSACTION_NONE` because the application
+controls its transaction. Select a standard database before entering manual
+mode. Switching the default schema changes name resolution, but commit and
+rollback renew the transaction on the original database until auto-commit
+is restored. Reads from other mounts are independent. Writes outside the
+transaction's database fail with `25000`.
+
+Each standard `INSERT`, `UPDATE` and `DELETE` runs once in an exclusive local
+transaction on the target database. This includes evaluating the input, such
+as the source query of an `INSERT … SELECT`. Readers can continue to use the
+published state. Other writers sharing the claim wait. In manual mode the
+statement updates only the connection's private draft.
+
+An `UPDATE` preserves dynamic CVM values, including when moving a row.
+A new key must be free at the start of the statement, even if another row
+would vacate it during the same update. Moving two rows to the same key
+also fails. Either violation leaves all rows unchanged and reports `23000`.
+
+A change that bypasses the local claim can still invalidate a statement.
+On `40001`, restart the decision on a fresh snapshot. The database's merge
+policy still governs outer transaction commits and replica reconciliation.
+
 JDBC transactions use the lattice fork/sync model:
 
-- `setAutoCommit(false)` → forks the `SQLDatabase` (snapshot isolation)
+- `setAutoCommit(false)` → forks the `SQLDatabase` for a private snapshot
 - `commit()` → syncs the fork back, merging with the database's rule
 - `rollback()` → discards the fork
 
@@ -291,7 +464,9 @@ preserves these SQLSTATE codes:
 | Condition | SQLSTATE |
 |-----------|---------|
 | SQL syntax error | `42601` |
-| Validation error, including an unknown table or column | `42000` |
+| Unknown table or relation | `42P01` |
+| Unknown column | `42703` |
+| Other validation error | `42000` |
 | Division by zero | `22012` |
 | Invalid text in a numeric cast | `22P02` |
 | Numeric value out of range | `22003` |

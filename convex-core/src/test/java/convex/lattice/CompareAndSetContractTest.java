@@ -2,6 +2,7 @@ package convex.lattice;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -10,6 +11,7 @@ import java.util.function.LongFunction;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -22,6 +24,7 @@ import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
+import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.ProjectionCursor;
 import convex.lattice.cursor.ReadOnlyCursorException;
@@ -31,11 +34,9 @@ import convex.lattice.cursor.StampedCursor;
 import convex.lattice.cursor.Transactions;
 
 /**
- * Compare-and-set is the atomic update "if the value equals the expected one then the
- * new value, otherwise unchanged", and its result says whether the value matched. That
- * holds for every kind of view, over a root and over a fork. The checks compare values
- * only: the contract says nothing about which object a cursor holds, and a cursor that
- * signs, stamps or builds containers writes the new value as it writes any other.
+ * Compare-and-set checks the selected location on the successful attempt.
+ * These checks cover concurrent changes and the effects of signing, stamping
+ * and creating storage. CursorValueAndIdentityTest covers reference matching.
  *
  * <p>Other writes are injected at the two moments a write has: after it has read, and
  * as it lands. A root offers both directly. A fork keeps its working root to itself,
@@ -104,18 +105,27 @@ public class CompareAndSetContractTest {
 		return value==null?null:((AHashMap<Keyword,ACell>)value).dissoc(TIME);
 	}
 
+	@Test void aResolvedJSONPathMatchesTheStoredReference() {
+		var held=numbered(1);
+		Root<AHashMap<Keyword,ACell>> root=Root.create(Maps.of(KEY,held));
+		var path=jsonPath(root);
+		var copy=numbered(1);
+		assertFalse(path.compareAndSet(copy,null));
+		assertTrue(path.compareAndSet(held,copy));
+		assertSame(copy,root.get(KEY));
+	}
+
 	static Stream<Kind> kinds() {
 		return Stream.of(
 			plainKind("path",false,(source,authored) -> source.path(KEY)),
-			plainKind("default view over a path",false,(source,authored) -> source.<ACell>path(KEY).withDefault(DEFAULT)),
+			plainKind("default view over a path",false,(source,authored) -> DefaultCursor.create(source.<ACell>path(KEY),DEFAULT)),
 			plainKind("projection",true,(source,authored) -> ProjectionCursor.<AHashMap<Keyword,ACell>,ACell>create(source,
 				map -> map==null?null:map.get(KEY),(map,value) -> map.assoc(KEY,value))),
 			new Kind("signed view over a path",(source,authored) -> signed(source.path(KEY),authored),
 				CVMLong::create,n -> KEYS.signData(CVMLong.create(n)),value -> value,false,false),
 			new Kind("stamped view over a path",(source,authored) -> stamped(source.path(KEY),authored),
 				CompareAndSetContractTest::numbered,CompareAndSetContractTest::numbered,CompareAndSetContractTest::unstamped,false,false),
-			plainKind("lattice path",true,(source,authored) -> LatticeComponent.resolve(source,null,KEY)),
-			plainKind("map entry",true,(source,authored) -> new MapComponent<Keyword,ACell>(source).path(KEY)),
+			plainKind("map entry",true,(source,authored) -> new MapComponent<Keyword,ACell>(source).entry(KEY)),
 			plainKind("JSON path",false,(source,authored) -> jsonPath(source)),
 			new Kind("path over a path",(source,authored) -> source.<ACell>path(NEST).path(KEY),
 				CVMLong::create,CVMLong::create,value -> value,true,false));

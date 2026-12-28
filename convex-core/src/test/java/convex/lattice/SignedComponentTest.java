@@ -19,11 +19,13 @@ import convex.core.data.Keyword;
 import convex.core.data.Sets;
 import convex.core.data.SignedData;
 import convex.core.data.prim.CVMLong;
+import convex.etch.EtchStore;
 import convex.lattice.cursor.Root;
 import convex.lattice.generic.OwnerKeyLattice;
 import convex.lattice.generic.LWWLattice;
 import convex.lattice.generic.SetLattice;
 import convex.lattice.generic.SignedLattice;
+import convex.test.lattice.ComponentChecks;
 
 public class SignedComponentTest {
 
@@ -49,7 +51,9 @@ public class SignedComponentTest {
 		new SetComponent<>(second.cursor()).add(CVMLong.TWO);
 		assertNull(notebook.cursor().get());
 		first.sync();
+		var frozen=notebook.snapshot();
 		second.sync();
+		assertEquals(Sets.of(1),frozen.value());
 		assertEquals(Sets.of(1,2),notebook.cursor().get());
 		assertNull(destination.get());
 		assertEquals(0,signatures.get());
@@ -63,6 +67,14 @@ public class SignedComponentTest {
 		assertEquals(1,signatures.get(),"Unchanged publication must not sign again");
 	}
 
+	@Test
+	public void testKeepsTheComponentReconcileRules() {
+		var component=new SignedComponent<>(SIGNED,new Root<SignedData<ASet<CVMLong>>>(),KEY::signData);
+		assertNull(ComponentChecks.checkConcurrentEdits(component,Sets.of(1),
+			set -> set.cursor().updateAndGet(s -> s.include(CVMLong.create(2))),
+			set -> set.cursor().updateAndGet(s -> s.include(CVMLong.create(3)))));
+	}
+
 	/** A whole-record payload keeps one side, so local edits on both sides conflict; incoming ties keep the own value. */
 	@Test
 	public void testLocalEditsToAWholeRecordOnBothSidesConflict() {
@@ -72,6 +84,8 @@ public class SignedComponentTest {
 		component.cursor().set(CVMLong.ONE);
 		var theirs=KEY.signData(CVMLong.TWO);
 		destination.set(theirs);
+		assertEquals(CVMLong.ONE,component.signedValue().getValue());
+		assertSame(theirs,destination.get());
 		assertThrows(MergeConflictException.class,component::sync);
 		assertSame(theirs,destination.get());
 		assertEquals(CVMLong.ONE,component.cursor().get());
@@ -98,6 +112,55 @@ public class SignedComponentTest {
 	}
 
 	@Test
+	public void testSignedSnapshotOfNestedDraftStaysPrivate() {
+		var destination=new Root<SignedData<ASet<CVMLong>>>();
+		var signatures=new AtomicInteger();
+		var parent=new SignedComponent<>(SIGNED,destination,signer(signatures::incrementAndGet));
+		var draft=parent.fork();
+		assertNull(draft.signedValue());
+		draft.cursor().set(Sets.of(1));
+		assertEquals(Sets.of(1),draft.value());
+		assertEquals(0,signatures.get());
+
+		var first=draft.signedValue();
+		assertTrue(SIGNED.checkForeign(first));
+		assertSame(first,draft.signedValue());
+		draft.cursor().set(Sets.of(2));
+		assertEquals(Sets.of(1),first.getValue());
+		assertEquals(Sets.of(2),draft.signedValue().getValue());
+		assertEquals(2,signatures.get());
+		assertNull(parent.value());
+		assertNull(destination.get());
+
+		draft.sync();
+		assertEquals(Sets.of(2),parent.value());
+		assertNull(destination.get());
+		assertEquals(2,signatures.get());
+	}
+
+	@Test
+	public void testSignedSnapshotSurvivesPersistenceAndPublication() throws Exception {
+		try (var store=EtchStore.createTemp()) {
+			var destination=new Root<SignedData<ASet<CVMLong>>>();
+			var signatures=new AtomicInteger();
+			var component=new SignedComponent<>(SIGNED,destination,signer(signatures::incrementAndGet));
+			ASet<CVMLong> values=Sets.empty();
+			for (int i=0;i<100;i++) values=values.include(CVMLong.create(i));
+			component.cursor().set(values);
+			var first=component.signedValue();
+			var persisted=component.persist(store);
+			assertNotSame(first.getValue(),persisted);
+			var snapshot=component.signedValue();
+			assertSame(persisted,snapshot.getValue());
+			assertEquals(first,snapshot);
+			component.sync();
+			assertSame(snapshot,destination.get());
+			assertSame(persisted,component.value());
+			assertEquals(1,signatures.get());
+		}
+	}
+
+	@Test
 	public void testBatchSigningAndUnchangedPublication() {
 		var destination=new Root<SignedData<ASet<CVMLong>>>();
 		AtomicInteger signatures=new AtomicInteger();
@@ -106,7 +169,11 @@ public class SignedComponentTest {
 		component.cursor().updateAndGet(v -> v.include(CVMLong.TWO));
 		assertNull(destination.get());
 		assertEquals(0,signatures.get());
+		var snapshot=component.signedValue();
+		assertSame(snapshot,component.signedValue());
+		assertNull(destination.get());
 		component.sync();
+		assertSame(snapshot,destination.get());
 		assertEquals(Sets.of(1,2),destination.get().getValue());
 		assertTrue(SIGNED.checkForeign(destination.get()));
 		assertEquals(1,signatures.get());
@@ -121,6 +188,7 @@ public class SignedComponentTest {
 		var rejecting=SIGNED.withOwner(KEY.getAccountKey(),(owner,signer) -> false);
 		var component=new SignedComponent<>(rejecting,destination,KEY::signData);
 		component.cursor().set(Sets.of(1));
+		assertThrows(IllegalStateException.class,component::signedValue);
 		assertThrows(IllegalStateException.class,component::sync);
 		assertNull(destination.get());
 		assertEquals(Sets.of(1),component.cursor().get());
@@ -131,7 +199,7 @@ public class SignedComponentTest {
 		Keyword slot=Keyword.intern("owner");
 		Keyword sibling=Keyword.intern("sibling");
 		var root=new Root<>(Index.<Keyword,ACell>none());
-		var destination=new IndexComponent<>(root).<SignedData<ASet<CVMLong>>>path(slot);
+		var destination=new IndexComponent<>(root).<SignedData<ASet<CVMLong>>>entry(slot);
 		AtomicInteger signatures=new AtomicInteger();
 		var component=new SignedComponent<>(SIGNED,destination,signer(() -> {
 			// Change the ancestor after the update reads it, forcing a CAS retry.
@@ -139,6 +207,7 @@ public class SignedComponentTest {
 		}));
 		component.cursor().set(Sets.of(1));
 		component.sync();
+		assertEquals(1,signatures.get(),"An unrelated edit leaves the signed payload unchanged");
 		assertEquals(CVMLong.ONE,root.get().get(sibling));
 		assertEquals(Sets.of(1),destination.get().getValue());
 		assertTrue(destination.get().checkSignature());
@@ -154,7 +223,14 @@ public class SignedComponentTest {
 		assertNull(destination.get());
 		key.set(KEY);
 		component.sync();
-		assertEquals(Sets.of(1),destination.get().getValue());
+		var previous=destination.get();
+		assertEquals(Sets.of(1),previous.getValue());
+
+		component.cursor().set(Sets.of(2));
+		key.set(null);
+		assertThrows(IllegalStateException.class,component::signedValue,"A previous signature cannot cover this draft");
+		assertSame(previous,destination.get());
+		assertEquals(Sets.of(2),component.value());
 	}
 
 	@Test

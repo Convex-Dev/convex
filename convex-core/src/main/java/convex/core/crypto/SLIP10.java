@@ -28,7 +28,7 @@ public class SLIP10 {
 	private static final SecretKeySpec masterKey=new SecretKeySpec(ED25519_KEY,HMAC_ALGORITHM);
 
 	/**
-	 * Gets the the master key for a given seed according to SLIP10
+	 * Gets the master key for a given seed according to SLIP10
 	 * @param bip39seed BIP39 seed value (or other source of good entropy!)
 	 * @return Blob containing the SLIP10 master key
 	 */

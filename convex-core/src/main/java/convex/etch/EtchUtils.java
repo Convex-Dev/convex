@@ -63,6 +63,52 @@ public class EtchUtils {
 	}
 
 	/**
+	 * Tests whether an existing file looks like an Etch database (v1, v2, or v3,
+	 * including a v3 file whose primary header copy A is damaged while copy B is intact).
+	 *
+	 * @param file Path to inspect
+	 * @return true if the file carries an Etch magic number and supported version
+	 * @throws IOException if the file cannot be read
+	 */
+	public static boolean isEtchFile(Path file) throws IOException {
+		if (file==null || !Files.isRegularFile(file)) return false;
+		long size=Files.size(file);
+		if (size<Short.BYTES*2L) return false;
+		try (FileChannel ch=FileChannel.open(file,StandardOpenOption.READ)) {
+			ByteBuffer buf=ByteBuffer.allocate(Short.BYTES*2);
+			if (readFully(ch,0L,buf)) {
+				int magic=Short.toUnsignedInt(buf.getShort(0));
+				short version=buf.getShort(Short.BYTES);
+				if (magic==EtchConstants.MAGIC_NUMBER
+						&& (version==EtchConstants.VERSION_1
+								|| version==EtchConstants.VERSION_2
+								|| version==EtchConstants.VERSION_3)) {
+					return true;
+				}
+			}
+			if (size>=EtchConstants.V3_HEADER_B_OFFSET+Short.BYTES*2L) {
+				buf.clear();
+				if (readFully(ch,EtchConstants.V3_HEADER_B_OFFSET,buf)) {
+					int magic=Short.toUnsignedInt(buf.getShort(0));
+					short version=buf.getShort(Short.BYTES);
+					return magic==EtchConstants.MAGIC_NUMBER && version==EtchConstants.VERSION_3;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean readFully(FileChannel ch, long pos, ByteBuffer buf) throws IOException {
+		long p=pos;
+		while (buf.hasRemaining()) {
+			int n=ch.read(buf,p);
+			if (n<0) return false;
+			p+=n;
+		}
+		return true;
+	}
+
+	/**
 	 * Automatic GC recovery for an Etch store file, run before opening (called
 	 * by EtchStore.create; see convex-core/docs/ETCH_GC.md "File lifecycle").
 	 *
@@ -260,11 +306,10 @@ public class EtchUtils {
 					+ " adoption.", current.getName(), file.getName(), e);
 			return current;
 		}
-		if (!marker.delete()) {
-			warn("Etch GC recovery: adoption succeeded but marker {} could not be deleted. Delete it"
-					+ " manually; until then, later recoveries will detect it as stale and remove it.",
-					marker);
-		}
+		// Refuse to open while the marker remains: the next collection reuses the
+		// target name it holds, and a crash in that cycle would then adopt a
+		// partly swept target. The next start discards the marker as stale.
+		deleteOrThrow(marker);
 		debug("Etch GC recovery finished: {} now holds the garbage-collected store", file);
 		return file;
 	}

@@ -86,9 +86,13 @@ public class NIOServer extends AServer {
 	 * Bind ssc to the requested address, falling back to IPv4 0.0.0.0 if the
 	 * JDK/OS does not support the IPv6 address family.
 	 */
-	private void bindWithIPv4Fallback(String bindAddress, int port) throws IOException {
+	private void bind(int port) throws IOException {
+		if (bindAddress!=null) {
+			ssc.bind(new InetSocketAddress(bindAddress,port));
+			return;
+		}
 		try {
-			ssc.bind(new InetSocketAddress(bindAddress, port));
+			ssc.bind(new InetSocketAddress("::", port));
 		} catch (UnsupportedAddressTypeException e) {
 			log.warn("Unable to bind IPv6 address, falling back to IPv4");
 			ssc.bind(new InetSocketAddress("0.0.0.0", port));
@@ -109,30 +113,18 @@ public class NIOServer extends AServer {
 			ssc.socket().setReceiveBufferSize(Config.SOCKET_SERVER_BUFFER_SIZE);
 			ssc.socket().setReuseAddress(true);
 
-			String bindAddress = "::";
-
-			// Bind to a port
-			{
-				InetSocketAddress bindSA;
-				Integer port=getPort();
-				if (port == null) {
-					port = 0;
+			// getPort() reports the socket's actual port, which is unset before binding.
+			Integer port=super.getPort();
+			if (port==null) {
+				try {
+					bind(Constants.DEFAULT_PEER_PORT);
+				} catch (IOException e) {
+					bind(0);
 				}
-				if (port<=0) {
-					try {
-						bindWithIPv4Fallback(bindAddress, Constants.DEFAULT_PEER_PORT);
-					} catch (IOException e) {
-						// try again with random port
-						bindWithIPv4Fallback(bindAddress, 0);
-					}
-				} else {
-					bindWithIPv4Fallback(bindAddress, port);
-				}
-
-				// Find out which port we actually bound to
-				bindSA = (InetSocketAddress) ssc.getLocalAddress();
-				setPort(bindSA.getPort());
+			} else {
+				bind(port);
 			}
+			setPort(((InetSocketAddress)ssc.getLocalAddress()).getPort());
 		
 			// change to non-blocking mode
 			ssc.configureBlocking(false);

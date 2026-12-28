@@ -1,12 +1,65 @@
 # Lattice application design
 
-A lattice application defines how shared data is edited, accepted and merged.
-It can run locally, retain state in a store, or replicate through a node. These
-choices should not change its domain operations.
+The Convex Data Lattice is an engine for **distributed, self-sovereign
+application state**. Participants can work independently, choose what to
+share and verify what they receive. A lattice application defines how that
+state is edited, accepted and merged.
 
 This document explains the design and its boundaries. Method contracts belong in
 source Javadocs; runnable assemblies belong in the [examples](#examples).
 [CAD045](https://docs.convex.world/docs/cad/lattice_apps) is the normative reference.
+
+## Design principles
+
+Use these principles when designing and reviewing lattice components,
+applications and networks. They apply the [Convex design principles](https://docs.convex.world/docs/cad/principles)
+and the [Data Lattice model](https://docs.convex.world/docs/cad/data_lattice)
+to decisions about who controls state and how it travels.
+
+1. **Sovereign identity.** Participants control who may act for them, what
+   they publish and which relationships they maintain. Changing a host or
+   relay should preserve the owner's identity and authority over their state.
+2. **Local-first operation.** Make local data and edits useful while offline.
+   Identify operations that require a live peer or an agreed order. Define
+   how independent edits reconcile when connectivity returns.
+3. **Composable components.** Keep domain operations consistent whether state
+   lives in memory, in a store or on a network. Let services assemble
+   discovery, transport, replication, messaging and authorisation independently.
+   Keep application policy with the component that understands the data.
+4. **Independent discovery.** Anyone can introduce peers, publish a directory
+   or offer connectivity. Participants can choose several sources, replace
+   them or connect directly without relying on a compulsory registry.
+5. **Selective replication.** Let each participant decide what to acquire,
+   merge and retain, and what to serve to each audience. Preserve chosen
+   references even when their targets are unavailable or evicted. Keep the
+   data needed offline. Treat replication for others as best effort unless
+   the node has explicitly undertaken to retain it. Bound the resources each
+   choice consumes. Make clear which data leaves the device and which copies
+   may remain elsewhere after sharing stops.
+6. **Explicit authority.** Discovering a node, connecting to it, saving it
+   privately, following it, recommending it and granting access are separate
+   decisions. Check authority for the requested action independently of how
+   the request arrived.
+7. **Verifiable provenance.** Preserve the evidence needed to verify each
+   independently signed value against its owner, even through intermediaries.
+   Distinguish who made a claim from who relayed it, whether it is current
+   and whether the recipient accepts it.
+8. **Zero trust on receipt.** Treat every incoming message as untrusted.
+   Even a familiar peer that answers a challenge correctly may be compromised.
+   [Validate each message](#validation-on-receipt) before accepting its data
+   or acting on a request.
+
+### Applying the principles
+
+Suppose two publishers recommend the same node. A reader saves it with a
+private note, then stops following one publisher and changes hubs. The reader
+should still have the saved entry, the private note and the other publisher's
+recommendation. The note stays private, each recommendation remains attributable
+to its publisher, and none of these actions grants access to the reader's data.
+
+Use cases like this to test what survives a change of peer, a disconnection
+or a withdrawal. See [discovery and interaction](../../convex-p2p/docs/DISCOVERY.md)
+for what the current P2P implementation supports.
 
 ## The problem and the state model
 
@@ -22,11 +75,43 @@ replaces a reference. Unchanged branches can be shared between versions. This
 makes a snapshot stable while other work continues, and gives persistence and
 replication the same value representation as local application code.
 
-A lattice describes how versions combine. Associativity permits grouping
-exchanges differently, idempotence makes repeated delivery harmless, and
-commutativity removes dependence on arrival order. Ownership and directional
-tie rules constrain where these properties hold, as described below. Local
-atomicity alone cannot settle conflicts between independently edited replicas.
+A lattice defines how values combine. Associativity permits different groupings,
+idempotence makes repeated delivery harmless, and commutativity makes arrival
+order irrelevant. Check which properties a rule provides. For example, a tie
+that favours the local value makes argument order significant.
+
+### Atomicity, invariants and ordering
+
+An **invariant** is a condition the component promises to preserve, such as
+stock never going below zero. The component must preserve it when editing,
+reconciling concurrent work and accepting incoming state.
+
+| Concept | Meaning |
+|---|---|
+| Atomic commit | A reader of the destination sees the entire committed change or none of it. |
+| Transaction | Operations work on a private draft and attempt one atomic commit into the component's storage. |
+| Exclusive transaction | The callback runs at most once. While the transaction holds a local claim, other threads wait to change state through that boundary. |
+| Serialisability | The final state and the results seen by callers could have come from running the transactions one at a time in some order. |
+| Consensus | Participants agree on a common order of transitions. |
+
+Atomicity alone does not guarantee serialisability. Two transactions can
+make decisions from the same snapshot and commit both changes. The component
+must check that the combination is valid. If all replicas must apply
+transitions in one agreed order, establish that order through
+[consensus](CONSENSUS.md) first. Each replica can then apply the agreed
+transitions atomically.
+
+### Two ways to combine state
+
+**Local reconciliation** decides what a transaction or fork can publish.
+`reconcile(base, own, other)` compares the starting value (`base`), the
+prepared edits (`own`) and the current destination (`other`). The component
+can combine the changes or report a conflict.
+
+**Lattice merge** combines the local and incoming values on delivery. It
+can also serve as a reconciliation policy when those two values suffice.
+The reverse need not hold. For example, [adding a counter's change](#adding-changes-and-checking-limits)
+requires a common base and would count a duplicate delivery twice.
 
 ## Responsibilities
 
@@ -41,30 +126,61 @@ atomicity alone cannot settle conflicts between independently edited replicas.
 | Node | Deliver and replicate published state, doing the network work its applications' decisions call for |
 | Service | Assemble and run the host, its applications and networking, and shut them down in order; see [service anatomy](#service-anatomy) |
 
-A component binds storage to meaning. Its cursor provides atomic operations;
-its domain logic supplies container creation, validation, signing, timestamps
-and merge behaviour. Reusable lattice classes can supply merge rules, but an
-application does not need a second object tree mirroring its components.
+A component supplies the rules for its part of the state, including construction,
+validation, signing and timestamps. It can delegate merge decisions to a reusable
+lattice. The cursor provides atomic access.
 
-This separation keeps storage reusable. A cursor cannot choose the right merge
-for a domain, decide who may sign, or know when a user intends to publish a draft.
-Those decisions belong to the component that understands the value. Conversely,
-a merge rule describes values independently of their location, so the same rule
-can serve local editing, reconciliation and incoming replication.
+The host delivers incoming state to registered applications. Each decides what
+to accept. A host with no receiving applications ignores incoming state.
 
-The host knows neither domain paths nor merge rules. It delivers incoming values
-to registered applications, which decide what to accept. With no receiving
-applications, a host ignores incoming state. Networking wraps the same host and
-uses the same delivery boundary.
+Pass clocks, signers and authority resolvers explicitly and retain them in
+private views. Moving a component to another host must preserve its authority
+and interpretation of incoming data.
 
-Clocks, signers and authority resolvers are explicit component dependencies.
-They are retained when constructing private views; they are not inherited from
-a host or discovered through a cursor.
+## Concurrency without locks
 
-Explicit dependencies allow a read-only replica, an authoring service and a test
-with a controlled clock to use the same component design. Merely moving a
-component under another host must not grant it new signing authority or change
-its interpretation of incoming data.
+Choose the smallest component that contains everything the operation reads
+and writes. Update the current value in one operation. A separate read and
+write can overwrite an intervening change. A Java lock on one component
+object cannot protect against edits through other views, incoming merges
+or fork publications. It can also deadlock with a transaction.
+
+| Operation | Use |
+|---|---|
+| Read several values consistently | Read one immutable snapshot of their common parent. |
+| Compute one edit from current state | `cursor().updateAndGet(v -> ...)` or a domain operation built on it. |
+| Commit several edits together | `execute`, or `transact` to return a result. |
+| Run a callback at most once | `exclusive().execute(...)` or `exclusive().transact(...)`. Commit can still fail. |
+
+For example, use the venue's transaction to check and book a seat and record
+the guest. Get both children from the draft.
+
+```java
+void book(Keyword seat, AString guest) {
+    execute(venue -> {
+        if (venue.bookings().get(seat) != null) throw new IllegalStateException("Taken: " + seat);
+        venue.bookings().put(seat, guest);
+        venue.guests().add(guest);
+    });
+}
+```
+
+With the default strict reconciliation policy, a competing booking forces
+the later transaction to recheck the seat against the updated venue. A
+custom policy that combines bookings must prevent double booking itself.
+The transaction engine does not track which seats the callback read.
+
+**Keep retryable callbacks pure.** An update function or optimistic transaction
+callback may run more than once. Work only on the value or private view supplied.
+
+An `exclusive()` transaction never retries its callback. The callback can have
+external effects, but a failed commit cannot undo them. For example, if a
+message depends on a successful commit, send it after the transaction call
+returns successfully.
+
+See [forks and transactions](#forks-and-transactions) for commit and publication,
+and [transactions across regions and working copies](#transactions-across-regions-and-working-copies)
+for decisions that depend on several values.
 
 ## Data and merge boundaries
 
@@ -117,6 +233,22 @@ values with equal timestamps can therefore remain different across replicas;
 authoring policy must supply ordering where an update must supersede another.
 There is no hidden logical clock that repairs ties.
 
+For [Convex KV](https://docs.convex.world/docs/cad/kv_database), choose the
+merge boundary when writing a document. Store a CVM map with `set` to replace
+the whole document by timestamp. Use `hset` for a field map when independent
+fields should survive concurrent edits. A missing field carries no deletion
+information. Delete individual fields with `hdel`. Deleting a whole field map
+and reusing its key can restore old fields when a stale copy arrives after
+recreation. The new entry records its last update time but no previous deletion.
+
+For counters, each independent writer needs a distinct replica ID.
+`KVDatabase.create(name, keyPair)` uses the signing account key in hex.
+Direct `LatticeKV` stores and connected databases need explicit IDs for
+multi-writer counters. Restore each writer's state before reusing its ID.
+Existing contributions under the former shared ID remain in the total.
+Increments already lost by merging shared contributions cannot be recovered
+from that total. The Java counter API throws on signed 64-bit overflow.
+
 Local updates preserve fields they do not understand. Absence can justify
 creating a container; an unfamiliar representation cannot. A relay may verify
 an envelope and its ordering metadata without understanding every payload field.
@@ -157,7 +289,7 @@ The main design choices for a component are:
 | Live or staged state | Whether edits are immediately shared or remain private until publication |
 | Merge and acceptance | Which incoming values are meaningful and how competing versions reconcile |
 | Authoring boundary | Which complete value is stamped or signed, and whether each happens per edit or once per commit or publication |
-| Atomicity | Which related operations must commit together |
+| Atomicity | Which related operations must commit together; see [concurrency without locks](#concurrency-without-locks) |
 | Dependencies | Which authority information, signers, clocks and large-data storage it needs |
 
 Typical publication boundaries are a whole application, a domain region and an
@@ -173,6 +305,20 @@ the same component instance also shares its pending changes; whoever made the
 component publishes them. Separate staged components at the same path reconcile
 their independent copies when publishing.
 
+A region several applications use is merged by one of them, which creates it and
+so receives incoming values for it. Each of the others views it: a region container
+makes a viewed region from a factory, as it makes a created one, and syncs, rebinds
+and reconciles it the same way, but delivers it no incoming values. Two merging
+inclusions would each apply their own merge rule, and one that keeps fewer entries,
+such as a registry bounded by retention, would be undone by the other. An
+application normally works on a shared region through the merging application's
+domain operations. One that needs a shared region inside its own forks or
+transactions views it, and its edits there go through the region's domain
+operations too. When it publishes, a region changed on both sides is reconciled by
+the region's component; a component that may be changed by another application
+meanwhile supports a three-way reconcile, so that each side keeps what only it
+changed, removals included.
+
 A region container (`Regions` or `SingleRegion`) is a component, at the root or
 nested, that routes incoming values to its children. It manages the regions it
 makes from factories: a factory gives its region either a fork of the cursor it
@@ -184,20 +330,25 @@ whoever made it. Syncing regions is sequential, not atomic: earlier successful
 work remains if a later region fails.
 
 Within its place, a domain component makes its parts on its own cursor when they
-are needed, such as `new Stock(path(STOCK))` from an `IndexComponent`, rather than
+are needed, such as `new Stock(entry(STOCK))` from an `AMapComponent`, rather than
 registering them as regions. Such a part holds nothing but that cursor, so it is
 cheap to make and works alike on live storage, a fork or a transaction's draft. It
 shares its component's publication and claim boundary, and the component's merge
 rule covers it. A child needs to be a region only for a boundary of its own:
 separate publication, staging or exclusive transactions. A transaction reads its
 component's value, so whoever makes a component at a place that may still be
-absent gives it a default there, such as `cursor.withDefault(Index.none())`.
+absent gives it a default there, such as `DefaultCursor.create(cursor, Index.none())`.
 
 A root application made only of regions extends a region container and is registered
 with the host as it is. One with root-level behaviour of its own, such as a merge
 across its regions or a private copy of the whole root, extends
-`ALatticeApplication`, holding a region container where that helps. The host
+`ALatticeApplication`, holding a region container where that helps, as
+`P2PApplication` does to make its regions while merging them itself. The host
 registers either, since it takes any root component.
+
+A component's cursor and storage are its own, and protected. Code outside it reads
+its value with `value()` and changes it through its domain operations. The host
+exposes its writable root cursor as the destination of the applications it hosts.
 
 Building an application does not register it. The main class does both in one
 expression, `host.addApplication(new App(host, …))`. A component built over the
@@ -208,6 +359,38 @@ Components must tolerate their destination changing through another view,
 publication or incoming merge. Live views observe shared changes directly;
 staged views reconcile when they publish. Keeping a component open does not
 give it exclusive ownership of the value at its path.
+
+### Migrating component access from 0.8.20
+
+Recompile applications and their adapters together. A caller compiled against
+public `cursor()` or `storage()` can fail at runtime when those methods become
+protected. Choose the replacement according to what the caller needs.
+
+* **Optional read.** Give the component a domain getter that reads
+  `cursor().getOrDefault(null)` once. A separate `exists()` check followed by
+  `value()` can see two different states.
+* **Live read-only view.** If an embedding API requires a cursor, select the
+  authorised path inside the component and return a read-only view. For example,
+  a component already bound to a checked owner can return
+  `cursor().<ACell>path(USERS, owner).readOnly()`. An absent path stays absent
+  until populated. Keep any checks on the owner's continued access in the
+  underlying view so they still apply on later reads.
+* **Default for editing.** Replace `source.withDefault(empty)` with
+  `DefaultCursor.create(source, empty)` where the component binds its editing
+  view. Reading the default leaves storage untouched. See
+  [component-supplied construction](LATTICE_CURSOR_DESIGN.md#component-supplied-construction).
+* **Signed draft.** Replace `owners.draft(key, signer).storage()` with a
+  [typed draft](#wrapping-an-unsigned-component) if the wrapper will publish.
+  For a domain component that already owns publication, an `OwnedMap` subclass
+  can instead construct it over `authoringCursor(key, signer).fork()`. Edits
+  stay private until that component syncs. The fork puts signing at publication.
+* **Timestamped edits.** For the old `Timestamped` wrapper's stamp-on-edit
+  behaviour, extend `ATimestampedComponent` with a clock and use its editing
+  cursor for children. Use a [timestamped draft](#timestamped-publication)
+  when a batch should get one timestamp at publication.
+* **Persistence.** Move the persister from the component constructor to
+  [`persist(persister)`](#retention-durability-and-networking) at the point
+  where the application saves its working state.
 
 ## External component paths
 
@@ -296,7 +479,7 @@ made by writing its container.
 `value()` uses the strict cursor read contract from
 [CAD035](https://docs.convex.world/docs/cad/cursors): absent or unresolvable
 locations throw `MissingValueException`, while stored nil returns null.
-`exists()` is true for stored nil. For an optional read use
+`exists()` is true for stored nil. Inside the component an optional read can use
 `cursor().getOrDefault(fallback)`. Resolution does not grant signing authority or
 change the publication rules of
 [CAD045](https://docs.convex.world/docs/cad/lattice_apps).
@@ -344,115 +527,418 @@ regions while preserving unknown regions already held locally. That does not
 produce a restricted serving view: disclosure needs an explicit projection.
 Absence in a partial view is not evidence that the corresponding data was deleted.
 
+## Component snapshots
+
+Use `component.snapshot()` for a read-only component over its
+current working state, including unpublished edits. The default calls
+`rebind(storage.snapshot())`. It captures one storage value without a
+transaction, child sync, signature or persistence. The component rebuilds
+its editing views and children against the fixed cursor. A component that
+doesn't support rebinding must supply its own implementation or refuse
+the operation. Override the return type when callers need a specific
+domain API.
+
+Read-only applies to the captured storage. Rebinding can retain configuration
+such as a signer. A signed component can still sign the frozen payload when
+explicitly asked. For just the data, share the immutable value.
+`TimestampedDraft.snapshot()` returns its working child on fixed storage.
+The publication baseline and signing destination stay with the draft.
+Use `record()` or `signedValue()` on the draft to prepare a publication.
+
+The default covers children derived from the binding, including different
+paths in one root. Independent mutable sources need an override that captures
+them too. An enclosing component can coordinate those captures when
+required. A cursor snapshot by itself gives no ordering across roots.
+See [fixed snapshots](LATTICE_CURSOR_DESIGN.md#fixed-snapshots).
+
+### Watching local changes
+
+Watches are experimental. Components and cursors offer `watch` and `watchWeak`.
+Components also offer `watchAsync`.
+
+Use `component.watch(callback)` to follow a working location until you close
+the returned `Watch`. For example, a watch on a fork sees its private edits.
+The destination sees only the result published by `sync()`.
+
+```java
+var live = new UnionSet<CVMLong>(Root.create(Sets.empty()));
+var draft = live.fork();
+var edits = new ArrayList<ASet<CVMLong>>();
+try (Watch watch = draft.watch((before, after) -> edits.add(after.value()))) {
+    draft.add(CVMLong.ONE);
+    draft.sync();
+}
+```
+
+The callback receives two fixed, read-only views of the same location. Test
+`exists()` before `value()` when that location can be absent. A stored nil is
+present. Registration sends no initial snapshot. Each successful commit that
+changes the visible value or presence triggers one call, even through another
+binding, ancestor replacement or incoming merge. An unchanged sibling, an
+equal replacement and a failed commit are silent. A fork also sees any change
+it adopts during reconciliation. Watching starts no network activity.
+
+`watch` and `watchWeak` run callbacks on the committing thread, which may still hold
+a claim. Keep them short and avoid writing back or waiting for other writers.
+Concurrent commits can deliver concurrently and out of order. A callback
+exception leaves the commit intact and other watches active. Closing a watch
+is idempotent and allows an in-progress dispatch to finish.
+
+Use `component.watchAsync(callback)` when a callback might block. Each change
+starts a new virtual thread with the same fixed snapshots. The writer does
+not wait for it. Calls can overlap and run out of order even with one writer.
+Closing the watch neither waits for nor cancels callbacks already dispatched.
+Slow callbacks can accumulate without limit, each holding its snapshots.
+
+To handle a single writer's changes in order, pass them from a synchronous
+watch to a single-thread executor. Changes from concurrent writers can still
+arrive out of order. The executor's queue is also unlimited. Here, closing
+stops the watch first, then waits for the changes already queued.
+
+```java
+try (var worker = Executors.newSingleThreadExecutor();
+        Watch watch = component.watch((before, after) ->
+            worker.execute(() -> save(after.value())))) {
+    // Edit the component while the worker saves each version.
+}
+```
+
+If a consumer only needs to refresh, use a synchronous watch to signal a
+[LatestUpdateQueue](../src/main/java/convex/core/util/LatestUpdateQueue.java)
+directly. The queue holds one pending signal. A single consumer can wait on
+`take()` and read the current state, even if notifications arrived out of order.
+
+```java
+var refresh = new LatestUpdateQueue<Boolean>();
+try (Watch watch = component.watch((before, after) -> refresh.offer(Boolean.TRUE))) {
+    // On the consumer thread, wait for a change and read the current value.
+    refresh.take();
+    render(component.value());
+}
+```
+
+Both `watch` and `watchAsync` keep the callback active even if you discard the handle.
+For a subscription that should end with its owner, store the result of
+`watchWeak` on that owner. For example, a view can hold a field like this
+and close it when the view is disposed.
+
+```java
+private final Watch updates = component.watchWeak((before, after) -> refresh());
+```
+
+Keep the handle for as long as you want to receive updates. It keeps
+temporary callbacks and cursor views usable. Once the handle becomes
+unreachable, its registration is removed automatically, even on an idle
+source. Keeping only the callback is insufficient. Cleanup depends on
+garbage collection, so close the handle for immediate removal.
+
+By default, `watch`, `watchWeak` and `watchAsync` on a component call the
+corresponding methods on `component.getWatcher()`. Override `getWatcher()`
+to customise all three. Overriding only `component.watch(...)` affects only
+that method. Custom watchers that capture an owner in a projection
+or require cleanup on a particular thread should supply their own
+`watchWeak(...)` or use `Watcher.create` with an observable cursor.
+The default watcher uses the visible value and needs no `rebind()`.
+For typed domain methods, override `getWatcher()` with a more specific return
+type. For example, if `Counter.rebind` supports fixed snapshots, callers of
+`counter.getWatcher().watch(...)` can use `Counter` methods on both snapshots.
+
+```java
+@Override public Watcher<Counter> getWatcher() {
+    return Watcher.create(storage, this::rebind);
+}
+```
+
+Strong and weak watches share common path prefixes, including separately
+constructed entry views of the same key on one map component. At a branch
+in a hash map or Index, only changed watched keys need their views
+evaluated. Other containers and general projections use their ordinary
+reads. Delivery order across locations is unspecified.
+
+Fixed snapshots and computed cursors without a working root reject registration.
+See [ComponentWatchTest](../src/test/java/convex/lattice/ComponentWatchTest.java).
+
+### Keeping history
+
+Capture at the boundary you want to revisit. A working snapshot can include
+edits that will never be published. For an exact publication, keep the
+published value including any signed envelope. A later signature over the
+same payload cannot tell you which envelope was present at capture.
+
+The experimental [`History<V>`](../src/main/java/convex/lattice/History.java)
+component stores exactly one `AVector<V>`. Each element is the immutable
+value itself, so unchanged branches can be shared. Its zero-based position
+identifies the event even when the same value recurs. A hash stored as bytes
+would identify content without retaining it.
+
+For example, a root holding an application and two earlier versions could be
+
+```clojure
+{:state   {"counter" 2}
+ :history [{"counter" 0} {"counter" 1}]}
+```
+
+Keep the history alongside the application. Capturing the enclosing root
+would nest the previous vector in every entry. To reconstruct this two-field
+root immediately before append `i`, pair the state at `i` with the first
+`i` entries. For example, at position 1 the counter was 1 and the history
+contained only `{"counter" 0}`.
+
+```java
+var state = Keyword.create("state");
+var versions = Keyword.create("history");
+var root = Cursors.root(Maps.of(state, Maps.of("counter", 0), versions, Vectors.empty()));
+var app = new ValueComponent<ACell>(root.path(state));
+var history = new History<ACell>(root.path(versions));
+long i = history.capture(app);
+var past = app.rebind(history.at(i));
+var priorRoot = Maps.of(state, past.value(), versions, history.prefix(i).value());
+```
+
+Use `History.create()` for an independent timeline. To record a subtree,
+pass the resolved component to `capture`. To revisit a path with its original
+parent context, capture the parent and resolve the path on its historical
+binding. A component that supports forks can edit a private copy of a
+historical version. Syncing it back to the immutable cursor fails.
+
+Capture reads the working value once, then appends it atomically. For an
+exact pre-append root under concurrent writes, bind both components to a
+common transaction draft. A missing source fails and a stored nil is recorded.
+Concurrent edits to a history fork and its destination conflict on sync.
+The prototype defines no network merge or automatic pruning.
+See [HistoryTest](../src/test/java/convex/lattice/HistoryTest.java).
+
+Capture alone gives no durability or garbage collection guarantee. Checkpoint
+the root containing the versions you need. On reopening, read the retained
+value from the open store and bind the corresponding component to
+`Cursors.immutable(value)`. A virtual view also needs the matching projection
+and configuration. Keep its reads independent of live services and clocks,
+or save the rendered output if exact reproduction requires it.
+See [CAD048](https://docs.convex.world/docs/cad/stores) and
+[CAD049](https://docs.convex.world/docs/cad/etch_gc).
+
+#### Looking up a version by time
+
+Supply a timestamp reader to keep the same vector in non-decreasing time
+order. For a drive with a standard `:timestamp` record, use the existing
+map reader.
+
+```java
+var history = History.create(ATimestampedComponent.mapOrder());
+history.capture(drive);
+// After further captures, revisit the drive at the requested time.
+var version = history.asOf(time);
+if (version.exists()) {
+    var past = drive.rebind(version);
+    var workingCopy = past.fork();
+}
+```
+
+`asOf(t)` uses binary search to find the **last append at or before t**.
+Equal timestamps retain append order. A time before the first entry gives
+an absent immutable cursor. An older append fails and leaves the history
+unchanged, even if the source clock has moved backwards.
+
+The reader can be any stable `ToLongFunction<V>`. For a directory node,
+for example, use `new TimestampOrder<>(DLFSNode::getUTime)`. The reader
+selects the meaning of time. To search by capture time, store that time
+with each value. Reading a live clock during a search would change the
+ordering of earlier versions.
+
+The reader belongs to the binding. Supply it again when reopening stored
+history with `new History<>(cursor, reader)`. All writers must preserve
+the order. Use `validateOrder()` to check an imported vector once before
+accepting it. For an existing vector known to be sorted, `history.asOf(t, reader)`
+also works without configuring an append policy.
+
+#### Try the time machine
+
+Run [TimeMachineExample](../src/test/java/convex/lattice/app/TimeMachineExample.java)
+as a Java application, or run this command from the repository root.
+On Windows use `.\mvnw.cmd` in place of `./mvnw`.
+
+```sh
+./mvnw -q -pl convex-core test-compile org.codehaus.mojo:exec-maven-plugin:3.6.3:java "-Dexec.classpathScope=test" "-Dexec.mainClass=convex.lattice.app.TimeMachineExample"
+```
+
+Each landing saves the fuel level and a DLFS file, `/flight.txt`, in one
+transaction. Rewinding to day 7 takes you back to the Moon. Compare the
+root hash with the one printed on day 5. Fork that checkpoint and the
+ship can fly to Venus while the original ends up on Ceres.
+
+Try adding `"-Dexec.args=14 Europa"` to the command. Pick any day from
+0 to 20 and a destination. Each run starts a fresh mission in memory.
+
+The mission uses `history.prefixAsOf(day)` to get a fixed timeline
+**including** every checkpoint on that day. Its last entry and the
+timeline together reconstruct the application just after that save.
+[TimeMachineTest](../src/test/java/convex/lattice/app/TimeMachineTest.java)
+also shows how to recover a deleted file and how a rejected checkpoint
+rolls back the entire flight.
+
 ## Forks and transactions
 
-**Commit** atomically publishes a transaction's value, after any required
-reconciliation and authoring, into the state on which the transaction was started.
-For a component, that destination is its bound storage. A live child's storage is
-a view into its enclosing component, so its transaction commits there directly.
-A transaction on a fork commits into the fork's working state.
+A **fork** is a reusable private working copy. A **transaction** creates a
+fresh draft for one operation. Both use the component's reconciliation policy
+when publishing to their immediate destination.
 
-**Sync** reconciles a fork's working state with its publication destination.
-A commit into a fork does not also sync it. A nested transaction commits into
-the enclosing transaction's working state when bound there; that state reaches
-the enclosing transaction's destination only when the enclosing transaction
-commits. Name the destination when distinguishing these steps: "committed into
-the fork" or "published into the container".
+| Operation | Destination |
+|---|---|
+| Commit on a live component | Its location in the enclosing state |
+| Commit on a fork | The fork's working state |
+| Nested commit on the outer draft | That draft, still private until the outer commit |
+| Sync a component fork | The location from which it forked |
 
-A component fork is a reusable private working copy. Publication compares it
-with its destination and their last reconciled value. If only one side changed,
-that side is adopted. If both changed, the component's merge rule reconciles
-them. Local edits occupy the local side of directional tie-breaking rules.
-Reconciliation and signing must succeed before the destination changes.
-
-Forks support work that has its own lifetime: editing a draft, importing data,
-or preparing a signed batch. The domain operations should remain the same on a
-live view and a private view. Their storage and publication boundaries differ,
-not the meaning of actions such as adding a favourite or editing a file.
-
-A transaction executes operations on a private draft, then commits one local
-atomic change by the component's `reconcile`, given the value it started from,
-its own value and the current value. A concurrent change the component can
-reconcile commits with the run; a conflict, which by default is any change on both
-sides, makes the operations run once more, under a claim, against current state.
-Under a claim, a change that bypasses the claimed boundary goes through the same
-`reconcile`, and a conflict there refuses the commit. These are different ways of
-handling a concurrent change: merging resolves the resulting versions according to
-component policy, while retrying repeats the operations.
-
-Execution produces a transaction value and a return value. Commit applies any
-required reconciliation and authoring, then atomically installs the resulting
-state. These additional transformations do not change the execution's return
-value. The transaction value need not be separately visible in storage before
-these transformations. Successful completion means that the commit into the
-component's bound storage succeeded. A component's merge determines which changes
-survive and must preserve any invariants that component promises across merges. A check made
-only during callback execution does not constrain subsequent merge decisions.
-
-A transaction reads the component's stored value first, so on a component that
-nothing has written yet it throws `MissingValueException` before the callback
-runs. An ordinary edit creates the record; transactions follow.
-
-Transaction callbacks operate only on their private view and must be safe to
-retry. External effects happen after commit. Decisions spanning several paths
-belong in a transaction at their common ancestor. Separate component calls and
-separate publications are not one transaction. Local commit does not promise
+A commit into a fork leaves publication to a separate `sync()`. This lets a
+component prepare a batch of edits before publishing or signing. A failed sync
+keeps the fork's edits. Publication at one boundary gives no guarantee of
 replication or durability.
 
-A component normally leaves its children alone, at sync and in transactions. A
-child over a live path writes straight into its parent, and a child with a fork
-of its own is synced by whoever owns that fork. A component may instead manage
-children in forks of their own, by overriding `syncChildren()`. Sync calls it
-before reconciling, and a transaction calls it on its view before the draft
-commits, so a transaction on a child is isolated to that child and a transaction
-on the parent spans its children. A region container does this for its regions.
+### How a transaction commits
 
-A transaction can return a result computed on its private view (`transact`), such
-as the identifier it allocated; `execute` returns nothing. The result comes from
-the execution whose transaction value was used for the successful commit.
-Reconciliation does not recompute that result: it records what the execution
-produced, without promising that its changes survive a merge at commit or later updates.
-For example, an allocation result identifies what the execution allocated even
-if a merge subsequently selects a conflicting version. An operation that
-must not repeat uses the component's `exclusive()` form, whose callback runs once
-while holding the claim of its nearest transactional boundary: a `BoundaryCursor`
-its storage is built over, such as a region of a region container, or else the
-root, which is a staged component's working copy or the live host. Writes through
-that boundary wait, so keep such callbacks short.
+1. Read the component's value as `base`. A missing location without a default
+   raises `MissingValueException` before the callback runs. Stored nil is a value.
+2. Run the callback on the draft. A parent that manages forked children calls
+   `syncChildren()` on the draft to gather their edits. The resulting value is `own`.
+3. Reconcile with the current destination, `other`. Apply any required signing
+   or stamping and install the result atomically.
 
-A change to a staged copy can commit together with other changes at its destination.
-Take the copy's claim first, through its `exclusive()` form, then the claim of each
-region the destination lies in, innermost first, then run an exclusive transaction
-on the component holding the destination. In that callback, change the
-draft, transact on the copy itself rather than through the draft of its exclusive
-form, and sync it. The sync lands at once and the commit reconciles it with the
-draft. It is not undone if the callback then fails, so make it the last step. If
-that component is bound to a private copy of the host root, the host sees nothing
-until that component publishes, and its publication carries both changes. Claims
-taken in another order, or a region claim left out, can deadlock with another
-thread syncing the copy or transacting on that region; see
-[claims](LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication).
+When only one side changed, take that side. When both changed, the default
+`ALatticeComponent` policy reports a conflict. A component may instead
+combine the changes or choose a side according to its rules. For example,
+`LatticeComponent` passes `own` first to its lattice, so a rule that prefers
+its first argument on a tie favours the working copy.
 
-Even a single local edit must atomically transform the latest enclosing value.
-Two live views editing different fields of one register should preserve both
-changes; reading an old record and replacing it later would lose one. This local
-guarantee does not turn a whole-record replica merge into a field-wise merge.
-For a consistent read across several published paths, use one immutable root
-snapshot rather than separate reads that may span different versions.
+If another writer wins the compare-and-set (CAS), publication retries the
+same draft against the latest `other`. If reconciliation instead throws
+`MergeConflictException` during optimistic commit, the transaction takes a
+local claim and reruns the callback if its input changed. A conflict under
+the claim fails the transaction. A fork has no callback to rerun.
 
-A host fork has a different purpose: it is a detached host with its own
-applications and optional store. It has no host-level merge rule. Synchronising
-it exchanges roots through each host's normal application delivery, like two
-nodes without a network. Saving a private host does not perform that exchange.
-Its store must be separate from the origin's; reopening saved state does not
-restore an implicit relationship with the origin.
+`transact` returns the result computed by the callback whose draft committed.
+Reconciliation can change the stored value without recomputing that result.
+`execute` returns nothing.
 
-Separate host storage is useful for large or durable drafts that must outlive a
-session. Exchanging roots must carry their reachable cells into the receiving
-store, so accepting state does not leave it dependent on a disposable draft
-store. Application publication on each side remains a separate decision.
+To coordinate work around every transaction on a component, override
+`runTransaction(exclusive, action)`. Both `transact` and `execute`, including
+their asynchronous and exclusive forms, go through it once per transaction.
+Delegate to `TransactionalComponent.super.runTransaction(exclusive, action)`
+to keep the usual draft and commit rules. Any retry happens inside that call.
+A component can always request exclusive execution by passing `true`.
+
+### Transactions on selected paths (experimental)
+
+Use `ancestor.paths(...)` when a decision depends on a few disjoint paths.
+It returns a live cursor over a map keyed by the complete path vectors.
+Include paths that the decision only reads, such as a quota.
+
+```java
+var jobs = Vectors.of(JOBS);
+var user = Vectors.of(USERS, alice);
+var quota = Vectors.of(QUOTA);
+var selected = ancestor.paths(jobs, user, quota);
+
+var id = Transactions.transact(selected, draft -> {
+    checkQuota(draft.get(quota));
+    var job = createJob(draft.path(jobs));
+    addToIndex(draft.path(user), job);
+    return job;
+});
+```
+
+A concurrent edit outside the selection can retry the ancestor CAS without
+repeating the callback. A conflict inside the selection retries the whole
+decision under the ancestor's claim. Both edits commit together.
+
+For **independent** operations, each callback can have its own draft path.
+On retry, the transaction reuses the results for inputs unchanged by value.
+
+```java
+Transactions.executeAll(ancestor,
+    Transactions.at(jobs, draft -> archiveCompleted(draft)),
+    Transactions.at(user, draft -> updatePreferences(draft)));
+```
+
+Choose existing paths. The map omits missing paths and retains stored nil.
+It accepts replacements only. To create or remove an entry, select its
+container. `executeAll` requires every input to exist before it runs a callback.
+
+These operations use the supplied cursor's write policy. Select paths on the
+unsigned side of a signing view. Navigation does not recreate child component
+policies or run a component's transaction override.
+
+### Host forks
+
+A host fork is a detached host with its own applications and optional store.
+Sync exchanges roots through each host's normal application delivery. The
+applications on each side decide what to merge and publish. Saving the fork
+does not exchange roots or restore that relationship on reopening.
+
+Use a separate store for a large or durable draft. Exchanging roots must
+transfer reachable cells to the receiving store so it can keep the accepted
+state after the draft store is discarded.
+
+### Transactions across regions and working copies
+
+A region container combines changes to different regions. If both sides
+edit the same region, its child reconciles the two values. The container
+handles removals. This works when each region can change independently.
+
+**Edits to different regions can interact.** Suppose at least one of two
+switches must stay on. Two transactions each see both on and turn off a
+different switch. Combining their edits by region leaves
+both off, even though each commit is atomic. The enclosing component can
+check the combined state in `reconcile` and throw `MergeConflictException`
+if it would turn off both switches.
+
+### Adding changes and checking limits
+
+For an [additive counter](../src/test/java/convex/lattice/app/AdditiveCounterTest.java)
+with an initial integer and unconditional additions, `reconcile` can return
+`other + (own - base)`. The difference is the draft's net addition. Two
+transactions starting at 10 and adding 1 can each return 11 from their
+drafts. Each commit applies its own addition atomically to the latest
+count, giving 12. A serial execution would return 11 to one caller and
+12 to the other.
+
+This assumes each independent edit commits once and the sums fit the
+integer range. A reset, a conditional update or a duplicate delivery
+cannot in general be distinguished from an addition using three snapshots.
+Keep that policy local to forks and transactions. Replicated counters
+need a way to recognise updates already included in a snapshot.
+
+In [ShopExample](../src/test/java/convex/lattice/app/ShopExample.java), two
+orders can each see the last item in stock. The shop rejects a combined
+change that would make stock negative. An optimistic transaction then
+checks the new stock and finds the item sold out. A fork that oversold
+fails to sync.
+
+### When a decision needs local ordering
+
+Use `exclusive()` on a common parent when the decision must run in sequence
+with other local writes. Choose a boundary that **every relevant writer passes
+through**. For example, claim the container for a decision across two regions.
+Keep the callback short because other writers through that boundary wait.
+
+A region claim cannot stop a write made directly to its parent. A fork's
+claim protects its working copy, and sync still has to reconcile with its
+destination. For operations involving several claims, follow the
+[claim order](LATTICE_CURSOR_DESIGN.md#claims-and-lock-order).
 
 ## Ownership and authoring
+
+A [node](https://docs.convex.world/docs/cad/lattice_node) stewards a lattice
+root. A principal is an entity such as a person, organisation or agent that
+can own state or authorise actions. A [DID](https://docs.convex.world/docs/cad/did)
+can name a node or a principal. One node may serve many principals and one
+principal may use several nodes.
+
+Keep the roles explicit. For example, a service might store a user's records,
+manage credentials for an agent and relay a message from another node. When
+the agent asks to edit the user's records, the application still needs to
+establish who authorised that edit. Hosting data, managing keys, providing a
+service and acting for an owner each have their own scope. Publishing a
+roster of the principals served is a separate disclosure decision.
 
 An owned region maps identities to signed values. The identity may be a public
 key, a DID or another identifier interpreted by the region's authority policy.
@@ -466,6 +952,42 @@ new payload, an authorised signer must produce its envelope. Without that
 capability, the public merge retains the established value rather than inventing
 a signature. The owner is responsible for reconciling divergent signed state.
 
+An owner collection keeps three decisions separate. The owner verifier
+authorises a key. `PayloadMerge.of(accepts, delivery)` checks unsigned payloads
+and combines incoming values. The child's `reconciler()` combines accepted
+local edits against their common base. For example, a counter can keep the
+maximum on delivery and add independent increments on publication. For a
+counter component with `valid` and `receive` methods, bind its rules once.
+
+```java
+PayloadMerge<AInteger> incoming = PayloadMerge.of(Counter::valid, Counter::receive);
+var owners = new KeyOwnedIndex<>(storage, incoming, counter.reconciler());
+```
+
+The admission check must cover a first envelope at an empty slot. It also
+applies to locally signed results. These functions need no lattice, zero
+value or child paths. If one lattice supplies both delivery and publication,
+the shorter `new KeyOwnedIndex<>(storage, lattice)` binds it for both.
+`OwnedMap` and `OwnedIndex` also take an owner verifier before the reconciler.
+When an owner rule supplies only admission and delivery, concurrent payload
+edits raise `MergeConflictException` unless the collection supplies a local
+policy.
+
+`AOwnedMap` publishes a fork or transaction owner by owner. A change on just
+one side survives, including removal. For an entry changed on both sides,
+`reconcilePayload(owner, base, own, other)` calls the bound function. Override
+that method to select a policy by owner. A policy spanning owners belongs in
+the collection's three-way `reconcile`. Forks reuse the supplied function.
+When the function depends on a particular child binding, supply the rebound
+child's function in `rebind`.
+
+An authoring collection can override `signer()` to supply its existing
+owner-aware signer for delivery and publication. Selecting either signed
+input reuses its envelope. If publication needs a new envelope and no
+authorised signer can produce it, `sync()` throws `MergeConflictException`.
+The destination and fork keep their snapshots, so the caller can retry.
+An override of `mergeValues` controls incoming delivery only.
+
 Authorising several writers for an identity does not coordinate those writers.
 They still need compatible merge and timestamp policies for the entire signed
 value. Signing a subtree makes the owner responsible for that subtree; neither
@@ -477,10 +999,114 @@ policy. Signed editing views keep this enforcement around ordinary domain
 operations. Unsigned drafts allow a batch to be signed once when it reaches its
 signed destination; intermediate drafts remain private.
 
+On an `ASignedComponent`, `value()` reads the unsigned value. Use `signedValue()`
+when you need a signed snapshot. A live view returns its current envelope.
+On a draft, the first request signs the current payload and leaves the draft
+private. Later requests and `sync()` can reuse the last signature for an equal
+payload, including after persistence. Each use checks the owner's current
+authorisation. If the key is no longer authorised or reconciliation changes
+the payload, the draft needs a new signature. Without an authorised signer
+that operation throws `IllegalStateException`. An absent slot or nil draft
+returns `null`.
+
+### Wrapping an unsigned component
+
+`SignedWrapper` gives an ordinary component a private unsigned working copy.
+For example, with a key-owned index of sets and an authorised key pair:
+
+```java
+var draft = owners.draft(keyPair.getAccountKey(), keyPair::signData,
+    UnionSet<CVMLong>::new);
+draft.component().add(CVMLong.ONE);
+draft.execute(attempt -> attempt.component().add(CVMLong.TWO));
+var snapshot = draft.signedValue(); // optional, still private
+draft.sync();                       // publish to the owner's slot
+```
+
+The factory binds a child directly to the supplied cursor. The wrapper keeps
+that child and makes a fresh one on each fork or transaction attempt. Edits,
+child sync and nested commits use unsigned storage. Wrapper sync prepares the
+child and reconciles through its policy before signing. A snapshot covers the
+current working value and leaves outstanding forks alone.
+
+Opening a draft does not configure its parent. The wrapper delegates to its
+own child at draft sync. Bind the same policy at collection construction
+when a later collection sync must reconcile using that rule. A plain signed
+draft without a child or domain override refuses concurrent local edits.
+
+Use the wrapper for incoming envelopes. Its signed lattice verifies and merges
+them. The child is for local operations. To bind an existing signed destination
+directly, use `new SignedWrapper<>(rule, destination, signer, factory)`.
+
+### Timestamped publication
+
+If the application already maintains a timestamp, supply a reader. For example,
+a backup of one named DLFS drive can use the timestamp on its drive record.
+Here the backup accepts only the given DID, key and drive name.
+
+```java
+var publicKey = keyPair.getAccountKey();
+var owner = DID.forKey(publicKey);
+var name = Strings.create("home");
+var order = new TimestampOrder<AHashMap<Keyword, ACell>>(record ->
+    DLFSDriveRecord.isValid(record) && owner.equals(record.get(DLFSDriveRecord.OWNER))
+        && name.equals(record.get(DLFSDriveRecord.NAME))
+        ? DLFSDriveRecord.timestamp(record) : null);
+var owners = new OwnedMap<AString, AHashMap<Keyword, ACell>>(storage, order,
+    (subject, key) -> owner.equals(subject) && publicKey.equals(key));
+var draft = owners.draft(owner, keyPair::signData, drive::rebind);
+```
+
+The reader returns an integer cell in the signed 64-bit range or nil to reject
+the record. Check any application-specific constraints needed for admission.
+The owner collection verifies the envelope and selects the entire record with
+the later timestamp. A tie keeps the held envelope. A replica needs only the
+owner rule and ordering. It never opens a drive or runs child reconciliation.
+
+For the standard `:timestamp` field use `ATimestampedComponent.mapOrder()` or
+`indexOrder()` as defined by [CAD045](https://docs.convex.world/docs/cad/lattice_apps).
+A live `ATimestampedComponent` can validate timestamps supplied by its domain
+operations or stamp each changed write from a clock.
+
+To stamp a batch of private edits once at publication, supply a writer
+separately. The following profile keeps its name and timestamp in the same map.
+
+```java
+var order = ATimestampedComponent.mapOrder();
+var owners = new KeyOwnedIndex<>(storage, order);
+var stamp = ATimestampedComponent.stamping(order, clock, ATimestampedComponent::stamp);
+var draft = owners.timestampedDraft(owner, keyPair::signData, stamp,
+    MapComponent<Keyword, ACell>::new);
+draft.component().put(Keyword.intern("name"), Strings.create("Ada"));
+var snapshot = draft.signedValue();  // private, optional
+draft.sync();                        // publish to the owner's slot
+```
+
+For unsigned storage use `ATimestampedComponent.draft(storage, stamp, factory)`.
+`TimestampedDraft.record()` prepares a private record. Sync reconciles the full
+record using the child's policy before stamping and signing. An unchanged
+snapshot can be reused while the key remains authorised. A failed publication
+leaves the destination and working edits intact. Clearing to nil removes the
+local record. To replicate a deletion, publish a timestamped empty record.
+
+### Projecting a child from a record
+
+Use `ProjectionCursor.create(storage, read, write)` for a writable view of part
+of a record. Use `new ProjectedComponent<>(storage, read, write, factory)` when
+the child also supplies the reconciliation policy for that part. The factory
+binds the child directly to the projection. The reader and writer handle nil
+records, and the writer preserves unrelated fields of the current record.
+The child is available through `component()`. For a large batch, fork the child
+and sync that fork back to the projection once.
+
+Projection works independently of signing and timestamping. When composed
+inside a draft, the outer draft still reads and publishes complete records.
+
+### Clocks and admission
+
 Clocks apply to local writes. Incoming values retain their signed timestamps;
 merging does not re-stamp them. Resolve authority data outside atomic operations
-so verification uses locally available information. Updating that information
-affects later checks, without retroactively deleting previously accepted state.
+so verification uses locally available information.
 
 An operation that chooses its own timestamp keeps it through atomic retries,
 while a `StampedCursor` reads its clock on each attempt. Reusing a timestamp
@@ -488,11 +1114,46 @@ creates a tie rather than an implicit increment. This keeps time
 policy explicit and reproducible; applications needing ordered delete and
 recreate operations must supply timestamps that express that order.
 
+### Validation on receipt
+
+A connection tells us how a message arrived. A valid challenge response
+shows that a signing operation took place for that challenge. A compromised
+node can produce one. Neither the connection nor the response establishes
+who authored a subsequent message or whether its contents are valid.
+
+Apply resource limits and check the message format and protocol context.
+Verify required signatures over the relevant contents, check the signer's
+authority and validate the payload against the receiving application's rules.
+A valid signature can cover a malformed value or a request the signer has
+no right to make. Where replay matters, check freshness or duplication too.
+
+For example, a hub may relay another owner's signed update. The receiver can
+limit what it accepts from that hub, but the owner's update faces the same
+validation whether it arrives directly or through the hub. A trusted route
+never exempts an update from these checks.
+
 Merge is the acceptance boundary for incoming data. Recognising the shape of a
 candidate accepts neither its signature, its owner nor its contents, so each
-component's merge enforces its own rules. Raw cursor access remains trusted
+component's merge enforces its own rules, on the incoming value only and as it
+merges. Its parameter is any cell, since untrusted data has no type until it is
+checked: a value that is not of the component's type changes nothing. Each value is
+judged by the component that defines it: a container hands its children's values on
+unchecked, and checks only what it defines itself, such as its keys. Held state passed those rules when it was admitted and is not checked again.
+A merge checks the incoming value where it differs from what is held, and all of it
+where nothing is held, so its cost follows the change rather than the size of the
+value. Updating authority data affects later checks without removing or displacing
+anything accepted before ([CAD038](https://docs.convex.world/docs/cad/lattice_auth)).
+Reconciling a fork must give the same result as merging, and both sides are held
+values, so it repeats none of these checks. Raw cursor access remains trusted
 application code; component boundaries are not a sandbox between code sharing a
 process.
+
+`ComponentChecks`, in `convex.test.lattice`, checks a component against these merge
+and reconcile rules for its tests. Given sample deliveries, or two domain edits for a
+component that receives none, each check returns the first rule the component breaks,
+or null, so a test asserts that the result is null. Given a container's child and
+deliveries for it, `checkChildDeliveries` checks that the container leaves each one to
+the child, judging none of them itself.
 
 ## Retention, durability and networking
 
@@ -507,27 +1168,105 @@ of recovery. A checkpoint retains one host snapshot and completes the store's
 barrier. It excludes private application drafts and writes arriving after that
 snapshot. A failed barrier does not roll back publication already performed.
 
-A component with working state of its own, given a persistence function when
-built, persists it at each `sync()`, straight after publishing, and on demand with
-`persist()`. An application holding a private copy of the root is built as
-`super(host.cursor().fork(), host::persist)`. Persisting puts its cells in the store
-and switches the copy to them, so they can leave memory. On its own it publishes,
-signs and retains nothing as the root, so the copy survives a restart only once
-synced and checkpointed. A host save does not do this for the copy: without a
-persistence function, a copy keeps in memory what has been written to it, however
-much of that the host has saved
-([cursor persistence](LATTICE_CURSOR_DESIGN.md#persistence)). The component
-never holds a store: it persists through the function it was built with. A component without one refuses `persist()`,
-since its state is its parent's. Which components are given one is the
-application's policy; a long-lived working copy needs one, so that its memory follows
-what it is working on.
+Choose a [watch](#watching-local-changes) according to the change you need to see.
+
+| Watch | Fires when |
+|-------|------------|
+| `host.watch(...)` | The working root changes, for example on application sync. |
+| `host.retained().watch(...)` | The store accepts a changed root during host sync, before replication. |
+| `host.durable().watch(...)` | A successful host flush confirms a changed root on a persistent store. |
+
+```java
+try (Watch watch = host.durable().watch((before, after) -> saved.set(after.value()))) {
+    application.sync();  // commits to the working host
+    host.sync();         // writes the store root and offers it for replication
+    host.flush();        // confirms the retained root to the watch
+}
+```
+
+`retained()` and `durable()` are live, read-only `ValueComponent` views.
+Reading either view writes nothing. Check `exists()` before reading an unset
+root. An explicitly stored nil is present. The retained view starts with the
+store's current root, if any. A later publisher or flush failure leaves it
+in place. Without a store or with a discarding `NullStore`, it stays absent.
+
+The durable view starts absent even on open, since the store may have pending
+writes. It stays absent on a memory-only host. Several syncs can share one
+flush. Only the last retained root is confirmed, excluding newer working
+edits. A failed flush leaves the last confirmation unchanged. Use
+`host.checkpoint()` to sync and flush one snapshot together.
+
+Automatic sync and flush, checkpoints and the final save on close follow
+the same rules. Equal roots and `persist()` alone are silent. Use one host
+to write the store root and flush through that host. Direct store operations
+bypass these watches. Keeping a previous snapshot does not protect its cells
+from store garbage collection.
+
+Retained and durable watches and the publisher run synchronously under the
+host's publication lock. They can read the host. Calling `sync()`, `flush()`,
+`checkpoint()` or `close()` on that host, or closing its automatic sync or
+flush worker, throws `IllegalStateException` in the callback. An uncaught
+watch exception is logged at WARN and the outer operation continues. Keep
+callbacks short and never wait for another thread to publish or close the host.
+
+Component `sync()` reconciles working state into its immediate destination. It
+does not persist intermediate working state. The destination owns its update
+behaviour, which may include signing or storage writes. An extender may add
+persistence to its own sync policy.
+
+Any component can persist its working state explicitly with `persist(persister)`,
+naming the function to persist through, normally `host::persist`. A component over
+a working copy of its own switches that copy to the stored cells, so they can
+leave memory. Before the copy has synced this is an interim save of work in
+progress, such as a large import; after a host save it only switches to cells
+already stored. A component over a path or view persists the value at its own
+place, and the working copy that holds it switches there and nowhere else: to
+persist a whole working copy, persist the component bound to it. The call then
+reaches the children the component manages in working copies of their own, as
+`sync()` does. A child someone else holds, such as a draft or a fork of the
+application, is persisted by whoever holds it. On its own, persisting publishes,
+signs and retains nothing as the root; recovery also requires retaining the
+snapshot and completing the store's durability barrier.
+
+When building a large value, persist completed parts while the work is in
+progress. A component can only save what its cursor already holds. For a blob
+that will be installed in one edit, stream into
+`BlobOutputStream.create(host::persist)` with a disk-backed host. The builder
+periodically replaces completed branches with the cells returned by the
+persister. Etch uses soft references for those branches, so the JVM can
+reclaim them while the stream is still open. A custom builder must likewise
+keep the returned cells and release references to the originals. See
+[large DLFS writes](../../convex-dlfs/docs/DLFS_DESIGN.md#large-files-and-working-memory).
+
+A host save does not switch a separate working copy's cells, so a long-lived
+working copy keeps what is written to it in memory until it is persisted. An
+application that saves through its host can call `persist(host::persist)` on
+itself afterwards. To release a copy's memory each cycle, persist after its sync
+rather than before: a sync that merges changes from both sides builds new cells,
+which stay in memory until the next persist. An unchanged copy also adopts its
+destination's saved cells on a later sync
+([cursor persistence](LATTICE_CURSOR_DESIGN.md#persistence)). A component holds no
+store, and each `persist` call names the function its working copy is persisted
+through. Whether and when to persist a working copy is the application's policy.
+
+An application can instead persist at each sync by forking from a persisting view,
+`super(PersistingCursor.create(host.cursor(), host::persist).fork())`. Each commit
+then stores its cells and the application's working copy adopts them. Components
+that write straight into that working copy need no persistence call: what they
+write is stored when the application syncs. Nothing is saved before the commit,
+and a component with a working copy of its own is not released by it
+([cursor persistence](LATTICE_CURSOR_DESIGN.md#persistence)).
 
 State that is not meant to be shared externally, such as configuration or what
 a node has seen of others, lives in the owner's slot in `:local`, one record per
 service; it may still be replicated for backup. An
 `ALocalComponent` edits a private copy of its record and writes it into the slot
 with one signature when the application syncs it, so the application decides how
-many edits share a signature.
+many edits share a signature. Domain subclasses can implement `rebind` using the
+protected constructor taking working storage, a clock and an optional persister.
+It binds the supplied cursor directly and reinstalls timestamping, so forks and
+transaction drafts keep the domain's editing policy. Rebinding must retain the
+clock and other domain configuration; signing remains at the original slot.
 
 The service chooses when to promise durability. It can checkpoint before
 acknowledging a durable request or, when delayed durability is acceptable, have
@@ -671,8 +1410,8 @@ The P2P package's service, which `convex p2p start` runs, has these parts:
   `P2PLattice.NODE_ROOT`. It holds P2P's decisions: the validated node records and
   this node's own, the blocklist, seeds, contact records and the social owners the
   node wants.
-- **Node, propagator group and listener:** `create` builds a `LatticeNode` whose
-  identity is the node key, with one propagator group that publishes everything
+- **Node, propagator group and listener:** `create` builds a `LatticeNode` with
+  an optional transport identity and one propagator group that publishes everything
   except `:local`, with `:social` cut down to the owners the node wants.
   `serveAllInbound()` assigns every connection on the node's own listener to that
   propagator group, except one from a blocked address.
@@ -695,9 +1434,10 @@ host it assembled, because `P2PNode` opens its own host and builds its own node.
 
 ## Intended lifecycle, interests and observation
 
-The following lifecycle, subscription and observation model is not implemented.
-Its API remains open and needs corresponding CAD updates before becoming
-normative.
+The following lifecycle, subscription and asynchronous observation model
+remains a proposal. Its API remains open and needs corresponding CAD updates
+before becoming normative. [Local watches](#watching-local-changes)
+are available independently.
 
 An application should be usable against local state before any peer is
 reachable. Constructing a component should not start workers, open connections
@@ -724,14 +1464,14 @@ Replication cannot truncate the signature or treat that field as an independent
 register. If disclosure policy prohibits the enclosing value, the interest
 cannot be satisfied through that route.
 
-Observation would be optional and separate from acquisition. A watch should
-receive an initial snapshot, including absence, followed by changes at its path,
-without a gap at registration. Local edits, accepted remote changes and published
-drafts all count; replacing an ancestor matters only if the observed value
-changes. Asynchronous notifications should preserve local installation order
-per watch, isolate slow or failing observers, and allow intermediate snapshots
-to coalesce. They expose current state, not a durable event log. Closing a watch
-alone would not withdraw the underlying replication interest.
+Observation would be optional and separate from acquisition. An asynchronous
+subscription should receive an initial snapshot, including absence, followed by
+changes at its path without a gap at registration. Local edits, accepted remote
+changes and published drafts all count. Replacing an ancestor matters only if
+the observed value changes. Notifications should preserve local installation
+order per subscription, isolate slow or failing observers, and allow intermediate
+snapshots to coalesce. Closing a subscription alone would leave the underlying
+replication interest in place.
 
 An explicit pull would describe a completed exchange over selected interests
 and available routes, not global synchronisation. Unavailable routes and partial
@@ -750,6 +1490,7 @@ These executable assemblies and tests exercise the design boundaries.
 
 | Scenario | Source |
 |---|---|
+| Rewind a mission and fork its DLFS flight log | [TimeMachineExample](../src/test/java/convex/lattice/app/TimeMachineExample.java) and [TimeMachineTest](../src/test/java/convex/lattice/app/TimeMachineTest.java) |
 | Signed user records, local edits and private drafts | [FavouritesExample](../src/test/java/convex/lattice/app/FavouritesExample.java) |
 | Atomic edits versus mergeable drafts | [FavouritesTransactionTest](../src/test/java/convex/lattice/app/FavouritesTransactionTest.java) and [TaskBoardApplicationTest](../src/test/java/convex/lattice/app/TaskBoardApplicationTest.java) |
 | Shared regions and independent publication | [SharedRegionsTest](../src/test/java/convex/lattice/app/SharedRegionsTest.java) |

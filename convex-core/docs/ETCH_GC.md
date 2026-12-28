@@ -248,7 +248,9 @@ convex etch gc -e store.etch --backup store-before-gc.etch
 The API equivalent is `completeGC(backupFile)`. The backup is a hard link to the
 original file, created before cutover, so retaining it requires no full-file copy.
 It must be a new filename on the same filesystem, with hard-link support, and
-outside the store's GC filenames. Existing files are never overwritten. The
+outside the store's GC filenames. It must also have no GC files of its own (a
+completion marker, tombstone or target beside it), since opening the snapshot
+runs GC recovery for its name. Existing files are never overwritten. The
 collected store keeps the logical live path; the usual deferred adoption applies
 if Windows mappings still prevent renaming.
 
@@ -343,7 +345,9 @@ adoption, so a wrong key or mismatched policy changes nothing on disk. Then:
   and the superseded original name deleted. Without a backup link, that deletion
   reclaims the disk space; a requested snapshot keeps the old data allocated. If
   renaming fails (pinned mappings), recovery opens the marker-named file directly and
-  retries adoption on the next start; it never opens stale data.
+  retries adoption on the next start; it never opens stale data. If the marker cannot
+  be deleted after adoption, the open fails rather than leave a marker naming a target
+  filename the next collection would reuse; the next start removes it as stale.
 - **Defunct files are deleted, never rolled back.** Rolling them back would resurrect
   collected garbage.
 - **Abandoned cycles are rolled back.** A target with neither marker reference nor

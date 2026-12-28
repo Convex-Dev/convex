@@ -31,6 +31,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.slf4j.event.Level;
 
+import convex.auth.did.DID;
+import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.ErrorCodes;
 import convex.core.Result;
 import convex.core.cpos.CPoSConstants;
@@ -39,7 +41,6 @@ import convex.core.cvm.Address;
 import convex.core.cvm.transactions.ATransaction;
 import convex.core.data.AccountKey;
 import convex.core.data.ACell;
-import convex.core.data.AHashMap;
 import convex.core.data.AVector;
 import convex.api.Convex;
 import convex.api.ConvexRemote;
@@ -65,6 +66,7 @@ import convex.core.message.Message;
 import convex.core.message.MessageTag;
 import convex.core.message.MessageType;
 import convex.core.exceptions.BadFormatException;
+import convex.core.exceptions.MissingDataException;
 import convex.core.exceptions.ResultException;
 import convex.core.exceptions.StoreException;
 import convex.core.store.AStore;
@@ -1186,8 +1188,8 @@ public class NodeServerTest {
 		try (AStore ingressStore=new MemoryStore();
 				LatticeHost<ASet<ACell>> host=LatticeHost.create(Sets.empty(),ingressStore)) {
 			ASet<ACell> value=Sets.of(Blobs.createRandom(400));
-			var indifferent=new ALatticeApplication<ASet<ACell>>(host.cursor().fork(),host::persist) {
-				@Override public ASet<ACell> merge(ASet<ACell> incoming) { return cursor().get(); }
+			var indifferent=new ALatticeApplication<ASet<ACell>>(host.cursor().fork()) {
+				@Override public ASet<ACell> merge(ACell incoming) { return cursor().get(); }
 			};
 			host.addApplication(indifferent);
 			try (NodeServer<ASet<ACell>> node=new TestNode<>(host,null)) {
@@ -1463,6 +1465,25 @@ public class NodeServerTest {
 		}
 	}
 
+	@Test
+	public void testReverseHashReadChecksCurrentPolicy() throws Exception {
+		LatticePropagator group=launchTwoRejectGroup(store,1);
+		Blob value=Cells.persist(Blobs.createRandom(400),store);
+		var route=group.getConnectionManager().dataRequestDelivery();
+		ScriptedPeer peer=new ScriptedPeer();
+		group.setPolicy(LatticeGroupPolicy.CLOSED);
+		assertNull(route.apply(dataRequest(1,value,peer)));
+		assertEquals(ErrorCodes.TRUST,peer.awaitResult(1).getErrorCode());
+		var failure=new IllegalStateException("unavailable");
+		group.setPolicy(LatticeGroupPolicy.CLOSED.withRead(key -> { throw failure; }));
+		assertNull(route.apply(dataRequest(2,value,peer)));
+		assertEquals(ErrorCodes.EXCEPTION,peer.awaitResult(2).getErrorCode());
+		assertSame(failure,group.getStatus().lastFailure().cause());
+		group.setPolicy(LatticeGroupPolicy.CLOSED.withRead(peer.getTrustedKey()::equals));
+		assertNull(route.apply(dataRequest(3,value,peer)));
+		assertServed(value,peer.awaitResult(3));
+	}
+
 	private static Message dataRequest(long id, Blob value, AConnection connection) {
 		return Message.createDataRequest(CVMLong.create(id), value.getHash()).withConnection(connection);
 	}
@@ -1694,6 +1715,11 @@ public class NodeServerTest {
 		assertNotNull(NodeConfig.validatePublicURL("tcp://localhost:18888", false));
 		assertNotNull(NodeConfig.validatePublicURL("tcp://127.0.0.1:18888", false));
 		assertNotNull(NodeConfig.validatePublicURL("tcp://[::1]:18888", false));
+		// Rejected: loopback written as a whole number, a root-qualified name or an IPv4-mapped address
+		assertNotNull(NodeConfig.validatePublicURL("tcp://2130706433:18888", false));
+		assertNotNull(NodeConfig.validatePublicURL("tcp://localhost.:18888", false));
+		assertNotNull(NodeConfig.validatePublicURL("tcp://[::ffff:127.0.0.1]:18888", false));
+		assertNotNull(NodeConfig.validatePublicURL("tcp://127.1:18888", false));
 		// Rejected: RFC1918 private ranges
 		assertNotNull(NodeConfig.validatePublicURL("tcp://10.1.2.3:18888", false));
 		assertNotNull(NodeConfig.validatePublicURL("tcp://172.20.0.1:18888", false));
@@ -1713,6 +1739,42 @@ public class NodeServerTest {
 		assertNull(NodeConfig.validatePublicURL("tcp://localhost:18888", true));
 		assertNull(NodeConfig.validatePublicURL("tcp://192.168.1.1:18888", true));
 		assertNotNull(NodeConfig.validatePublicURL("tcp://peer.example.com", true)); // still missing port
+	}
+
+	/**
+	 * A host is resolved once to an address that may be dialled unasked: never a private
+	 * one, whatever name or spelling leads to it.
+	 */
+	@Test
+	public void testPublicAddressResolution() throws Exception {
+		java.net.InetAddress open=java.net.InetAddress.getByAddress("peer.example",new byte[] {93,(byte)184,(byte)216,34});
+		java.net.InetAddress loopback=java.net.InetAddress.getByAddress("peer.example",new byte[] {127,0,0,1});
+		java.net.InetAddress lan=java.net.InetAddress.getByAddress("peer.example",new byte[] {(byte)192,(byte)168,1,1});
+
+		// Literals, as the JDK reads them without a lookup
+		for (String host:new String[] {"127.0.0.1","127.1","2130706433","10.0.0.5","172.20.0.1","192.168.1.1",
+				"169.254.169.254","0.0.0.0","0","[::1]","[::ffff:127.0.0.1]","[fc00::1]","[fe80::1]"}) {
+			assertThrows(java.io.IOException.class,() -> NodeConfig.publicAddress(host),host);
+		}
+		assertEquals("93.184.216.34",NodeConfig.publicAddress("93.184.216.34").getHostAddress());
+
+		// A name is judged by where it leads, and keeps its name for TLS
+		assertThrows(java.io.IOException.class,
+			() -> NodeConfig.publicAddress("peer.example",host -> new java.net.InetAddress[] {loopback}));
+		assertThrows(java.io.IOException.class,
+			() -> NodeConfig.publicAddress("peer.example",host -> new java.net.InetAddress[] {lan,loopback}));
+		java.net.InetAddress chosen=NodeConfig.publicAddress("peer.example",host -> new java.net.InetAddress[] {open});
+		assertSame(open,chosen);
+		assertEquals("peer.example",chosen.getHostName());
+
+		// A name with public and private addresses is dialled only at a public one
+		assertSame(open,NodeConfig.publicAddress("peer.example",host -> new java.net.InetAddress[] {loopback,open,lan}));
+
+		// A name whose answer changes is looked up once, so the address checked is the address returned
+		java.util.concurrent.atomic.AtomicInteger lookups=new java.util.concurrent.atomic.AtomicInteger();
+		NodeConfig.Lookup changing=host -> new java.net.InetAddress[] {(lookups.getAndIncrement()==0)?open:loopback};
+		assertSame(open,NodeConfig.publicAddress("peer.example",changing));
+		assertEquals(1,lookups.get());
 	}
 
 	@Test
@@ -2308,6 +2370,149 @@ public class NodeServerTest {
 		return new MemoryStore().decode(Blob.fromHex(sb.toString()));
 	}
 
+	@Test
+	public void testPushPolicyInBothDirections() throws Exception {
+		AKeyPair aliceKey=AKeyPair.generate();
+		AKeyPair bobKey=AKeyPair.generate();
+		try (var bobStore=new MemoryStore();
+				var alice=new TestNode<>(MaxLattice.create(),store);
+				var bob=new TestNode<>(MaxLattice.create(),bobStore,NodeConfig.port(-1))) {
+			LatticePropagator a=propagator(alice);
+			LatticePropagator b=propagator(bob);
+			a.setTransportKeyPair(aliceKey);
+			b.setTransportKeyPair(bobKey);
+			a.setPolicy(bobKey.getAccountKey()::equals);
+			b.setPolicy(LatticeGroupPolicy.READ_ONLY);
+			CompletableFuture<AConnection> incoming=new CompletableFuture<>();
+			selectInboundPropagator(alice,c -> { incoming.complete(c); return a; });
+			alice.launch();
+			bob.launch();
+			Convex route=b.getConnectionManager().connectPeer(aliceKey.getAccountKey(),address(alice))
+				.get(5,TimeUnit.SECONDS);
+			Message push=latticeValue(CVMLong.ONE,null);
+			// Bob has verified Alice. Alice has yet to verify Bob.
+			assertEquals(ErrorCodes.TRUST,route.request(push).get(5,TimeUnit.SECONDS).getErrorCode());
+			AConnection socket=incoming.get(5,TimeUnit.SECONDS);
+			a.authenticateInboundRoute(socket,bobKey.getAccountKey());
+			a.getConnectionManager().whenInboundConnectionUpgraded(bobKey.getAccountKey()).get(5,TimeUnit.SECONDS);
+			assertFalse(route.request(push).get(5,TimeUnit.SECONDS).isError());
+			assertEquals(CVMLong.ONE,alice.getLocalValue());
+
+			// Alice pushes back over Bob's outbound route, before and after a policy change.
+			Message refused=socket.request(push,5000).get(5,TimeUnit.SECONDS);
+			assertEquals(ErrorCodes.TRUST,refused.<Result>getPayload(null).getErrorCode());
+			assertEquals(CVMLong.ZERO,bob.getLocalValue());
+			b.setPolicy(aliceKey.getAccountKey()::equals);
+			Message accepted=socket.request(push,5000).get(5,TimeUnit.SECONDS);
+			assertFalse(accepted.<Result>getPayload(null).isError());
+			assertEquals(CVMLong.ONE,bob.getLocalValue());
+		}
+	}
+
+	@Test
+	public void testPushPolicyUsesProvenKey() throws Exception {
+		maxNodeServer=new TestNode<>(MaxLattice.create(),store);
+		LatticePropagator group=unattachedPropagator(maxNodeServer);
+		ScriptedPeer member=new ScriptedPeer();
+		AString did=DID.forKey(member.getTrustedKey());
+		group.setPolicy(LatticeGroupPolicy.DEFAULT.withPush(key -> DIDKeyAuthorizer.CONVEX.safeAuthorises(did,key)));
+		maxNodeServer.addPropagator(group);
+		maxNodeServer.launch();
+
+		ScriptedPeer other=new ScriptedPeer();
+		group.handleIncomingMessage(latticeValueAt(1,Vectors.empty(),other));
+		assertEquals(ErrorCodes.TRUST,other.awaitResult(1).getErrorCode());
+		ScriptedPeer unverified=new ScriptedPeer(null);
+		group.handleIncomingMessage(latticeValueAt(2,Vectors.empty(),unverified));
+		assertEquals(ErrorCodes.TRUST,unverified.awaitResult(2).getErrorCode());
+		assertEquals(CVMLong.ZERO,maxNodeServer.getLocalValue());
+
+		group.handleIncomingMessage(latticeValueAt(3,Vectors.empty(),member));
+		assertFalse(member.awaitResult(3).isError());
+		assertEquals(CVMLong.create(42),maxNodeServer.getLocalValue());
+	}
+
+	@Test
+	public void testRefusedPushDoesNotAcquireOrPersist() throws Exception {
+		LatticePropagator group=launchTwoRejectGroup(store,1);
+		group.setPolicy(LatticeGroupPolicy.READ_ONLY);
+		ScriptedPeer peer=new ScriptedPeer();
+		Blob value=Blobs.createRandom(400);
+		// The value itself is indirect. Reading the last slot would start acquisition.
+		AVector<?> payload=Vectors.create(MessageTag.LATTICE_VALUE,CVMLong.ONE,Vectors.empty(),value);
+		group.handleIncomingMessage(Message.create(MessageType.UNKNOWN,null,payload.getEncoding()).withConnection(peer));
+		assertEquals(ErrorCodes.TRUST,peer.awaitResult(1).getErrorCode());
+		assertTrue(peer.requests.isEmpty());
+
+		// A complete optimistic push has no reply and must not populate the serving store.
+		group.handleIncomingMessage(Message.create(MessageType.LATTICE_VALUE,
+			Vectors.create(MessageTag.LATTICE_VALUE,Vectors.empty(),value)).withConnection(peer));
+		assertEquals(1,peer.results.size());
+		assertNull(store.refForHash(value.getHash()));
+	}
+
+	@Test
+	public void testRefusedPushCannotAcquireDuringDecode() throws Exception {
+		LatticePropagator group=launchTwoRejectGroup(store,1);
+		group.setPolicy(LatticeGroupPolicy.READ_ONLY);
+		ScriptedPeer peer=new ScriptedPeer();
+		AtomicInteger attempts=new AtomicInteger();
+		Message partial=new Message(MessageType.UNKNOWN,null,null,peer) {
+			@Override public <T extends ACell> T getPayload(AStore target) {
+				attempts.incrementAndGet();
+				throw new MissingDataException(target,CVMLong.ONE.getHash());
+			}
+		};
+		group.handleIncomingMessage(partial);
+		assertEquals(1,attempts.get(),"no acquisition retry before the envelope is decoded");
+		assertTrue(peer.requests.isEmpty());
+	}
+
+	@Test
+	public void testPushRevokedDuringAcquisition() throws Exception {
+		setNodeServer=new TestNode<>(SetLattice.create(),store);
+		LatticePropagator group=propagator(setNodeServer);
+		setNodeServer.launch();
+		ScriptedPeer peer=new ScriptedPeer();
+		Set<AccountKey> members=ConcurrentHashMap.newKeySet();
+		members.add(peer.getTrustedKey());
+		group.setPolicy(LatticeGroupPolicy.DEFAULT.withPush(key -> key!=null && members.contains(key)));
+		Blob branch=Blobs.createRandom(400);
+		ASet<ACell> value=Sets.of(branch);
+		AVector<?> payload=Vectors.create(MessageTag.LATTICE_VALUE,CVMLong.ONE,Vectors.empty(),value);
+		group.handleIncomingMessage(Message.create(MessageType.UNKNOWN,null,payload.getEncoding()).withConnection(peer));
+		Message request=peer.requests.poll(5,TimeUnit.SECONDS);
+		assertNotNull(request);
+		members.clear();
+		assertTrue(peer.completeRequest(Message.createResult(Result.value(Vectors.of(branch))
+			.withID(request.getRequestID())).withConnection(peer)));
+		assertEquals(ErrorCodes.TRUST,peer.awaitResult(1).getErrorCode());
+		assertEquals(Sets.empty(),setNodeServer.getLocalValue());
+
+		members.add(peer.getTrustedKey());
+		group.handleIncomingMessage(latticeValue(value,peer));
+		assertEquals(value,setNodeServer.getLocalValue());
+	}
+
+	@Test
+	public void testPushPolicyFailureIsLocal() throws Exception {
+		LatticePropagator group=launchTwoRejectGroup(store,1);
+		ScriptedPeer peer=new ScriptedPeer();
+		IllegalStateException failure=new IllegalStateException("local membership unavailable");
+		group.setPolicy(key -> { throw failure; });
+		for (int i=1;i<=2;i++) {
+			group.handleIncomingMessage(latticeValueAt(i,Vectors.empty(),peer));
+			assertEquals(ErrorCodes.EXCEPTION,peer.awaitResult(i).getErrorCode());
+		}
+		assertSame(failure,group.getStatus().lastFailure().cause());
+		assertFalse(peer.isClosed());
+		assertEquals(0,group.getInboundStats().mergesRejected());
+		assertEquals(CVMLong.ZERO,maxNodeServer.getLocalValue());
+		group.setPolicy(LatticeGroupPolicy.DEFAULT);
+		group.handleIncomingMessage(latticeValueAt(3,Vectors.empty(),peer));
+		assertFalse(peer.awaitResult(3).isError());
+	}
+
 	/** A complete value that fails the structure check is the sender's fault. */
 	@Test
 	public void testInvalidStructureCountsAsReject() throws Exception {
@@ -2626,7 +2831,9 @@ public class NodeServerTest {
 		try (NodeServer<Index<Keyword,ACell>> source=new TestNode<>(lattice,new MemoryStore());
 				NodeServer<Index<Keyword,ACell>> target=new TestNode<>(lattice,new MemoryStore())) {
 			allowSingleGroupInbound(source);
-			propagator(target);
+			// Neither group accepts pushes. A public query and an explicit pull still work.
+			propagator(source).setPolicy(LatticeGroupPolicy.READ_ONLY);
+			propagator(target).setPolicy(LatticeGroupPolicy.READ_ONLY);
 			source.launch();
 			target.launch();
 			source.mergeAt(expected,region);
@@ -2836,6 +3043,123 @@ public class NodeServerTest {
 			try (ConvexRemote peer=ConvexRemote.connect(address(source))) {
 				assertEquals(CVMLong.create(42),
 						target.pullPath(peer,outer,inner).get(5,TimeUnit.SECONDS));
+			}
+		}
+	}
+
+	@Test
+	public void testExplicitPushUsesOnlyAnnouncedView() throws Exception {
+		var shared=Keyword.create("shared");
+		var hidden=Keyword.create("hidden");
+		var lattice=KeyedLattice.create(shared,MaxLattice.create(),hidden,MaxLattice.create());
+		try (var targetStore=new MemoryStore();
+				var source=new TestNode<>(lattice,store);
+				var target=new TestNode<>(lattice,targetStore)) {
+			var group=propagator(source);
+			group.setPolicy(LatticeGroupPolicy.CLOSED);
+			group.<Index<Keyword,ACell>>setPublicationFilter(root -> root.dissoc(hidden));
+			allowSingleGroupInbound(target);
+			source.launch();
+			target.launch();
+			source.mergeAt(CVMLong.create(42),hidden);
+			source.mergeAt(CVMLong.ONE,shared);
+			syncAndAwaitPropagator(source);
+			target.mergeAt(CVMLong.create(7),hidden);
+			try (var peer=ConvexRemote.connect(address(target))) {
+				assertThrows(IllegalArgumentException.class,() -> target.push(group,peer));
+				assertEquals(ErrorCodes.MISSING,group.pushPath(peer,hidden).get(5,TimeUnit.SECONDS).getErrorCode());
+				propagator(target).setPolicy(LatticeGroupPolicy.READ_ONLY);
+				assertEquals(ErrorCodes.TRUST,source.push(group,peer).get(5,TimeUnit.SECONDS).getErrorCode());
+				propagator(target).setPolicy(LatticeGroupPolicy.DEFAULT);
+				var result=group.push(peer).get(5,TimeUnit.SECONDS);
+				assertFalse(result.isError(),result.toString());
+				assertEquals(CVMLong.ONE,target.getCursor().get(shared));
+				assertEquals(CVMLong.create(7),target.getCursor().get(hidden));
+			}
+		}
+	}
+
+	@Test
+	public void testExplicitLargePathPushAcquiresFromGroup() throws Exception {
+		// The request must carry the non-embedded path vector even in a partial push.
+		var outer=Keyword.create("a".repeat(90));
+		var inner=Keyword.create("b".repeat(90));
+		assertFalse(Vectors.create(outer,inner).isEmbedded());
+		var lattice=KeyedLattice.create(outer,KeyedLattice.create(inner,SetLattice.create()));
+		var sourceKey=AKeyPair.generate();
+		var targetKey=AKeyPair.generate();
+		try (var targetStore=new MemoryStore(); var servingStore=new MemoryStore();
+				var source=new TestNode<>(lattice,store);
+				var target=new TestNode<>(lattice,targetStore)) {
+			var group=new LatticePropagator(servingStore,smallReplyLimits());
+			group.setTransportKeyPair(sourceKey);
+			group.setPolicy(LatticeGroupPolicy.CLOSED);
+			source.addPropagator(group);
+			var receiver=propagator(target);
+			receiver.setTransportKeyPair(targetKey);
+			receiver.setPolicy(LatticeGroupPolicy.members(sourceKey.getAccountKey()::equals));
+			allowSingleGroupInbound(target);
+			source.launch();
+			target.launch();
+			var route=group.getConnectionManager().connectPeer(targetKey.getAccountKey(),address(target))
+				.get(5,TimeUnit.SECONDS);
+			receiver.getConnectionManager().whenInboundConnectionUpgraded(sourceKey.getAccountKey()).get(5,TimeUnit.SECONDS);
+			var value=branchySet(6);
+			source.mergeAt(value,outer,inner);
+			syncAndAwaitPropagator(source);
+			var before=target.getLocalValue();
+			var denied=source.pushPath(group,route,outer,inner).get(5,TimeUnit.SECONDS);
+			assertEquals(ErrorCodes.TRUST,denied.getErrorCode(),denied.toString());
+			assertEquals(before,target.getLocalValue());
+			group.setPolicy(LatticeGroupPolicy.CLOSED.withRead(targetKey.getAccountKey()::equals));
+			var result=source.pushPath(group,route,outer,inner).get(5,TimeUnit.SECONDS);
+			assertFalse(result.isError(),result.toString());
+			assertEquals(value,target.getCursor().get(outer,inner));
+		}
+	}
+
+	/** Explicit updates and catch-up use the same path, without a subscription or root broadcast. */
+	@Test
+	public void testRepeatedPathPushAndCatchUpPull() throws Exception {
+		var outer=Keyword.create("outer");
+		var wanted=Keyword.create("wanted");
+		var sibling=Keyword.create("sibling");
+		var lattice=KeyedLattice.create(outer,KeyedLattice.create(
+			wanted,MaxLattice.create(),sibling,MaxLattice.create()));
+		try (var sourceStore=new MemoryStore(); var targetStore=new MemoryStore();
+				var source=new TestNode<>(lattice,sourceStore);
+				var target=new TestNode<>(lattice,targetStore)) {
+			allowSingleGroupInbound(source);
+			allowSingleGroupInbound(target);
+			source.launch();
+			target.launch();
+			source.mergeAt(CVMLong.create(99),outer,sibling);
+			target.mergeAt(CVMLong.ONE,outer,sibling);
+
+			// The sender selects one path from each publication on the same connection.
+			try (var peer=ConvexRemote.connect(address(target))) {
+				for (long i=2;i<=3;i++) {
+					var value=CVMLong.create(i);
+					source.mergeAt(value,outer,wanted);
+					syncAndAwaitPropagator(source);
+					var result=(i==2 ? LatticeTransfer.pushPath(peer,value,outer,wanted)
+						: source.pushPath(propagator(source),peer,outer,wanted)).get(5,TimeUnit.SECONDS);
+					assertFalse(result.isError(),result.toString());
+					assertEquals(value,target.getCursor().get(outer,wanted));
+					assertEquals(CVMLong.ONE,target.getCursor().get(outer,sibling));
+				}
+			}
+
+			// The receiver missed an update. A new connection can recover the current value.
+			var latest=CVMLong.create(4);
+			source.mergeAt(latest,outer,wanted);
+			syncAndAwaitPropagator(source);
+			assertEquals(CVMLong.create(3),target.getCursor().get(outer,wanted));
+			try (var peer=ConvexRemote.connect(address(source))) {
+				assertEquals(latest,LatticeTransfer.pullPath(peer,targetStore,outer,wanted).get(5,TimeUnit.SECONDS));
+				assertEquals(CVMLong.create(3),target.getCursor().get(outer,wanted),"an application pull does not merge");
+				assertEquals(latest,target.pullPath(propagator(target),peer,outer,wanted).get(5,TimeUnit.SECONDS));
+				assertEquals(CVMLong.ONE,target.getCursor().get(outer,sibling));
 			}
 		}
 	}

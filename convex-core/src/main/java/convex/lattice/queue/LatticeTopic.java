@@ -4,13 +4,16 @@ import java.util.Objects;
 import java.util.function.Supplier;
 
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
 import convex.core.data.AVector;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
+import convex.core.data.MapEntry;
 import convex.core.data.prim.CVMLong;
 import convex.core.util.Utils;
 import convex.lattice.IndexComponent;
 import convex.lattice.MapComponent;
+import convex.lattice.MergeConflictException;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -44,7 +47,7 @@ import convex.lattice.cursor.AForkableCursor;
  */
 public class LatticeTopic extends IndexComponent<Keyword, ACell> {
 	private final Supplier<CVMLong> clock;
-	private final MapComponent<ACell,AVector<ACell>> partitions;
+	private final Partitions partitions;
 	private final MapComponent<ACell,ACell> metadata;
 
 	public static final Keyword KEY_NUM_PARTITIONS = Keyword.intern("num-partitions");
@@ -61,8 +64,17 @@ public class LatticeTopic extends IndexComponent<Keyword, ACell> {
 	public LatticeTopic(AForkableCursor<Index<Keyword, ACell>> cursor,Supplier<CVMLong> clock) {
 		super(cursor);
 		this.clock=Objects.requireNonNull(clock);
-		partitions=new MapComponent<>(path(TopicLattice.KEY_PARTITIONS));
-		metadata=new MapComponent<>(path(TopicLattice.KEY_META));
+		partitions=new Partitions(entry(TopicLattice.KEY_PARTITIONS));
+		metadata=new MapComponent<>(entry(TopicLattice.KEY_META));
+	}
+
+	/** The partition map, which binds each partition's queue to its own entry. */
+	private static final class Partitions extends MapComponent<ACell,AVector<ACell>> {
+		Partitions(AForkableCursor<AHashMap<ACell,AVector<ACell>>> cursor) { super(cursor); }
+
+		LatticeQueue partition(ACell id,Supplier<CVMLong> clock) {
+			return new LatticeQueue(entry(id),clock);
+		}
 	}
 
 	/**
@@ -85,7 +97,7 @@ public class LatticeTopic extends IndexComponent<Keyword, ACell> {
 	 * @return Queue for the specified partition
 	 */
 	public LatticeQueue partition(ACell id) {
-		return new LatticeQueue(partitions.path(id),clock);
+		return partitions.partition(id,clock);
 	}
 
 	// ===== Metadata =====
@@ -168,5 +180,32 @@ public class LatticeTopic extends IndexComponent<Keyword, ACell> {
 	@Override
 	protected Index<Keyword, ACell> reconcile(Index<Keyword, ACell> own,Index<Keyword, ACell> other) {
 		return TopicLattice.INSTANCE.merge(own,other);
+	}
+
+	/**
+	 * Reconciles as any component does, except that entries appended to one partition on
+	 * both sides since they last agreed are a conflict, as for a bare queue.
+	 *
+	 * @throws MergeConflictException If both sides appended entries to one partition
+	 */
+	@Override
+	protected Index<Keyword, ACell> reconcile(Index<Keyword, ACell> base,Index<Keyword, ACell> own,Index<Keyword, ACell> other) {
+		if (appendedOnBothSides(base,own,other)) throw new MergeConflictException("Entries were appended to a topic partition on both sides");
+		return super.reconcile(base,own,other);
+	}
+
+	/** Whether entries were appended to one partition of a topic on both sides since the state they last agreed on. */
+	static boolean appendedOnBothSides(Index<Keyword, ACell> base,Index<Keyword, ACell> own,Index<Keyword, ACell> other) {
+		AHashMap<ACell, AVector<ACell>> ownParts=TopicLattice.getPartitions(own);
+		AHashMap<ACell, AVector<ACell>> otherParts=TopicLattice.getPartitions(other);
+		if (ownParts==null || otherParts==null) return false;
+		AHashMap<ACell, AVector<ACell>> baseParts=TopicLattice.getPartitions(base);
+		long n=ownParts.count();
+		for (long i=0;i<n;i++) {
+			MapEntry<ACell, AVector<ACell>> partition=ownParts.entryAt(i);
+			AVector<ACell> was=(baseParts==null)?null:baseParts.get(partition.getKey());
+			if (LatticeQueue.appendedOnBothSides(was,partition.getValue(),otherParts.get(partition.getKey()))) return true;
+		}
+		return false;
 	}
 }

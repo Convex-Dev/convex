@@ -3,6 +3,7 @@ package convex.db.lattice;
 import java.util.Objects;
 import java.util.function.BiPredicate;
 import java.util.function.BinaryOperator;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import convex.core.crypto.AKeyPair;
@@ -21,14 +22,18 @@ import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.core.util.Utils;
 import convex.db.ConvexDB;
-import convex.lattice.ALatticeComponent;
-import convex.lattice.IndexComponent;
-import convex.lattice.MapComponent;
+import convex.lattice.AMapComponent;
 import convex.lattice.LatticeContext;
+import convex.lattice.MergeConflictException;
+import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
+import convex.lattice.cursor.DefaultCursor;
+import convex.lattice.cursor.ThreeWayMerge;
+import convex.lattice.cursor.Transactions;
 
 /**
  * A named SQL database within the lattice, with per-owner signed replicas.
@@ -39,8 +44,8 @@ import convex.lattice.cursor.Cursors;
  * <p>Two usage modes:
  * <ul>
  *   <li><b>Standalone</b> ({@link #create}): owns its own cursor, manual export/merge</li>
- *   <li><b>Connected</b> ({@link #connect}): connected to a parent cursor chain
- *       (e.g. from a {@link ConvexDB}), signing and replication handled by the chain</li>
+ *   <li><b>Connected</b> ({@link ConvexDB#database}): bound within a parent cursor chain,
+ *       signing and replication handled by the chain</li>
  * </ul>
  *
  * <p>The database is the unit of merging. Whatever constructs it supplies its merge
@@ -82,7 +87,8 @@ import convex.lattice.cursor.Cursors;
  * db.mergeReplicas(remoteOwnerMap);
  * </pre>
  */
-public class SQLDatabase extends ALatticeComponent<Index<Keyword, ACell>> {
+public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, ACell>>
+		implements TransactionalComponent<Index<Keyword, ACell>, SQLDatabase> {
 
 	private final AString dbName;
 	private final AKeyPair keyPair;
@@ -212,47 +218,24 @@ public class SQLDatabase extends ALatticeComponent<Index<Keyword, ACell>> {
 	}
 
 	/**
-	 * Connects to a database within an existing cursor chain at the database-map
-	 * level, stamping writes with the runtime clock. Signing and replication are
-	 * handled by the cursor chain. Connecting creates nothing.
+	 * Binds a database to its place in a cursor chain, which handles signing and
+	 * replication. Connecting creates nothing.
 	 *
-	 * @param parent Parent lattice cursor at the database-map level
-	 * @param name Database name to connect to
+	 * @param cursor Cursor of the database's state, which may be absent
+	 * @param name Database name
 	 * @param policy Merge policy, for example {@code RowLWW::merge}
-	 * @return New SQLDatabase connected to the cursor chain
+	 * @param clock Clock that stamps writes to this database's tables
+	 * @return New SQLDatabase bound to the cursor
 	 */
-	@SuppressWarnings("unchecked")
-	public static SQLDatabase connect(AForkableCursor<?> parent, String name,
-			BinaryOperator<Index<Keyword, ACell>> policy) {
-		AString dbName = Strings.create(name);
-		var databases = (AForkableCursor<AHashMap<AString, Index<Keyword, ACell>>>) parent;
-		return new SQLDatabase(new MapComponent<>(databases).path(dbName), dbName, null, null, null,
-			policy, Utils::getCurrentTimestampCell);
+	public static SQLDatabase connect(AForkableCursor<Index<Keyword, ACell>> cursor, AString name,
+			BinaryOperator<Index<Keyword, ACell>> policy, Supplier<CVMLong> clock) {
+		return new SQLDatabase(cursor, name, null, null, null, policy, clock);
 	}
 
-	/**
-	 * Connects to a database nested beneath a ConvexDB component, at
-	 * {@link ConvexDB#path(AString)} and with its merge policy and clock. Connecting
-	 * creates nothing.
-	 *
-	 * @param parent Containing ConvexDB component
-	 * @param name Database name to connect to
-	 * @return New SQLDatabase over the containing component's cursor chain
-	 */
-	public static SQLDatabase connect(ConvexDB parent, AString name) {
-		if (parent==null) throw new IllegalArgumentException("Parent ConvexDB must not be null");
-		return new SQLDatabase(parent.path(name), name, null, null, null, parent.getPolicy(), parent.getClock());
-	}
-
-	/**
-	 * Connects to a database nested beneath a ConvexDB component. Connecting creates nothing.
-	 *
-	 * @param parent Containing ConvexDB component
-	 * @param name Database name to connect to
-	 * @return New SQLDatabase over the containing component's cursor chain
-	 */
-	public static SQLDatabase connect(ConvexDB parent, String name) {
-		return connect(parent, Strings.create(name));
+	/** Capture the current database value in one read, without signing or publication authority. */
+	@Override
+	public SQLDatabase snapshot() {
+		return rebind(storage.snapshot()).readOnly();
 	}
 
 	/**
@@ -267,6 +250,50 @@ public class SQLDatabase extends ALatticeComponent<Index<Keyword, ACell>> {
 	 */
 	public SQLDatabase fork() {
 		return rebind(storage.fork());
+	}
+
+	/**
+	 * Runs once under the local claim on this database. All reads and edits
+	 * must use the supplied draft. On a fork, only its working state changes.
+	 * @throws Conflict if a write bypassed the claim and invalidated the draft
+	 */
+	public <R> R transactExclusively(Function<SQLDatabase, R> action) {
+		return runTransaction(true, action);
+	}
+
+	/** A changed draft depends on the whole database it read. Only optimistic callbacks may retry. */
+	@Override
+	public <R> R runTransaction(boolean exclusive, Function<? super SQLDatabase, ? extends R> action) {
+		Objects.requireNonNull(action);
+		// An absent database reads as empty for the attempt. Only a changed commit creates it.
+		var target = DefaultCursor.create(storage, Index.none());
+		Function<AForkableCursor<Index<Keyword, ACell>>, R> attempt = cursor -> {
+			var draft = rebind(cursor);
+			R result = action.apply(draft);
+			draft.syncChildren();
+			return result;
+		};
+		ThreeWayMerge<Index<Keyword, ACell>> commit = (base, own, other) -> {
+			// A reentrant write or a write above the claim can still change the destination.
+			if (!Utils.equals(base, other) && !Utils.equals(base, own)) {
+				throw new Conflict(rebind(Cursors.root(other).readOnly()).tables());
+			}
+			return reconciler().merge(base, own, other);
+		};
+		return exclusive ? Transactions.transactExclusively(target, attempt, commit)
+				: Transactions.transact(target, attempt, commit);
+	}
+
+	/** The destination as observed by the failed atomic publication, for conflict reporting. */
+	public static final class Conflict extends MergeConflictException {
+		private static final long serialVersionUID = 1L;
+		private final transient DatabaseView destination;
+
+		private Conflict(DatabaseView destination) {
+			this.destination = destination;
+		}
+
+		public DatabaseView destination() { return destination; }
 	}
 
 	/**
@@ -302,24 +329,27 @@ public class SQLDatabase extends ALatticeComponent<Index<Keyword, ACell>> {
 		return clock;
 	}
 
-	/**
-	 * Returns the cursor of this database's {@code :tables} section, for constructing
-	 * the table store. A missing database is created only by a changed write.
-	 *
-	 * @return Cursor of the table store, which may be absent
-	 */
-	public AForkableCursor<Index<AString, AVector<ACell>>> tablesPath() {
-		return new IndexComponent<>(cursor()).path(ConvexDB.KEY_TABLES);
+	@Override
+	protected Index<Keyword, ACell> requireMap(ACell value) {
+		if (value == null) return null;
+		Index<Keyword, ACell> state = RT.ensureIndex(value);
+		if (state == null) throw new IllegalStateException("Database state must be an index");
+		return state;
+	}
+
+	@Override
+	protected Index<Keyword, ACell> createContainer() {
+		return Index.none();
 	}
 
 	/**
 	 * Returns the table store, a live view for table operations. Construction reads and
-	 * writes nothing.
+	 * writes nothing; a missing database is created only by a changed write.
 	 *
-	 * @return SQLSchema instance for this database, bound to {@link #tablesPath()}, with its clock
+	 * @return SQLSchema instance for this database's {@code :tables} section, with its clock
 	 */
 	public SQLSchema tables() {
-		return new SQLSchema(tablesPath(), clock);
+		return new SQLSchema(entry(ConvexDB.KEY_TABLES), clock);
 	}
 
 	/**
@@ -483,15 +513,18 @@ public class SQLDatabase extends ALatticeComponent<Index<Keyword, ACell>> {
 	 * and writes no state.
 	 *
 	 * @param own Established database state; null if absent
-	 * @param other Database state to merge in; null if absent
+	 * @param other Database state to merge in, of any type; null if absent. A value that
+	 *        is not an index is not merged.
 	 * @return Merged database state
 	 */
-	public Index<Keyword, ACell> mergeValues(Index<Keyword, ACell> own, Index<Keyword, ACell> other) {
-		return policy.apply(own, other);
+	@SuppressWarnings("unchecked")
+	public Index<Keyword, ACell> mergeValues(Index<Keyword, ACell> own, ACell other) {
+		if (other != null && !(other instanceof Index)) return own;
+		return policy.apply(own, (Index<Keyword, ACell>) other);
 	}
 
 	@Override
-	public Index<Keyword, ACell> merge(Index<Keyword, ACell> incoming) {
+	public Index<Keyword, ACell> merge(ACell incoming) {
 		return cursor().updateAndGet(own -> mergeValues(own, incoming));
 	}
 
@@ -521,7 +554,8 @@ public class SQLDatabase extends ALatticeComponent<Index<Keyword, ACell>> {
 		}
 		ACell tables = value;
 		if (path.length > 1) {
-			if (!(path[1] instanceof AString name) || !isEntryPath(path)) return super.mergeAtPath(value, path);
+			// A path naming nothing in a table store carries nothing to merge
+			if (!(path[1] instanceof AString name) || !isEntryPath(path)) return cursor().getOrDefault(null);
 			ACell entry = (path.length == 2) ? value : rowsEntry(value, path);
 			if (entry == null) return cursor().getOrDefault(null);
 			tables = Index.of(name, entry);

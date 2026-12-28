@@ -4,23 +4,27 @@ import java.io.Closeable;
 import java.util.Objects;
 import java.util.function.Consumer;
 
-import org.eclipse.jetty.server.ServerConnector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import convex.auth.did.DIDVerifier;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.Maps;
 import convex.core.util.Utils;
+import convex.lattice.fs.DLPath;
 import convex.peer.auth.PeerAuth;
 import convex.restapi.auth.AuthMiddleware;
 import convex.restapi.handler.GracefulStop;
+import convex.restapi.handler.HttpConnector;
 import convex.restapi.handler.HttpMethodFilter;
+import convex.restapi.handler.RequestBody;
 import convex.restapi.mcp.McpServer;
 import io.javalin.Javalin;
 import io.javalin.config.RoutesConfig;
 
 /**
- * WebDAV and MCP transport for locally routed DLFS drives.
+ * WebDAV and MCP transport for locally routed DLFS drives, with an optional
+ * directory event stream.
  *
  * <p>Creates a lightweight Javalin HTTP server with a {@link DLFSWebDAV}
  * handler and optional Ed25519 JWT bearer token authentication via
@@ -48,6 +52,9 @@ public class DLFSServer implements Closeable {
 	private String bindHost = DEFAULT_BIND_HOST;
 	private long maxRequestSize = DEFAULT_MAX_REQUEST_SIZE;
 	private Javalin app;
+	private boolean watchEnabled;
+	/** Null unless the event stream is enabled and the server is running. */
+	private DLFSWatchAPI watches;
 	private Consumer<Exception> failureHandler;
 
 	/**
@@ -143,22 +150,16 @@ public class DLFSServer implements Closeable {
 	public void start(int port) {
 		if (app != null) throw new IllegalStateException("Server already started");
 		mcpServer.setMaxRequestBytes(maxRequestSize);
+		AuthMiddleware auth=peerAuth==null?null:new AuthMiddleware(peerAuth);
+		var streams=watchEnabled?new DLFSWatchAPI():null;
 		Javalin newApp = Javalin.create(config -> {
 			config.http.maxRequestSize = maxRequestSize;
 			config.concurrency.useVirtualThreads = true;
 
 			HttpMethodFilter.install(config);
 			GracefulStop.install(config);
-
-			// Configure Jetty connector with minimal platform threads.
-			// Request handling uses virtual threads (useVirtualThreads=true above),
-			// so we only need 1 acceptor + 1 selector for the connector.
-			config.jetty.addConnector((jettyServer, httpConfig) -> {
-				ServerConnector connector = new ServerConnector(jettyServer, 1, 1);
-				connector.setHost(bindHost);
-				connector.setPort(port);
-				return connector;
-			});
+			RequestBody.installDrain(config);
+			HttpConnector.install(config, bindHost, port);
 
 			RoutesConfig routes = config.routes;
 			if (failureHandler!=null) routes.exception(Exception.class,(failure,ctx) -> {
@@ -169,10 +170,7 @@ public class DLFSServer implements Closeable {
 				ctx.status(400).result("Bad Request: " + e.getMessage()));
 
 			// Wire auth middleware if key pair provided (with audience checking)
-			if (peerAuth != null) {
-				AuthMiddleware auth = new AuthMiddleware(peerAuth);
-				routes.before(auth.handler());
-			}
+			if (auth!=null) routes.before(auth.handler());
 
 			// Request/response logging
 			routes.before(ctx -> {
@@ -191,12 +189,26 @@ public class DLFSServer implements Closeable {
 				log.debug("<-- {} {} {}", ctx.status(), ctx.req().getMethod(), ctx.req().getRequestURI());
 			});
 
-			// Register WebDAV and MCP routes
 			webdav.addRoutes(routes);
+			if (streams!=null) routes.get("/api/v1/dlfs/watch/<path>",ctx->{
+				var identity=AuthMiddleware.getIdentity(ctx);
+				if (ctx.header("Authorization")!=null && identity==null) {
+					ctx.status(401);
+					return;
+				}
+				var request=webdav.parseDrivePath(ctx);
+				var path=webdav.resolveFilePath(ctx,request);
+				if (path==null) { ctx.status(404); return; }
+				if (!(path instanceof DLPath directory)) { ctx.status(501); return; }
+				// Never follow a renamed or replaced mount, or outlive a bearer token.
+				streams.watch(ctx,directory,()->(identity==null || identity.equals(auth.authenticate(ctx)))
+						&& directory.equals(webdav.resolveFilePath(ctx,request)));
+			});
 			mcpServer.addRoutes(routes);
 		});
 
 		newApp.start();
+		watches=streams;
 		app = newApp;
 	}
 
@@ -208,6 +220,17 @@ public class DLFSServer implements Closeable {
 		if (app != null) throw new IllegalStateException("Server already started");
 		if (host == null || host.isBlank()) throw new IllegalArgumentException("Bind host is required");
 		this.bindHost = host;
+		return this;
+	}
+
+	/**
+	 * Experimental. Sets whether to serve directory changes as an HTTP event stream
+	 * under {@code /api/v1/dlfs/watch/}, to anyone who can read the drive over WebDAV.
+	 * Off by default, when the endpoint does not exist. Must be called before start.
+	 */
+	public DLFSServer setWatchEnabled(boolean enabled) {
+		if (app != null) throw new IllegalStateException("Server already started");
+		this.watchEnabled = enabled;
 		return this;
 	}
 
@@ -249,6 +272,17 @@ public class DLFSServer implements Closeable {
 		return mcpServer;
 	}
 
+	/**
+	 * Sets how the signatures of UCANs presented to the MCP tools are verified. The
+	 * default is {@link DIDVerifier#CONVEX}, which verifies {@code did:key} issuers.
+	 * Must be called before start.
+	 */
+	public DLFSServer setDIDVerifier(DIDVerifier verifier) {
+		if (app != null) throw new IllegalStateException("Server already started");
+		mcpTools.setDIDVerifier(verifier);
+		return this;
+	}
+
 	/** Applies the same mutation-authentication policy to WebDAV and MCP. */
 	public DLFSServer setRequireAuthForWrites(boolean require) {
 		if (app != null) throw new IllegalStateException("Server already started");
@@ -260,7 +294,9 @@ public class DLFSServer implements Closeable {
 	@Override
 	public void close() {
 		if (app != null) {
+			if (watches!=null) watches.close();
 			app.stop();
+			watches=null;
 			app = null;
 		}
 	}

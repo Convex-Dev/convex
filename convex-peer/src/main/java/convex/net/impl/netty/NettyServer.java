@@ -2,9 +2,11 @@ package convex.net.impl.netty;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.channels.SelectionKey;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -53,7 +55,7 @@ public class NettyServer extends AServer {
 
 	static volatile EventLoopGroup bossGroup=null;
 
-	private Channel channel;
+	private final AtomicReference<Channel> channel = new AtomicReference<>();
 	private SSLContext sslContext;
 
 	/**
@@ -122,7 +124,7 @@ public class NettyServer extends AServer {
 
 	/** Enables TLS on this listener. Configure before launch; null retains TCP. */
 	public void setSSLContext(SSLContext context) {
-		if (channel!=null) throw new IllegalStateException("Listener already launched");
+		if (channel.get()!=null) throw new IllegalStateException("Listener already launched");
 		sslContext=context;
 	}
 
@@ -161,7 +163,7 @@ public class NettyServer extends AServer {
         EventLoopGroup workerGroup = NettyConnection.getEventLoopGroup();
         ServerBootstrap b = new ServerBootstrap();
         b.group(bossGroup, workerGroup)
-         .channel(NioServerSocketChannel.class)
+         .channelFactory(ListeningChannel::new)
          .childHandler(new ChannelInitializer<SocketChannel>() {
              @Override
              public void initChannel(SocketChannel ch) throws Exception {
@@ -213,39 +215,36 @@ public class NettyServer extends AServer {
          .option(ChannelOption.SO_BACKLOG, 128) // Backlog of incoming connection requests
          .childOption(ChannelOption.SO_KEEPALIVE, true);
 
-        Integer port=getPort();
-        ChannelFuture f=null;
-        if (port==null) try {
-          	port=Constants.DEFAULT_PEER_PORT; // use default port in first instance
-        	InetSocketAddress bindAddress=new InetSocketAddress("::",port);
-        	try {
-        		f = b.bind(bindAddress).sync();
-         	} catch (java.nio.channels.UnsupportedAddressTypeException e) {
-        		f= b.bind("0.0.0.0", port).sync();
-        		log.warn("Unable to bind IPv6 address, falling back to IPv4");
-        	}
-        } catch (Exception e) {
-        	// failed so try with random port
-        	log.debug("Default peer port not available, trying random port");
-        	port=0;
-    	}
+		Integer port=getPort();
+		if (port==null) {
+			try {
+				bind(b,Constants.DEFAULT_PEER_PORT);
+				return;
+			} catch (IOException e) {
+				log.debug("Default peer port not available, trying an ephemeral port");
+				port=0;
+			}
+		}
+		bind(b,port);
+	}
 
-        if (f==null) {
-        	InetSocketAddress bindAddress=new InetSocketAddress("::",port);
-        	try {
-        		f = b.bind(bindAddress).sync();
-        	} catch (java.nio.channels.UnsupportedAddressTypeException e) {
-        		f= b.bind("0.0.0.0", port).sync();
-        		log.warn("Unable to bind IPv6 address, falling back to IPv4");
-        	}
-        }
-    	// Check local port
-        InetSocketAddress localAddress=(InetSocketAddress) f.channel().localAddress();
-    	setPort(localAddress.getPort());
-  		log.debug("Netty Server started on port: "+getPort());
-
-   		this.channel=f.channel();
-    }
+	private void bind(ServerBootstrap bootstrap,int port) throws IOException,InterruptedException {
+		ChannelFuture bound;
+		if (bindAddress!=null) {
+			bound=bootstrap.bind(new InetSocketAddress(bindAddress,port)).sync();
+		} else {
+			try {
+				bound=bootstrap.bind(new InetSocketAddress("::",port)).sync();
+			} catch (java.nio.channels.UnsupportedAddressTypeException e) {
+				log.warn("Unable to bind IPv6 address, falling back to IPv4");
+				bound=bootstrap.bind("0.0.0.0",port).sync();
+			}
+		}
+		InetSocketAddress localAddress=(InetSocketAddress)bound.channel().localAddress();
+		setPort(localAddress.getPort());
+		channel.set(bound.channel());
+		log.debug("Netty Server started on port {}",getPort());
+	}
 
 	/**
 	 * Wraps the legacy receiveAction Consumer as a Function for backward
@@ -272,6 +271,35 @@ public class NettyServer extends AServer {
 		}
 	}
 
+	/**
+	 * Listening channel whose port is released by the time its close completes.
+	 *
+	 * <p>Java keeps a closed channel's socket open while a selector holds its key, and the
+	 * event loop's selector drops the key only at its next select. Until then the operating
+	 * system still completes connections to the port, and refuses to bind it again.
+	 */
+	private static final class ListeningChannel extends NioServerSocketChannel {
+		@Override protected void doClose() throws Exception {
+			// Runs on the event loop, which alone uses the selector
+			SelectionKey key=isRegistered() ? registration().attachment() : null;
+			super.doClose();
+			// Drops the cancelled key, which closes the socket. Other channels found ready
+			// here stay ready, so the loop's next select finds them again. The action keeps
+			// them out of Netty's selected-key set, which fails if added to between selects.
+			if (key!=null) key.selector().selectNow(ready -> {});
+		}
+	}
+
+	@Override
+	public void stopAccepting() {
+		Channel serverChannel = channel.getAndSet(null);
+		if (serverChannel == null) return;
+		ChannelFuture serverClose = serverChannel.close();
+		if (!serverChannel.eventLoop().inEventLoop()) {
+			serverClose.syncUninterruptibly();
+		}
+	}
+
 	@Override
 	public void close() {
 		// Stop accepting first, then close established clients. Waiting for both
@@ -279,7 +307,7 @@ public class NettyServer extends AServer {
 		// when rolling back a launch that failed after binding successfully. A handler
 		// is still allowed to initiate close from its own event loop; that case must not
 		// wait on itself and completion remains asynchronous.
-		Channel serverChannel = channel;
+		Channel serverChannel = channel.getAndSet(null);
 		boolean eventLoopThread = serverChannel != null && serverChannel.eventLoop().inEventLoop();
 		if (!eventLoopThread) {
 			for (Channel client : clientChannels) {
@@ -295,7 +323,6 @@ public class NettyServer extends AServer {
 				if (accepted.eventLoop.inEventLoop()) { eventLoopThread=true; break; }
 			}
 		}
-		channel = null;
 		Cleanup cleanup=new Cleanup();
 		ChannelFuture serverClose = (serverChannel != null) ? serverChannel.close() : null;
 		var clientsClose = clientChannels.close();
@@ -310,7 +337,8 @@ public class NettyServer extends AServer {
 	}
 
 	public void waitForClose() throws InterruptedException {
-		channel.closeFuture().sync();
+		Channel ch = channel.get();
+		if (ch != null) ch.closeFuture().sync();
 	}
 
 	@Override
@@ -320,7 +348,8 @@ public class NettyServer extends AServer {
 
 	@Override
 	public InetSocketAddress getHostAddress() {
-		return (InetSocketAddress) channel.localAddress();
+		Channel ch = channel.get();
+		return (ch == null) ? null : (InetSocketAddress) ch.localAddress();
 	}
 
 

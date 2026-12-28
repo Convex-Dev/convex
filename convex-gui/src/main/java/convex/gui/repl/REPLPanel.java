@@ -286,6 +286,14 @@ public class REPLPanel extends JPanel {
 
 	private void sendMessage(String s) {
 		if (s.isBlank()) return;
+		AList<ACell> forms;
+		try {
+			forms = Reader.readAll(s);
+		} catch (ParseException e) {
+			output.append(" PARSE ERROR: "+e.getMessage()+"\n",Color.RED);
+			Toolkit.scrollToBottom(outputScrollPane);
+			return;
+		}
 		output.append(s);
 		output.append("\n");
 		input.setText("");
@@ -297,7 +305,6 @@ public class REPLPanel extends JPanel {
 			input.setText("");
 			long start=Utils.getCurrentTimestamp();
 			try {
-				AList<ACell> forms = Reader.readAll(s);
 				ACell code = (forms.count()==1)?forms.get(0):forms.cons(Symbols.DO);
 				CompletableFuture<Result> future;
 				
@@ -339,8 +346,6 @@ public class REPLPanel extends JPanel {
 				}, Async.EDT);
 			} catch (ResultException e) {
 				handleResult(start,e.getResult());
-			} catch (ParseException e) {
-				output.append(" PARSE ERROR: "+e.getMessage()+"\n",Color.RED);
 			} catch (TimeoutException t) {
 				output.append(" TIMEOUT waiting for result\n",Color.RED);
 			} catch (IllegalStateException t) {
@@ -417,7 +422,9 @@ public class REPLPanel extends JPanel {
 					Document doc=input.getDocument();
 					int docLen=doc.getLength();
 					if (e.isControlDown()||e.isShiftDown()) {
-						doc.insertString(docLen, "\n",SimpleAttributeSet.EMPTY);
+						int caret = input.getCaretPosition();
+						doc.insertString(caret, "\n", SimpleAttributeSet.EMPTY);
+						e.consume();
 					} else {
 						int off = input.getCaretPosition();
 							
@@ -425,6 +432,7 @@ public class REPLPanel extends JPanel {
 						if ((off==docLen)) {
 							String s=doc.getText(0, docLen);
 							sendMessage(s.trim());
+							e.consume();
 						}
 					}
 				} catch (BadLocationException e1) {

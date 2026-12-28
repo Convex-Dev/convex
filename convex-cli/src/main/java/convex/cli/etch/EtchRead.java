@@ -17,7 +17,7 @@ description="Reads data values from the Etch store.")
 public class EtchRead extends AEtchCommand{
 	
 	@Option(names={"-o", "--output-file"},
-			description="Output file for the retreived data. Defaults to STDOUT.")
+			description="Output file for the retrieved data. Defaults to STDOUT.")
 	private String outputFilename;
 
 	@Option(names={"--limit"},

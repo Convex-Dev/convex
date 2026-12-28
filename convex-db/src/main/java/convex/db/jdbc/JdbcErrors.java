@@ -27,6 +27,8 @@ import org.apache.calcite.sql.parser.SqlParseException;
 import org.apache.calcite.sql.validate.SqlValidatorException;
 
 import convex.db.calcite.ConvexDdlExecutor;
+import convex.db.calcite.ConvexSqlValidation;
+import convex.db.lattice.InvalidRowException;
 import convex.lattice.cursor.ReadOnlyCursorException;
 
 /** SQL access checks and error translation, including lazy result fetching. */
@@ -81,7 +83,19 @@ final class JdbcErrors {
 			if (name.equals("isWrapperFor")) return ((Class<?>) args[0]).isInstance(proxy);
 			if (name.equals("getConnection") && connection != null) return connection;
 			if (name.equals("getStatement") && statement != null) return statement;
-			if (target instanceof DatabaseMetaData && name.equals("isReadOnly")) return connection.isReadOnly();
+			if (target instanceof DatabaseMetaData) {
+				switch (name) {
+					case "isReadOnly": return connection.isReadOnly();
+					case "supportsTransactions", "supportsDataDefinitionAndDataManipulationTransactions":
+						return connection.getTransactionIsolation() != Connection.TRANSACTION_NONE;
+					case "supportsDataManipulationTransactionsOnly", "dataDefinitionCausesTransactionCommit":
+						return false;
+					case "getDefaultTransactionIsolation": return connection.getTransactionIsolation();
+					case "supportsTransactionIsolationLevel":
+						int level = connection.getTransactionIsolation();
+						return level != Connection.TRANSACTION_NONE && level == (int) args[0];
+				}
+			}
 			Connection owner = proxy instanceof Connection c ? c : connection;
 			try {
 				Boolean query = preparedQuery;
@@ -148,7 +162,10 @@ final class JdbcErrors {
 			if (cause instanceof SQLException sql && sql.getSQLState() != null) return preserveBatch(failure, sql);
 			if (cause instanceof SqlParseException) state = "42601";
 			else if (cause instanceof ReadOnlyCursorException) state = "25006";
-			else if (cause instanceof SqlValidatorException && state == null) state = "42000";
+			else if (cause instanceof InvalidRowException row) state = row.isOutOfRange() ? "22003" : "22000";
+			else if (cause instanceof ConvexSqlValidation.ClassifiedValidationException classified && state == null) {
+				state = classified.getSQLState();
+			} else if (cause instanceof SqlValidatorException && state == null) state = "42000";
 			else if (cause instanceof NumberFormatException) state = "22P02";
 			else if (cause instanceof ArithmeticException) {
 				// Java's arithmetic exception has no structured reason. These are the

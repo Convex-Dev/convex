@@ -15,6 +15,7 @@ import convex.core.data.Maps;
 import convex.core.data.Sets;
 import convex.core.data.SignedData;
 import convex.core.data.prim.CVMLong;
+import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.ForkedCursor;
 import convex.lattice.cursor.ACursor;
 import convex.lattice.cursor.AForkableCursor;
@@ -43,26 +44,22 @@ class ComponentSyncTest {
 	}
 
 	/** Rebinding recreates editing policies and children around exactly the supplied storage. */
-	private static final class Record extends ALatticeComponent<AHashMap<Keyword,ACell>>
+	private static final class Record extends ATimestampedComponent<AHashMap<Keyword,ACell>>
 			implements TransactionalComponent<AHashMap<Keyword,ACell>,Record> {
 		private final Supplier<CVMLong> clock;
-		private final Timestamped<AHashMap<Keyword,ACell>> edits;
 		private final SetComponent<CVMLong> items;
 
 		Record(AForkableCursor<AHashMap<Keyword,ACell>> cursor,Supplier<CVMLong> clock) {
-			super(cursor);
+			super(cursor,Maps.empty(),clock);
 			this.clock=clock;
-			edits=Timestamped.create(cursor.withDefault(Maps.empty()),clock);
-			items=new SetComponent<>(new MapComponent<>(cursor()).path(VALUE));
+			items=new SetComponent<>(new MapComponent<>(cursor()).entry(VALUE));
 		}
 
-		@Override public AForkableCursor<AHashMap<Keyword,ACell>> cursor() { return edits.cursor(); }
 		@Override public Record rebind(AForkableCursor<AHashMap<Keyword,ACell>> cursor) {
 			return new Record(cursor,clock);
 		}
-		@Override public AHashMap<Keyword,ACell> merge(AHashMap<Keyword,ACell> incoming) { return edits.merge(incoming); }
 		@Override protected AHashMap<Keyword,ACell> reconcile(AHashMap<Keyword,ACell> own,AHashMap<Keyword,ACell> other) {
-			return Timestamped.lattice().merge(own,other);
+			return ATimestampedComponent.lattice().merge(own,other);
 		}
 	}
 
@@ -115,7 +112,7 @@ class ComponentSyncTest {
 			};
 			if (locked) record.exclusive().execute(edit); else record.execute(edit);
 			assertEquals(2,ticks.get(),"Only the two changed domain edits should consult the clock");
-			assertEquals(CVMLong.TWO,root.get().get(Timestamped.TIMESTAMP));
+			assertEquals(CVMLong.TWO,root.get().get(ATimestampedComponent.TIMESTAMP));
 			var before=root.get();
 			record.execute(draft -> draft.items.add(CVMLong.ONE));
 			assertSame(before,root.get());
@@ -191,14 +188,14 @@ class ComponentSyncTest {
 		var signed=SignedCursor.create(root,value -> {
 			throw new AssertionError("Sync of a live view must not sign");
 		});
-		var record=Timestamped.create(signed.withDefault(Maps.empty()),() -> {
+		var record=new ATimestampedComponent<AHashMap<Keyword,ACell>>(signed,Maps.empty(),() -> {
 			throw new AssertionError("Sync of a live view must not read the clock");
-		});
-		var items=record.cursor().path(VALUE).withDefault(Sets.empty());
+		}) {};
+		var items=DefaultCursor.create(record.cursor().path(VALUE),Sets.empty());
 		var view=new ALatticeComponent<>(items) {};
 		assertSame(items.get(),view.sync());
 		assertSame(items.get(),view.sync());
-		assertSame(Maps.empty(),record.sync());
+		assertNull(record.sync());
 		assertNull(root.get(),"Default containers must remain virtual");
 	}
 }

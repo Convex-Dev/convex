@@ -9,12 +9,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 
 import convex.core.data.ACell;
 import convex.core.data.AVector;
@@ -24,10 +28,12 @@ import convex.core.exceptions.MissingDataException;
 
 /** Failure boundaries and snapshot retention for copying GC. */
 public class EtchGCRecoveryTest {
-	private static File base() throws IOException {
-		File file=File.createTempFile("etch-gc-recovery", ".etch");
-		file.deleteOnExit();
-		return file;
+	// Holds each test's stores and the files collection and recovery create beside them
+	@TempDir
+	Path dir;
+
+	private File base() throws IOException {
+		return Files.createTempFile(dir,"etch-gc-recovery",".etch").toFile();
 	}
 
 	@Test
@@ -36,7 +42,6 @@ public class EtchGCRecoveryTest {
 			Hash missing=EtchGCLifecycleTest.nonEmbedded(8000).getHash();
 			store.getEtch().setRootHash(missing);
 			store.startGC();
-			store.getTargetEtch().getFile().deleteOnExit();
 			assertEquals(missing,assertThrows(MissingDataException.class,store::transferGC).getMissingHash());
 			assertFalse(store.isGCComplete());
 			assertThrows(IllegalStateException.class,store::completeGC);
@@ -52,7 +57,6 @@ public class EtchGCRecoveryTest {
 			store.transferGC();
 			Hash missing=EtchGCLifecycleTest.nonEmbedded(8200).getHash();
 			store.getTargetEtch().setRootHash(missing);
-			store.getTargetEtch().getFile().deleteOnExit();
 			assertEquals(missing,assertThrows(MissingDataException.class,store::completeGC).getMissingHash());
 			assertFalse(EtchUtils.markerFile(store.getBaseFile()).exists());
 		}
@@ -63,12 +67,10 @@ public class EtchGCRecoveryTest {
 		File base=base();
 		assertTrue(base.delete());
 		File target=new File(base.getPath()+"~");
-		target.deleteOnExit();
 		try (EtchStore store=EtchStore.create(target)) {
 			store.setRootData(EtchGCLifecycleTest.tree(8300));
 		}
 		Path marker=EtchUtils.markerFile(base).toPath();
-		marker.toFile().deleteOnExit();
 		Files.writeString(marker, "");
 		byte[] before=Files.readAllBytes(target.toPath());
 		assertThrows(IOException.class,()->EtchStore.create(base));
@@ -104,7 +106,6 @@ public class EtchGCRecoveryTest {
 			}
 		} finally {
 			store.close();
-			marker.toFile().deleteOnExit();
 		}
 	}
 
@@ -112,7 +113,6 @@ public class EtchGCRecoveryTest {
 	public void testSnapshotRetainsPreCycleRootAcrossRecoveryAndLaterGC() throws IOException {
 		File base=base();
 		File backup=new File(base.getPath()+".snapshot");
-		backup.deleteOnExit();
 		AVector<ACell> oldRoot=EtchGCLifecycleTest.tree(8500);
 		AVector<ACell> newRoot=EtchGCLifecycleTest.tree(8600);
 		ACell garbage=EtchGCLifecycleTest.nonEmbedded(8700);
@@ -154,7 +154,6 @@ public class EtchGCRecoveryTest {
 	public void testBackupCannotOverwriteFilesOrUseGCNames() throws IOException {
 		File base=base();
 		File backup=new File(base.getPath()+".snapshot");
-		backup.deleteOnExit();
 		Files.writeString(backup.toPath(),"existing backup");
 		try (EtchStore store=EtchStore.create(base)) {
 			store.setRootData(EtchGCLifecycleTest.tree(8800));
@@ -170,16 +169,45 @@ public class EtchGCRecoveryTest {
 	}
 
 	@Test
+	public void testBackupRefusesPathWithLeftoverGCFiles() throws IOException {
+		File base=base();
+		File backup=new File(base.getPath()+".snapshot");
+		// Opening the backup runs GC recovery for its name, which would act on these.
+		File foreignTarget=new File(backup.getPath()+"~");
+		AVector<ACell> foreignRoot=EtchGCLifecycleTest.tree(8900);
+		try (EtchStore foreign=EtchStore.create(foreignTarget)) {
+			foreign.setRootData(foreignRoot);
+		}
+		File marker=EtchUtils.markerFile(backup);
+		File tomb=new File(backup.getPath()+".gc-defunct");
+		try (EtchStore store=EtchStore.create(base)) {
+			store.setRootData(EtchGCLifecycleTest.tree(8950));
+			store.startGC();
+			store.transferGC();
+			assertThrows(IOException.class,()->store.completeGC(backup));
+			Files.delete(foreignTarget.toPath());
+			Files.writeString(marker.toPath(),foreignTarget.getName()+"\n");
+			assertThrows(IOException.class,()->store.completeGC(backup));
+			Files.delete(marker.toPath());
+			Files.writeString(tomb.toPath(),"superseded\n");
+			assertThrows(IOException.class,()->store.completeGC(backup));
+			assertFalse(backup.exists());
+			assertTrue(store.isGCInProgress());
+			store.cancelGC();
+		}
+	}
+
+	@Test
 	public void testRecoveryAdoptsFilesItHasNotMapped() throws IOException {
 		// Stores are written under other names and copied into place, so nothing
 		// in this process has mapped the files recovery deletes and renames
-		File base=base();
+		// Outside the temp directory: the base file stays mapped after close, so
+		// Windows cannot delete it when the test ends
+		File base=File.createTempFile("etch-gc-recovery-mapped",".etch");
 		File target=new File(base.getPath()+"~");
 		File tombstone=new File(base.getPath()+".gc-defunct");
 		File marker=EtchUtils.markerFile(base);
-		target.deleteOnExit();
-		tombstone.deleteOnExit();
-		marker.deleteOnExit();
+		for (File file:new File[] {base,target,tombstone,marker}) file.deleteOnExit();
 		File superseded=base();
 		File collected=base();
 		AVector<ACell> collectedRoot=EtchGCLifecycleTest.tree(9000);
@@ -206,6 +234,37 @@ public class EtchGCRecoveryTest {
 		}
 	}
 
+	// An open FileInputStream stops Windows deleting the marker; POSIX has no portable equivalent
+	@Test
+	@EnabledOnOs(OS.WINDOWS)
+	public void testAdoptionRefusesWhileMarkerCannotBeDeleted() throws IOException {
+		File base=base();
+		File target=new File(base.getPath()+"~");
+		File tombstone=new File(base.getPath()+".gc-defunct");
+		File marker=EtchUtils.markerFile(base);
+		// Written under another name and copied into place, so no mapping pins the target
+		File collected=base();
+		AVector<ACell> collectedRoot=EtchGCLifecycleTest.tree(9200);
+		try (EtchStore store=EtchStore.create(collected)) {
+			store.setRootData(collectedRoot);
+		}
+		Files.copy(collected.toPath(),target.toPath());
+		Files.delete(base.toPath());
+		Files.writeString(tombstone.toPath(),"");
+		EtchUtils.writeMarker(base,target);
+
+		try (FileInputStream hold=new FileInputStream(marker)) {
+			assertThrows(IOException.class,()->EtchUtils.recover(base,EtchConfig.create()));
+		}
+		// Adoption itself completed; only the marker remains, and the next start discards it
+		assertTrue(marker.exists());
+		assertFalse(target.exists());
+		try (EtchStore store=EtchStore.create(base)) {
+			assertEquals(collectedRoot.getHash(),store.getRootHash());
+		}
+		assertFalse(marker.exists());
+	}
+
 	@Test
 	public void testCurrentStoreFileFollowsPendingAdoption() throws IOException {
 		File base=base();
@@ -213,12 +272,10 @@ public class EtchGCRecoveryTest {
 		assertEquals(canonical,EtchUtils.currentStoreFile(base));
 
 		File target=new File(base.getPath()+"~");
-		target.deleteOnExit();
 		try (EtchStore store=EtchStore.create(target)) {
 			store.setRootData(EtchGCLifecycleTest.tree(8900));
 		}
 		File marker=EtchUtils.markerFile(base);
-		marker.deleteOnExit();
 		EtchUtils.writeMarker(base,target);
 
 		// Completed cutover, superseded base not yet deleted: resolution only reads

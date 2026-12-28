@@ -33,18 +33,32 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 
 	/** Signed storage for live envelope merging; unsigned drafts have no direct envelope destination. */
 	private final ACursor<SignedData<V>> destination;
+	/** A direct draft can reuse its slot's envelope without publishing to it. */
+	private final ACursor<SignedData<V>> snapshotSource;
 	/** Bound owner and payload rule retained when rebinding unsigned storage. */
 	protected final SignedLattice<V> lattice;
-	/** Signs a payload this component authors, checked by {@link #lattice}; null where it has none. */
-	private final Function<V,SignedData<V>> signer;
+	/** Shared with the draft's publication cursor, when this component can sign. */
+	private final LazySignature<V> signing;
 
 	/** Constructs a domain view at a signed path with an explicit owner rule. */
 	protected ASignedComponent(ACursor<SignedData<V>> destination,SignedLattice<V> lattice,
 			Function<V,SignedData<V>> signer) {
-		super(SignedCursor.create(Objects.requireNonNull(destination),value -> lattice.sign(value,signer)));
-		this.destination=destination;
-		this.lattice=Objects.requireNonNull(lattice);
-		this.signer=Objects.requireNonNull(signer);
+		this(destination,new LazySignature<>(lattice,signer),false);
+	}
+
+	/** A fork and the signed view it publishes through share one signing boundary. */
+	ASignedComponent(ACursor<SignedData<V>> destination,LazySignature<V> signing,boolean draft) {
+		super(workingCursor(destination,signing,draft));
+		this.destination=draft?null:destination;
+		this.snapshotSource=draft?destination:null;
+		this.lattice=signing.lattice;
+		this.signing=signing;
+	}
+
+	private static <T extends ACell> AForkableCursor<T> workingCursor(ACursor<SignedData<T>> destination,
+			LazySignature<T> signing,boolean draft) {
+		var view=SignedCursor.create(Objects.requireNonNull(destination),signing);
+		return draft?view.fork():view;
 	}
 
 	/**
@@ -58,7 +72,7 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 
 	/**
 	 * Binds unsigned working storage with the same owner rule and a signer for
-	 * payloads it reconciles in stored form (see {@link #reconcileStored}).
+	 * {@link #signedValue()} and {@link #reconcileStored}.
 	 * Publication is still determined by the supplied cursor.
 	 *
 	 * @param lattice Owner-bound rule
@@ -69,32 +83,65 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 		super(cursor);
 		this.lattice=Objects.requireNonNull(lattice);
 		this.destination=null;
-		this.signer=signer;
+		this.snapshotSource=null;
+		this.signing=signer==null?null:new LazySignature<>(lattice,signer);
 	}
 
 	/**
 	 * Binds unsigned working storage with a source's owner rule and signer, for a
-	 * {@link #rebind}. Publication is determined by the supplied cursor.
+	 * {@link #rebind}. This permits signing snapshots of the supplied storage.
+	 * Use the constructor without a signer to keep signing at the destination.
 	 *
 	 * @param source Component whose rule and signer to keep
 	 * @param cursor Unsigned working storage
 	 */
 	protected ASignedComponent(ASignedComponent<V> source,AForkableCursor<V> cursor) {
-		this(source.lattice,cursor,source.signer);
+		super(cursor);
+		this.lattice=source.lattice;
+		this.destination=null;
+		this.snapshotSource=null;
+		this.signing=source.signing;
+	}
+
+	/**
+	 * Returns a signed snapshot at this component's boundary. A live view reads
+	 * its existing envelope. Drafts and publication reuse the last signature
+	 * while the payload matches and the owner still authorises its key.
+	 * This neither publishes the draft nor advances its reconciliation baseline.
+	 *
+	 * @return The signed value, or null for an absent slot or a nil working payload
+	 * @throws IllegalStateException If a draft needs a signature and no authorised signer is available
+	 * @throws IllegalArgumentException If the payload or the signer's result is invalid
+	 */
+	public SignedData<V> signedValue() {
+		if (destination!=null) return destination.getOrDefault(null);
+		V value=storage.getOrDefault(null);
+		if (value==null) return null;
+		if (signing==null) throw new IllegalStateException("No authorised signer available");
+		return signing.snapshot(value,snapshotSource);
+	}
+
+	private SignedData<V> sign(V value) {
+		return signing==null?null:signing.apply(value);
 	}
 
 	/**
 	 * Verifies a complete envelope. Live views preserve selected signatures or sign
 	 * a synthesised payload; unsigned drafts merge privately without signing or
 	 * re-stamping. A draft never writes directly to the original signed destination.
+	 * A value that is not a signed envelope changes nothing.
 	 */
-	public V merge(SignedData<V> incoming) {
+	@SuppressWarnings("unchecked")
+	@Override
+	public V merge(ACell incoming) {
+		if (incoming!=null && !(incoming instanceof SignedData<?>)) return storage.getOrDefault(null);
+		SignedData<V> envelope=(SignedData<V>)incoming;
 		if (destination!=null) {
-			SignedData<V> result=destination.updateAndGet(own -> lattice.mergeAndSign(own,incoming,signer));
+			SignedData<V> result=destination.updateAndGet(own -> lattice.mergeAndSign(own,envelope,signing.signer));
 			return result==null?null:result.getValue();
 		}
-		if (incoming==null || lattice.merge(null,incoming)==null) return storage.getOrDefault(null);
-		return storage.updateAndGet(own -> lattice.getValueLattice().merge(own,incoming.getValue()));
+		if (envelope==null || lattice.merge(null,envelope)==null) return storage.getOrDefault(null);
+		return storage.updateAndGet(own -> lattice.payloadMerge().merge(own,envelope.getValue()));
 	}
 
 	/**
@@ -117,31 +164,34 @@ public abstract class ASignedComponent<V extends ACell> extends ALatticeComponen
 		// Every path below takes the destination's envelope or merges its payload
 		if (other!=null && !lattice.checkForeign((SignedData<V>)other)) return own;
 		if (Utils.equals(own,base)) return other;
-		V ownValue=payload((SignedData<V>)own);
-		V otherValue=payload((SignedData<V>)other);
-		V merged=reconcile(payload((SignedData<V>)base),ownValue,otherValue);
-		if (Utils.equals(merged,ownValue)) return own;
-		if (Utils.equals(merged,otherValue)) return other;
-		if (merged==null) return null;
-		SignedData<V> signed=(signer==null)?null:lattice.sign(merged,signer);
-		if (signed==null) {
-			throw new MergeConflictException(getClass().getSimpleName()+" has no authorised signer for a reconciled payload");
-		}
+		var mine=(SignedData<V>)own;
+		var theirs=(SignedData<V>)other;
+		V merged=reconcile(payload((SignedData<V>)base),payload(mine),payload(theirs));
+		var selected=selectEnvelope(merged,mine,theirs);
+		if (selected!=null || merged==null) return selected;
+		return requireSignature(sign(merged));
+	}
+
+	/** A non-null reconciliation result needs signing only when neither input covers it. */
+	static <V extends ACell> SignedData<V> selectEnvelope(V merged,SignedData<V> own,SignedData<V> other) {
+		if (Utils.equals(merged,payload(own))) return own;
+		if (Utils.equals(merged,payload(other))) return other;
+		return null;
+	}
+
+	static <V extends ACell> SignedData<V> requireSignature(SignedData<V> signed) {
+		if (signed==null) throw new MergeConflictException("No authorised signer for a reconciled payload");
 		return signed;
 	}
 
-	private static <V extends ACell> V payload(SignedData<V> envelope) {
+	static <V extends ACell> V payload(SignedData<V> envelope) {
 		return (envelope==null)?null:envelope.getValue();
 	}
 
 	/** Incoming delivery stops at the signed boundary; interior paths introduce no data. */
-	@SuppressWarnings("unchecked")
 	@Override
 	public V mergeAt(ACell incoming,ACell... path) {
 		if (path.length!=0) return cursor().getOrDefault(null);
-		if (incoming!=null && !(incoming instanceof SignedData<?>)) {
-			throw new IllegalArgumentException("Signed component requires a complete envelope");
-		}
-		return merge((SignedData<V>)incoming);
+		return merge(incoming);
 	}
 }

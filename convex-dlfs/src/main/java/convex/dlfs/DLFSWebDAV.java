@@ -215,7 +215,7 @@ public class DLFSWebDAV {
 	/**
 	 * Resolves a DrivePath to a filesystem Path. Returns null if the drive doesn't exist.
 	 */
-	private Path resolveFilePath(Context ctx, DrivePath dp) {
+	Path resolveFilePath(Context ctx, DrivePath dp) {
 		if (dp.driveName() == null) return null;
 		FileSystem fs = driveManager.getDrive(getIdentity(ctx), dp.driveName());
 		if (fs == null) return null;

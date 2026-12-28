@@ -1,32 +1,28 @@
 package convex.lattice.cursor;
 
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BinaryOperator;
 import java.util.function.UnaryOperator;
 
 import convex.core.data.ACell;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
+import convex.lattice.Watch;
 
 /**
- * Atomic value storage. A root retains only its current value and has no callbacks;
- * publication belongs to the component or host that owns it.
+ * Atomic value storage with optional synchronous observation after installation.
+ * Publication belongs to the component or host that owns it.
  *
  * <p>Writes are optimistic and take no lock. A root is the outermost transactional
  * boundary: it can hold one {@link Claim} at a time, which reserves its whole value
  * for one thread, so another thread's write that would change the value waits for
  * the release. Reads never wait.</p>
  *
- * <p>Every operation decides by value. A write of a value equal to the one held
- * changes nothing and keeps the cells held, so a copy built elsewhere never displaces
- * persisted cells. Two operations replace the cells held with equal ones on purpose:
- * {@link #persist}, and a fork adopting its destination. Which object is held is
- * otherwise this class's own business: atomic updates, compare-and-set and persist
- * all replace it through {@link #install}, so an update that finds the cells switched
- * beneath it runs again on the new ones, and a subclass can observe or interleave
- * every attempt there.</p>
+ * <p>Compare-and-set matches the exact reference read. Atomic updates retry on
+ * fresh cells if the reference changes before installation, including when
+ * persistence replaces the object with an equal one.</p>
  *
  * @param <V> Value type
  */
@@ -34,6 +30,39 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 
 	/** The current value, or a {@link Claimed} pairing it with the root's one claim. */
 	private final AtomicReference<Object> state;
+
+	// Publish a complete registration snapshot. Commits neither lock nor read live
+	// storage during delivery, even if a callback changes the registrations.
+	private volatile WatchTable observers;
+
+	@Override synchronized Watch onChange(WatchRoute route,WatchRoute.Delivery delivery) {
+		observers=WatchTable.update(observers,route,delivery);
+		return new Registration(this,route);
+	}
+
+	private static final class Registration implements Watch {
+		private Root<?> root;
+		private WatchRoute route;
+
+		Registration(Root<?> root,WatchRoute route) {
+			this.root=root;
+			this.route=route;
+		}
+
+		@Override public synchronized void close() {
+			if (root==null) return;
+			synchronized (root) {
+				root.observers=WatchTable.update(root.observers,route,null);
+			}
+			root=null;
+			route=null;
+		}
+	}
+
+	private void changed(V before,V after) {
+		var table=observers;
+		if (table!=null && before!=after) table.dispatch(before,after);
+	}
 
 	public Root() {
 		this((V) null);
@@ -61,44 +90,36 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 	}
 
 	@Override
-	public V getAndSet(V newValue) {
-		return replace(newValue,false);
+	public void set(V newValue) {
+		getAndSet(newValue);
 	}
 
 	@Override
-	public void set(V newValue) {
-		replace(newValue,false);
-	}
-
-	/**
-	 * Holds exactly this object, even where its value equals the one held. For a holder
-	 * switching to cells it knows it should keep, as a fork adopting its destination's.
-	 */
-	void adopt(V value) {
-		replace(value,true);
-	}
-
-	private V replace(V newValue,boolean switching) {
+	public V getAndSet(V newValue) {
 		for (;;) {
 			Object current=state.get();
 			V held=valueOf(current);
-			if (!switching && Utils.equals(held,newValue)) return held;
+			if (held==newValue) return held;
 			if (current instanceof Claimed claimed) {
-				if (claimed.claim.blocks(claimed.value,newValue)) {
-					claimed.claim.awaitRelease();
-				} else if (state.compareAndSet(current,new Claimed(newValue,claimed.claim))) {
-					return held;
-				}
-			} else if (state.compareAndSet(current,newValue)) {
-				return held;
-			}
+				if (!installClaimed(claimed,newValue)) continue;
+			} else if (!state.compareAndSet(current,newValue)) continue;
+			changed(held,newValue);
+			return held;
 		}
 	}
 
+	/** A blocked writer must retry against the state after release. */
+	private boolean installClaimed(Claimed current,V next) {
+		if (!current.isOwnedByCaller() && !Utils.equals(current.value,next)) {
+			current.awaitRelease();
+			return false;
+		}
+		return state.compareAndSet(current,current.value==next?current:current.withValue(next));
+	}
+
 	/**
-	 * Replaces the object held, if it is still exactly {@code held}. This is the one
-	 * place a changed write lands, and the only test of object identity: a caller that
-	 * fails here looks again, by value.
+	 * Installs the supplied object only if the root still holds the exact reference
+	 * read by the caller. A claim can wrap that reference without changing it.
 	 *
 	 * @param held Object the caller read
 	 * @param next Object to hold in its place
@@ -106,15 +127,19 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 	 */
 	protected boolean install(V held,V next) {
 		for (;;) {
-			Object current=state.get();
-			if (!(current instanceof Claimed claimed)) return state.compareAndSet(held,next);
-			if (claimed.value!=held) return false;
-			if (claimed.claim.blocks(claimed.value,next)) {
-				claimed.claim.awaitRelease();
-			} else if (state.compareAndSet(current,new Claimed(next,claimed.claim))) {
-				return true;
-			}
+			Object current=state.compareAndExchange(held,next);
+			if (current==held) break;
+			// Taking a claim wraps the same object. Only a change of object fails the CAS.
+			if (!(current instanceof Claimed claimed) || claimed.value!=held) return false;
+			if (installClaimed(claimed,next)) break;
 		}
+		changed(held,next);
+		return true;
+	}
+
+	@Override
+	public boolean compareAndSet(V expected,V newValue) {
+		return install(expected,newValue);
 	}
 
 	@Override
@@ -122,7 +147,7 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 		for (;;) {
 			V held=get();
 			V next=updateFunction.apply(held);
-			if (Utils.equals(held,next) || install(held,next)) return held;
+			if (held==next || install(held,next)) return held;
 		}
 	}
 
@@ -131,16 +156,13 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 		for (;;) {
 			V held=get();
 			V next=updateFunction.apply(held);
-			if (Utils.equals(held,next)) return held;
-			if (install(held,next)) return next;
+			if (held==next || install(held,next)) return next;
 		}
 	}
 
 	/**
-	 * Replaces the cells held with the equal ones the persister returns. This is not
-	 * a write: the value does not change, so it is never an unchanged write to skip,
-	 * and it proceeds during a claim. An edit landing meanwhile makes it persist the
-	 * edited value instead.
+	 * Installs the equal cells the persister returns, even during a claim.
+	 * An edit landing meanwhile makes it persist the edited value instead.
 	 */
 	@Override
 	public V persist(Persister persister) throws IOException {
@@ -171,11 +193,11 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 			Object current=state.get();
 			if (current instanceof Claimed claimed) {
 				// The holder takes it again; closing this one leaves the claim to the one it took first
-				if (claimed.claim.isOwnedByCaller()) return () -> {};
-				claimed.claim.awaitRelease();
+				if (claimed.isOwnedByCaller()) return () -> {};
+				claimed.awaitRelease();
 			} else {
-				ActiveClaim claim=new ActiveClaim(state);
-				if (state.compareAndSet(current,new Claimed(current,claim))) return claim;
+				Claimed claim=new Claimed(current,Thread.currentThread(),state,null);
+				if (state.compareAndSet(current,claim)) return claim;
 			}
 		}
 	}
@@ -185,46 +207,48 @@ public class Root<V extends ACell> extends AForkableCursor<V> {
 		return (V)((current instanceof Claimed claimed)?claimed.value:current);
 	}
 
-	/** The state of a root while a claim is active. */
-	private record Claimed(Object value,ActiveClaim claim) {}
-
-	private static final class ActiveClaim implements Claim {
-		private final AtomicReference<Object> state;
-		private final Thread owner=Thread.currentThread();
-		/** Held by the owner until release, purely so that other threads can wait on it. */
-		private final ReentrantLock released=new ReentrantLock();
-
-		ActiveClaim(AtomicReference<Object> state) {
-			this.state=state;
-			released.lock();
-		}
+	/**
+	 * The initial marker doubles as the owner's release handle. Only a contender
+	 * installs a latch, using the same CAS as release so no wakeup can be lost.
+	 */
+	private record Claimed(Object value,Thread owner,AtomicReference<Object> state,CountDownLatch released) implements Claim {
 
 		boolean isOwnedByCaller() {
 			return Thread.currentThread()==owner;
 		}
 
-		/**
-		 * Whether a write replacing the value held must wait: any change by another
-		 * thread does. Compares by value, as a transaction does: an equal value in new
-		 * cells, such as the persisted form of the same data, is no change. It proceeds,
-		 * and is the value the root then holds.
-		 */
-		boolean blocks(Object held,Object next) {
-			return !isOwnedByCaller() && !Utils.equals(held,next);
+		// Owner edits and equal replacements by persistence must carry any waiters forward.
+		Claimed withValue(Object next) {
+			return new Claimed(next,owner,state,released);
 		}
 
 		void awaitRelease() {
-			released.lock();
-			released.unlock();
+			CountDownLatch latch=released;
+			if (latch==null) {
+				latch=new CountDownLatch(1);
+				// Release, a new value or another waiter won. Retry from the current state.
+				if (!state.compareAndSet(this,new Claimed(value,owner,state,latch))) return;
+			}
+			boolean interrupted=false;
+			for (;;) {
+				try {
+					latch.await();
+					break;
+				} catch (InterruptedException e) {
+					interrupted=true;
+				}
+			}
+			if (interrupted) Thread.currentThread().interrupt();
 		}
 
 		@Override
 		public void close() {
 			for (;;) {
 				Claimed current=(Claimed)state.get();
-				if (state.compareAndSet(current,current.value)) break;
+				if (!state.compareAndSet(current,current.value)) continue;
+				if (current.released!=null) current.released.countDown();
+				return;
 			}
-			released.unlock();
 		}
 	}
 }

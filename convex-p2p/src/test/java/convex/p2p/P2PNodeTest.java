@@ -29,12 +29,19 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 
+import convex.auth.did.DID;
+import convex.auth.did.DIDResolution;
+import convex.auth.did.DIDResolver;
 import convex.core.crypto.AKeyPair;
+import convex.core.crypto.ASignature;
 import convex.core.cvm.Keywords;
+import convex.core.data.AArrayBlob;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
+import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
@@ -45,6 +52,7 @@ import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.MemoryStore;
 import convex.lattice.LatticeContext;
+import convex.net.PeerConnectionException;
 import convex.net.PeerName;
 import convex.node.NodeConfig;
 import convex.node.NodeServer;
@@ -114,6 +122,30 @@ public class P2PNodeTest {
 	}
 
 	@Test
+	public void routingSeesExplicitServerMergesBeforeDiscoveryRefresh() throws Exception {
+		node=observe(track(P2PNode.create(store,NodeConfig.port(-1),AKeyPair.generate())));
+		node.launch();
+		var server=node.getNodeServer();
+		var directory=node.getApplication().directory();
+		var relay=AKeyPair.generate();
+		var key=relay.getAccountKey();
+		var info=P2PLattice.createNodeInfo(Vectors.empty(),Strings.create("test"),Strings.create("0"),
+			Vectors.empty(),true,1);
+		server.mergeAt(P2PLattice.createSignedEntry(relay,info),P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
+		server.getHost().sync();
+		var first=directory.records();
+		assertTrue(first.get(key).relay());
+		assertEquals(List.of(first.get(key)),directory.refresh(),"a routing read leaves the candidate pending");
+		assertTrue(directory.refresh().isEmpty());
+
+		var updated=info.assoc(Keywords.RELAY,CVMBool.FALSE).assoc(Keywords.TIMESTAMP,CVMLong.create(2));
+		server.mergeAt(P2PLattice.createSignedEntry(relay,updated),P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
+		assertFalse(directory.records().get(key).relay());
+		assertTrue(first.get(key).relay(),"earlier snapshots stay fixed");
+		assertEquals(2,directory.refresh().getFirst().timestamp());
+	}
+
+	@Test
 	public void testCreateRequiresStore() {
 		assertThrows(IllegalArgumentException.class,
 			() -> P2PNode.create(null, NodeConfig.create(), null));
@@ -140,10 +172,27 @@ public class P2PNodeTest {
 		assertThrows(IllegalStateException.class,node::relayMessages);
 		assertThrows(IllegalStateException.class,() -> node.onInitialisationFailure((peer,failure) -> {}));
 		assertThrows(IllegalStateException.class,() -> node.pointsOfPresence());
+		assertThrows(IllegalStateException.class,() -> node.didResolver(DIDResolver.KEY));
 		assertThrows(IllegalStateException.class,node::launch,"a node launches once");
 		assertTrue(node.isRunning());
 		CompletableFuture<Void> seeding=node.seed(List.of(new PeerName(URI.create("tcp://localhost:1"),null)));
 		assertSame(seeding,node.seed(List.of()),"seeding starts once");
+	}
+
+	/** A peer named by a DID is resolved with the DID resolver the node was given. */
+	@Test
+	public void testDIDResolverResolvesPeerNames() throws Exception {
+		List<AString> resolved=Collections.synchronizedList(new ArrayList<>());
+		DIDResolver dids=did -> {
+			resolved.add(did);
+			return CompletableFuture.completedFuture(DIDResolution.error(DIDResolution.NOT_FOUND,"No such peer"));
+		};
+		node=observe(track(P2PNode.create(store,NodeConfig.port(-1),AKeyPair.generate()).didResolver(dids)));
+		node.launch();
+		ExecutionException failure=assertThrows(ExecutionException.class,
+			() -> node.connect(new PeerName(URI.create("did:example:peer"),null)).get(10,TimeUnit.SECONDS));
+		assertInstanceOf(PeerConnectionException.class,failure.getCause());
+		assertEquals(List.of(Strings.create("did:example:peer")),resolved);
 	}
 
 	/** The base transport must not discover P2P behaviour from the root's shape. */
@@ -207,13 +256,56 @@ public class P2PNodeTest {
 	}
 
 	@Test
-	public void testKeylessNodeDoesNotPublishNodeInfo() throws Exception {
+	public void testKeylessNodeCanServeMultipleDIDsWithoutPublishingNodeInfo() throws Exception {
 		node=observe(track(P2PNode.create(store,NodeConfig.port(-1),null)));
 
 		node.launch();
 
+		var alice=AKeyPair.generate();
+		var bob=AKeyPair.generate();
+		var social=node.social(alice);
+		assertSame(social,node.social(bob));
+		for (var user:List.of(alice,bob)) {
+			var did=DID.forKey(user.getAccountKey());
+			social.user(did).feed().post("hello");
+			var signed=social.value().get(did);
+			assertEquals(user.getAccountKey(),signed.getAccountKey());
+			assertTrue(signed.checkSignature());
+			assertNull(node.p2p(user.getAccountKey()).getIdentity());
+		}
+		// Neither local signer may edit a third owner's retained data.
+		var third=AKeyPair.generate();
+		var did=DID.forKey(third.getAccountKey());
+		var retained=third.signData(Index.<Keyword,ACell>none());
+		node.pinSocial(did);
+		node.getApplication().mergeAt(retained,Social.KEY_SOCIAL,did);
+		assertEquals(retained,social.value().get(did));
+		assertThrows(IllegalStateException.class,() -> social.user(did).feed().post("no authority"));
+		assertEquals(retained,social.value().get(did));
+		assertNull(node.propagationGroup().getTransportKey());
 		ACell nodes=node.getCursor().getOrDefault(null,P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
 		assertTrue(nodes==null || (nodes instanceof AHashMap<?,?> map && map.isEmpty()));
+	}
+
+	@Test
+	public void testNodeKeyIsNeverAskedToSignForAnotherOwner() {
+		var key=AKeyPair.generate();
+		var guarded=new AKeyPair() {
+			@Override public AccountKey getAccountKey() { return key.getAccountKey(); }
+			@Override public boolean equals(AKeyPair other) { return key.equals(other); }
+			@Override public Blob getSeed() { return key.getSeed(); }
+			@Override public ASignature sign(AArrayBlob message) { throw new AssertionError("Unexpected signing"); }
+			@Override public <R extends ACell> SignedData<R> signData(R value) {
+				throw new AssertionError("Asked the node key to sign for another owner");
+			}
+		};
+		node=track(P2PNode.create(store,NodeConfig.port(-1),guarded));
+		var other=node.p2p(AKeyPair.generate().getAccountKey());
+		assertThrows(IllegalStateException.class,() -> other.setIdentity(Strings.create("other"),null,1));
+		assertThrows(IllegalStateException.class,() -> other.node().setNodeInfo(
+			P2PLattice.createNodeInfo(Vectors.empty(),null,null,null,1)));
+		assertNull(other.getIdentity());
+		assertNull(other.node().getNodeInfo());
 	}
 
 	@Test
@@ -294,11 +386,8 @@ public class P2PNodeTest {
 		node = observe(track(P2PNode.create(store, NodeConfig.port(-1), AKeyPair.generate())));
 
 		var host=node.getNodeServer().getHost();
-		var root=host.cursor();
-		var application=node.getApplication().cursor();
-		assertSame(root,application);
 		assertNotNull(node.getApplication().getLattice());
-		assertSame(root.get(),application.get());
+		assertSame(host.cursor().get(),node.getApplication().value());
 		assertNotNull(node.getApplication().getLattice().path(Social.KEY_SOCIAL));
 		assertNotNull(node.getApplication().getLattice().path(Keywords.P2P, Keywords.NODES));
 	}
@@ -317,8 +406,7 @@ public class P2PNodeTest {
 		assertNull(node.getApplication().getLattice().path(Social.KEY_SOCIAL));
 
 		// Full P2P capability: identity and node registry both writable
-		assertNotNull(node.p2p().cursor());
-		node.p2p().cursor().set(
+		node.p2p().setIdentity(
 			P2PLattice.createIdentity(Strings.create("relay"), null, null, 1000L));
 		node.p2p().sync();
 		assertEquals(Strings.create("relay"),

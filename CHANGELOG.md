@@ -5,6 +5,69 @@ Notable changes to Convex core modules will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.21] - 2026-12-28
+
+### Added
+
+- Run a consensus peer inside an application without a listener, or bind its listeners to one local address. ([Embedding a peer](convex-peer/README.md#embedding-a-peer-without-a-listener))
+- Restore a peer from a backup or an Etch snapshot, from Java or the desktop app. ([Restoring a peer](convex-peer/README.md#restoring-a-peer))
+- Name P2P peers and sign publications with Convex account and CNS identities. ([Convex DIDs](convex-core/docs/CNS.md#computed-did-records))
+- Look up P2P nodes and published identities, live or from a snapshot. ([Discovery](convex-p2p/docs/DISCOVERY.md#reading-and-observing-peers))
+- Choose who may read, receive updates from and push to each lattice replication group. ([Group access policy](convex-peer/docs/LATTICE_NETWORKING.md#group-access-policy))
+- Pull or push part of a lattice. ([Replicating a path](convex-peer/docs/LATTICE_NETWORKING.md#replicating-a-root-or-a-path))
+- Browse SQL tables as files, and query directories with SQL. ([Filesystem views](convex-db/README.md#filesystem-views))
+- Open custom database views through JDBC, with writes under the application's control. ([Custom views](convex-db/docs/JDBC.md#custom-database-views))
+- Supply your own table adapters for custom database views, for example to generate stored columns. ([Custom views](convex-db/docs/JDBC.md#custom-database-views))
+- Show SQL `DATE` columns in custom database views. ([SQL types](convex-db/docs/SQL-TYPES.md))
+- Order every write from a single SQL writer with an optional increasing clock. ([Clock](convex-db/docs/LATTICE-DB-ARCHITECTURE.md#clock))
+- Create anonymous DLFS drives, name and assign them later, and edit independent copies. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
+- Edit DLFS entries by path, and reopen earlier versions of a drive. ([Live entries](convex-dlfs/docs/DLFS_DESIGN.md#live-entries))
+- Serve MCP 2026-07-28, resources and Agent Skills alongside older MCP clients, and stream long tool calls. ([MCP server](convex-restapi/docs/MCP_SERVER.md))
+- Check UCAN tokens with a read-only MCP tool.
+- Accept HTTP/2 connections without TLS on the REST and DLFS servers.
+- Give lattice applications snapshots, timestamped publication, lazy cursors, shared regions and reusable component tests. ([Lattice applications](convex-core/docs/LATTICE_APPLICATIONS.md))
+- Edit custom DLFS drives through Java NIO. ([Custom drives](convex-dlfs/docs/DLFS_DESIGN.md#custom-drives-and-java-nio))
+- Experimental: watch DLFS directories from Java, or over HTTP if you enable it. ([Directory watches](convex-dlfs/docs/DLFS_DESIGN.md#directory-watches))
+- Experimental: watch a lattice component for local changes, or a host for saved ones. ([Watching changes](convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes))
+- Experimental: run a lattice watch callback on a new virtual thread per change, or let a watch expire with its owner. ([Watching changes](convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes))
+- Experimental: watch P2P nodes, published identities and private bookmarks for local changes. ([Watching discovery](convex-p2p/docs/DISCOVERY.md#watching-local-discovery-changes))
+- Experimental: watch which nodes a lattice node has authenticated connections with. ([Watching routes](convex-peer/docs/LATTICE_NETWORKING.md#watching-authenticated-routes))
+- Experimental: keep a history of a lattice component, look up earlier versions by time and branch from them. ([Keeping history](convex-core/docs/LATTICE_APPLICATIONS.md#keeping-history))
+- Experimental: browse trusted local Git repositories and prepare private DLFS working copies with the new convex-git module. ([Convex Git](convex-git/README.md))
+- Compare two maps or indexes and visit only their differences, for every key or chosen ones. ([Map differences](convex-core/README.md#visiting-map-differences))
+- Read Convex Lisp from a stream one form at a time. ([#438](https://github.com/Convex-Dev/convex/issues/438))
+
+### Changed
+
+- Rework how lattice components expose, merge and save their data; see the [migration guide](convex-core/docs/LATTICE_APPLICATIONS.md#migrating-component-access-from-0820) when upgrading.
+- Listen only on the local machine by default in Convex DB's PostgreSQL server, and require a password or an explicit opt-out on other addresses. ([PostgreSQL server](convex-db/README.md#postgresql-protocol-server))
+- Confirm a block only once a peer's own clock has reached its timestamp. ([Consensus](convex-core/docs/CONSENSUS.md#forward-dating-two-stage-confirmation-policy))
+- Return the whole drive record from a DLFS drive's value. ([Drive records](convex-dlfs/docs/DLFS_DESIGN.md#unsigned-drive-records))
+- Require `CREATE` or `CREATE_NEW` to create a DLFS file from Java, and refuse the unsupported `SYNC`, `DSYNC` and `DELETE_ON_CLOSE` options. ([File options](convex-dlfs/README.md#design))
+- Reduce memory use during concurrent writes to large DLFS files. ([DLFS storage](convex-dlfs/README.md#design))
+- Speed up map and Index merges, key listing and blob building. ([Benchmarks](convex-benchmarks/README.md))
+- Share a lattice node's inbound capacity fairly between connections.
+- Run the Docker image on Java 27.
+
+### Fixed
+
+- Keep concurrent lattice edits, deletions and queue entries intact when forks and transactions publish. ([Publication](convex-core/docs/LATTICE_CURSOR_DESIGN.md#forks-transactions-and-publication))
+- Keep SQL updates and JDBC transactions consistent across duplicate keys, key moves and schema changes. ([Transactions](convex-db/docs/JDBC.md#transaction-support))
+- Read each SQL query from one snapshot of the database, even while other connections write. ([Transactions](convex-db/docs/JDBC.md#transaction-support))
+- Keep SQL rows apart when text, number and binary keys share the same bytes. ([SQL types](convex-db/docs/SQL-TYPES.md))
+- Report JDBC transaction support and PostgreSQL catalogue details accurately.
+- Check SQL values against their column types when rows are written and read. ([SQL types](convex-db/docs/SQL-TYPES.md))
+- Improve DLFS path matching, and moves and copies from read-only drives. ([Path lookup](convex-dlfs/docs/DLFS_DESIGN.md#path-lookup))
+- Relay and receive private point messages larger than 4 KiB. ([Private messages](convex-p2p/docs/POINTS_OF_PRESENCE.md#private-bodies))
+- Keep a mail receipt once accepted, even after its signer is no longer authorised. ([Lattice mail](docs/proposals/lattice-mail.md#merge-rule))
+- Keep Etch garbage collection safe when files are left over from an earlier run. ([Etch GC](convex-core/docs/ETCH_GC.md))
+- Keep the previous data available if a memory store update fails part-way. ([CAD048](https://docs.convex.world/docs/cad/stores#root))
+- Improve how P2P nodes resolve and dial peer addresses.
+- Route P2P messages using the latest node records. ([Sending a message](convex-p2p/docs/DISCOVERY.md#sending-a-message))
+- Ignore messages from a connection that has just been replaced.
+- Close listeners and connections cleanly, sending final updates first. ([Shutdown](convex-peer/docs/SHUTDOWN.md))
+- Deliver HTTP/2 error responses for oversized requests.
+
 ## [0.8.20] - 2026-11-18
 
 ### Added

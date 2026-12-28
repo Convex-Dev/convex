@@ -1,6 +1,5 @@
 package convex.core.data.util;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import convex.core.cvm.Address;
