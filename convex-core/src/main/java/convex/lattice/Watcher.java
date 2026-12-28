@@ -18,7 +18,8 @@ public interface Watcher<T extends ALatticeComponent<?>> {
 	/**
 	 * Calls the observer with read-only snapshots before and after each change,
 	 * including creation and removal. There is no initial call. A stored nil is
-	 * present, and an equal replacement is silent.
+	 * present, and an equal replacement is silent. The default watcher keeps
+	 * the callback registered until close, even if the handle is discarded.
 	 *
 	 * <p>Delivery runs on the committing thread after installation, possibly
 	 * under a claim. Concurrent writers may call the observer concurrently or
@@ -30,6 +31,20 @@ public interface Watcher<T extends ALatticeComponent<?>> {
 	 * @return An independent registration to close when done
 	 */
 	Watch watch(BiConsumer<? super T,? super T> callback);
+
+	/**
+	 * Watches while the returned handle remains reachable. Keep it in a field
+	 * or use try-with-resources. The handle keeps the callback alive, even if
+	 * it is a temporary lambda. Losing the handle allows eventual cleanup even
+	 * on an idle source. Close it for immediate removal.
+	 *
+	 * <p>Delegates to {@link #watch}. Its registration must support close on
+	 * the cleaner thread. Override this method if cleanup must run on a
+	 * particular thread.</p>
+	 */
+	default Watch watchWeak(BiConsumer<? super T,? super T> callback) {
+		return new WeakWatch<T>(this::watch,callback);
+	}
 
 	/**
 	 * Watches a cursor through a component's snapshot binding, typically

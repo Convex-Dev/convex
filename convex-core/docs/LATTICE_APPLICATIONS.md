@@ -581,6 +581,24 @@ Concurrent commits can deliver concurrently and out of order. A callback
 exception leaves the commit intact and other watches active. Closing a watch
 is idempotent and allows an in-progress dispatch to finish.
 
+An ordinary `watch` keeps the callback active even if you discard its handle.
+For a subscription that should end with its owner, store the result of
+`watchWeak` on that owner. For example, a view can hold a field like this
+and close it when the view is disposed.
+
+```java
+private final Watch updates = component.watchWeak((before, after) -> refresh());
+```
+
+The handle keeps the callback alive. Once the handle becomes unreachable,
+the registration is removed automatically, even when the source is idle.
+Keeping only the callback is insufficient. Conversely, a long-lived object
+that holds the handle keeps the watch active, even if the component used
+to register it is gone. Cleanup depends on garbage collection, so close
+the handle for immediate removal. Both
+`component.watchWeak(...)` and `component.getWatcher().watchWeak(...)` use
+the same lifetime rule.
+
 By default, `component.watch(callback)` delegates to
 `component.getWatcher().watch(callback)`. Components can override either
 method. The default watcher uses the visible value and needs no `rebind()`.

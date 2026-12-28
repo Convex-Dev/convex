@@ -270,6 +270,17 @@ public abstract class ALatticeComponent<V extends ACell> {
 	}
 
 	/**
+	 * Like {@link #watch}, with automatic removal when the returned handle
+	 * becomes unreachable. Keep the handle for as long as the callback is
+	 * needed. Delegates to this component's {@link #watch} so overrides still
+	 * apply. Its registration must support close on the cleaner thread.
+	 * See {@link Watcher#watchWeak} for lifetime and cleanup semantics.
+	 */
+	public Watch watchWeak(BiConsumer<? super ALatticeComponent<V>,? super ALatticeComponent<V>> callback) {
+		return new WeakWatch<ALatticeComponent<V>>(this::watch,callback);
+	}
+
+	/**
 	 * Returns a watcher for the visible value, even on components without rebind.
 	 * A domain component can expose a typed {@code Watcher<MyComponent>} by
 	 * overriding this with {@code return Watcher.create(storage, this::rebind);}.
