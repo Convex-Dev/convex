@@ -437,6 +437,53 @@ public abstract class AMap<K extends ACell, V extends ACell> extends ADataStruct
 	}
 
 	/**
+	 * Visits every changed slot from this map to after. See
+	 * {@link #visitDifferences(AMap, AMap, BiConsumer)} for the entry semantics.
+	 * @param after Later snapshot of the same map kind
+	 * @param visitor Receives each pair of previous and new entries
+	 */
+	public final void visitDifferences(AMap<K,V> after,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		visitDifferences(after,null,visitor);
+	}
+
+	/**
+	 * Visits each changed slot whose key occurs in selection, once. Compares
+	 * whole stored entries as in {@link #mergeThreeWay}. An Index key replaced
+	 * by an alias is one change even if the value is unchanged. A null entry
+	 * means absence, while a present entry may hold nil.
+	 *
+	 * <p>Visits immediate entries only, in unspecified order. Exceptions propagate
+	 * without retry. No result map is built.</p>
+	 *
+	 * @param after Later snapshot of the same map kind
+	 * @param selection Map of the same kind, or null for all keys. Values are ignored.
+	 * @param visitor Receives the previous and new entries
+	 * @throws IllegalArgumentException For different map kinds
+	 * @throws UnsupportedOperationException For maps such as records without structural traversal
+	 */
+	public void visitDifferences(AMap<K,V> after,AMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		throw new UnsupportedOperationException("Difference visits not supported for "+getClass().getSimpleName());
+	}
+
+	final boolean sameRoot(AMap<?,?> other) {
+		if (this==other) return true;
+		Hash a=cachedHash();
+		if (a==null) return false;
+		Hash b=other.cachedHash();
+		return b!=null && a.equals(b);
+	}
+
+	/** Ref.equals can hash an entire fresh subtree. Only use evidence already available. */
+	static boolean sameBranch(Ref<?> a,Ref<?> b) {
+		if (a==b) return true;
+		if (a==null || b==null) return false;
+		Hash ah=a.cachedHash(),bh=b.cachedHash();
+		if (ah==null && a.isDirect()) ah=a.getValue().cachedHash();
+		if (bh==null && b.isDirect()) bh=b.getValue().cachedHash();
+		return ah!=null && bh!=null && ah.equals(bh);
+	}
+
+	/**
 	 * Applies the changes from base to own to this destination. Matches entries by
 	 * map slot and compares the whole stored entry, including the key. If one side
 	 * left a slot unchanged, the other side wins. Only a change on both sides

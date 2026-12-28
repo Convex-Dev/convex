@@ -1,6 +1,7 @@
 package convex.core.data;
 
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -72,6 +73,16 @@ public abstract class AHashMap<K extends ACell, V extends ACell> extends AMap<K,
 		return (AHashMap<K, V>) super.merge(m);
 	}
 
+
+	@Override
+	public void visitDifferences(AMap<K,V> after,AMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		if (!(after instanceof AHashMap<K,V> next) || (selection!=null && !(selection instanceof AHashMap))) {
+			throw new IllegalArgumentException("Expected hash maps");
+		}
+		Objects.requireNonNull(visitor);
+		if ((selection!=null && selection.isEmpty()) || sameRoot(next)) return;
+		MapTree.visitChanges(this,next,(AHashMap<?,?>)selection,visitor);
+	}
 
 	@Override
 	public AHashMap<K,V> mergeThreeWay(AMap<K,V> base,AMap<K,V> own,ThreeWayMerge<MapEntry<K,V>> merge) {

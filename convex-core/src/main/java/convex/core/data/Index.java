@@ -1552,6 +1552,111 @@ public final class Index<K extends ABlobLike<?>, V extends ACell> extends AIndex
 	}
 
 	@Override
+	public void visitDifferences(AMap<K,V> after,AMap<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		if (!(after instanceof Index<K,V> next) || (selection!=null && !(selection instanceof Index))) {
+			throw new IllegalArgumentException("Expected indexes");
+		}
+		Objects.requireNonNull(visitor);
+		if ((selection!=null && selection.isEmpty()) || sameRoot(next)) return;
+		visitChanges(this,next,(Index<?,?>)selection,visitor,0,0);
+	}
+
+	/** Only needed below the recursive depth limit. Keep child refs lazy until their turn. */
+	private record Pending<K extends ABlobLike<?>,V extends ACell>(Ref<Index<K,V>> before,Ref<Index<K,V>> after,
+			Ref<? extends Index<?,?>> selection,long split,Pending<K,V> rest) {}
+
+	private static <K extends ABlobLike<?>,V extends ACell> void visitChanges(Index<K,V> before,Index<K,V> after,
+			Index<?,?> selection,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor,long prefix,int level) {
+		Pending<K,V> pending=null;
+		for (;;) {
+			long split=Math.min(before.branchDepth(),after.branchDepth());
+			if (selection!=null) split=Math.min(split,selection.branchDepth());
+			if (split<prefix) throw new IllegalArgumentException("Non-increasing Index depth");
+			// A compressed node need not store its prefix. Don't fetch a potentially
+			// unselected first child just to determine an earlier routing digit.
+			if (selection!=null && (selection.count==1 || before.lazyPrefix(split) || after.lazyPrefix(split))) {
+				for (long i=0;i<selection.count;i++) visitKey(before,after,selection.entryAt(i).getKey(),visitor);
+			} else {
+				MapEntry<K,V> a=before.getDepth()==split?before.entry:null;
+				MapEntry<K,V> b=after.getDepth()==split?after.entry:null;
+				if (selection==null || (selection.getDepth()==split && selection.entry!=null)) {
+					visitSlot(a,b,selection==null?null:selection.entry,visitor);
+				}
+				int am=before.maskAt(split),bm=after.maskAt(split);
+				int sm=selection==null?0xffff:selection.maskAt(split);
+				for (int bits=(am|bm)&sm;bits!=0;bits&=bits-1) {
+					int digit=Integer.numberOfTrailingZeros(bits);
+					var left=before.part(split,am,digit);
+					var right=after.part(split,bm,digit);
+					if (sameBranch(left,right)) continue;
+					var keys=selection==null?null:selection.part(split,sm,digit);
+					if (level<64) {
+						visitChanges(left==null?none():left.getValue(),right==null?none():right.getValue(),
+								keys==null?null:keys.getValue(),visitor,split+1,level+1);
+					} else {
+						pending=new Pending<>(left,right,keys,split,pending);
+					}
+				}
+			}
+			if (pending==null) return;
+			before=pending.before==null?none():pending.before.getValue();
+			after=pending.after==null?none():pending.after.getValue();
+			selection=pending.selection==null?null:pending.selection.getValue();
+			prefix=pending.split+1;
+			pending=pending.rest;
+		}
+	}
+
+	private boolean lazyPrefix(long split) {
+		if (getDepth()<=split) return false;
+		Index<?,?> node=this;
+		while (node.entry==null && node.cachedPrefix==null && node.children.length>0) {
+			var first=node.children[0];
+			if (!first.isDirect()) return true;
+			node=first.getValue();
+		}
+		return false;
+	}
+
+	/** Equal depths can hide different compressed prefixes. Check complete logical keys here. */
+	private static <K extends ABlobLike<?>,V extends ACell> void visitSlot(MapEntry<K,V> a,MapEntry<K,V> b,
+			MapEntry<?,?> selected,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		if (a==b) return;
+		if (selected!=null) {
+			ABlobLike<?> key=(ABlobLike<?>)selected.getKey();
+			if (!entryKeyMatch(key,a)) a=null;
+			if (!entryKeyMatch(key,b)) b=null;
+		} else if (a!=null && b!=null && !a.keyEquals(b) && !keyMatch(a.getKey(),b.getKey())) {
+			visitor.accept(a,null);
+			visitor.accept(null,b);
+			return;
+		}
+		if (!Utils.equals(a,b)) visitor.accept(a,b);
+	}
+
+	/** A single selected slot supplies every routing digit, even across a prefix split. */
+	private static <K extends ABlobLike<?>,V extends ACell> void visitKey(Index<K,V> before,Index<K,V> after,
+			ABlobLike<?> key,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		long length=effectiveLength(key);
+		long prefix=0;
+		while (!before.isEmpty() && !after.isEmpty()) {
+			long split=Math.min(before.getDepth(),after.getDepth());
+			if (split<prefix) throw new IllegalArgumentException("Non-increasing Index depth");
+			if (split>=length) break;
+			int digit=key.getHexDigit(split);
+			Ref<Index<K,V>> a=before.getDepth()==split?before.getChildRef(digit):before.getRef();
+			Ref<Index<K,V>> b=after.getDepth()==split?after.getChildRef(digit):after.getRef();
+			if (sameBranch(a,b)) return;
+			before=a==null?none():a.getValue();
+			after=b==null?none():b.getValue();
+			prefix=split+1;
+		}
+		var a=before.getEntry(key);
+		var b=after.getEntry(key);
+		if (!Utils.equals(a,b)) visitor.accept(a,b);
+	}
+
+	@Override
 	public Index<K,V> mergeThreeWay(AMap<K,V> base,AMap<K,V> own,ThreeWayMerge<MapEntry<K,V>> merge) {
 		if (!(base instanceof Index<K,V> b) || !(own instanceof Index<K,V> o)) {
 			throw new IllegalArgumentException("Expected two indexes");
