@@ -150,13 +150,9 @@ public class RowLWWTest {
 		assertNull(RowLWW.mergeTable(null, rowsOnly(fresh)), "an absent table takes nothing");
 	}
 
-	/**
-	 * A row delivery reads only the delivered rows' paths. Rows elsewhere in the table are
-	 * hash-only here and would fail if read, as a persisted table would load them.
-	 */
+	/** Descendants under ab10 are hash-only and would fail if read. */
 	@SuppressWarnings({ "rawtypes", "unchecked" })
-	@Test
-	public void testRowDeliveryDoesNotReadTheRestOfTheTable() {
+	private static AVector<ACell> partiallyLoadedTable() {
 		ABlob nearKey = Blob.fromHex("ab10");
 		Index<ABlob, AVector<ACell>> g1 = Index.of(Blob.fromHex("ab1010"), row("g1", 2));
 		Index<ABlob, AVector<ACell>> g2 = Index.of(Blob.fromHex("ab1020"), row("g2", 2));
@@ -166,7 +162,28 @@ public class RowLWWTest {
 		Index<ABlob, AVector<ACell>> resident = Index.of(Blob.fromHex("ab20"), row("resident", 2));
 		Index<ABlob, AVector<ACell>> rows = Index.unsafeCreate(2, MapEntry.create(Blob.fromHex("ab"), row("root", 2)),
 			new Ref[] { sibling.getRef(), resident.getRef() }, (1 << 1) | (1 << 2), 5);
-		AVector<ACell> table = Vectors.of(SCHEMA, rows, CVMLong.create(1), CVMLong.create(5));
+		return Vectors.of(SCHEMA, rows, CVMLong.create(1), CVMLong.create(5));
+	}
+
+	@Test
+	public void testWholeTableMergeSkipsSharedRowsWhenCounting() {
+		var table = partiallyLoadedTable();
+		var deleted = Blob.fromHex("ab20");
+		var local = Blob.fromHex("ab30");
+		var own = table.assoc(SQLTable.POS_ROWS, rows(table).assoc(local, row("local", 4)))
+			.assoc(SQLTable.POS_LIVE_COUNT, CVMLong.create(6));
+		var other = table.assoc(SQLTable.POS_ROWS, rows(table).assoc(deleted, SQLRow.createTombstone(CVMLong.create(3))))
+			.assoc(SQLTable.POS_LIVE_COUNT, CVMLong.create(4));
+		for (var merged : List.of(RowLWW.mergeTable(own, other), RowLWW.mergeTable(other, own))) {
+			assertEquals(5, SQLTable.getLiveCount(merged));
+			assertEquals(row("local", 4), rows(merged).get(local));
+			assertTrue(SQLRow.isTombstone(rows(merged).get(deleted)));
+		}
+	}
+
+	@Test
+	public void testRowDeliveryDoesNotReadTheRestOfTheTable() {
+		AVector<ACell> table = partiallyLoadedTable();
 
 		// A new row, a newer version of a held row, and a deletion
 		AVector<ACell> added = RowLWW.mergeTable(table, rowsOnly(Index.of(Blob.fromHex("ab25"), row("new", 3))));
@@ -199,6 +216,7 @@ public class RowLWWTest {
 			assertEquals(a, RowLWW.mergeTable(a, a));
 			for (AVector<ACell> b : entries) {
 				AVector<ACell> ab = RowLWW.mergeTable(a, b);
+				assertEquals(SQLTable.computeLiveCount(rows(ab)), SQLTable.getLiveCount(ab));
 				boolean tie = a.get(SQLTable.POS_CTIME).equals(b.get(SQLTable.POS_CTIME))
 					&& !java.util.Objects.equals(a.get(SQLTable.POS_SCHEMA), b.get(SQLTable.POS_SCHEMA));
 				if (!tie) assertEquals(ab, RowLWW.mergeTable(b, a));
