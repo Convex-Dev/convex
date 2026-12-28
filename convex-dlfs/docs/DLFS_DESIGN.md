@@ -414,6 +414,34 @@ deterministically as `max(getUTime(a), getUTime(b))` — no external timestamp n
   `own` when an older snapshot is merged back.
 - **Idempotency**: `merge(a, a) == a`.
 
+### Deleting and reusing a directory name
+
+A deletion competes with the directory entry in its parent. If a newer
+directory wins, its whole tree survives, including older files and its own
+child tombstones. Moving a directory to a deleted name stamps the moved
+directory and leaves a tombstone at the source. The move preserves the
+timestamps of its children.
+
+**Known limitation.** Recursive directory merge and whole-directory deletion
+can give different results depending on merge order, even with distinct
+timestamps. Consider three snapshots of the same parent.
+
+| Snapshot | State at `work` | Update time |
+| --- | --- | --- |
+| A | Directory containing `old` | 10 |
+| B | Tombstone for `work` | 20 |
+| C | Directory containing only `new` | 30 |
+
+Merging A with B first removes the old directory. Merging that result with C
+leaves only `new`. Merging A with C first combines both files in a directory
+stamped 30. That entire directory then wins against B. A file at `work`
+in B instead of a tombstone produces the same issue.
+
+This limits the associativity guarantee in [CAD024](https://docs.convex.world/docs/cad/data_lattice)
+under the current [CAD028](https://docs.convex.world/docs/cad/dlfs) rules.
+If a replacement must exclude every previous child, use a fresh directory
+name until all replicas carrying the old version have been accounted for.
+
 ### Metadata Contract
 
 Node metadata is deliberately application-defined, while following these interoperability
