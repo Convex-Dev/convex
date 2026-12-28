@@ -283,19 +283,19 @@ var entry = book.get(did);
 ```
 
 The book maps each canonical DID string to a record. For example, the first
-entry below has live metadata and the second has been removed.
+entry below has application data and the second has been removed.
 
 ```clojure
 {"did:convex:13" {:timestamp 1790000000000
-                  :metadata {"description" "Research account" :tags [:work]}}
+                  :data {"description" "Research account" :tags [:work]}}
  "did:web:old.example" {:timestamp 1790000000100}}
 ```
 
-* `get` and `entries` show live metadata. The application owns every key in
+* `get` and `entries` show live data. The application owns every key in
   that hash map. An empty map is a live entry. Missing or removed entries
   read as null. Nil storage means an empty book.
 * `record(did)` returns the complete record, including `:timestamp`, or null
-  for an unknown DID. `put` replaces just the metadata. `update` edits it
+  for an unknown DID. `put` replaces just the data. `update` edits it
   atomically, receiving null for absence and deleting on a null result.
   The edit may run more than once. Both preserve additional record fields
   on live edits. `remove` reports whether it removed a live entry.
@@ -329,10 +329,12 @@ stay on their own replica until a later edit. For reliable ordering use a
 clock that advances between changes. Keep deletion records while older
 replicas might return.
 
-The initial unreleased prototype stored metadata directly under each DID.
-For data from that prototype, copy the old metadata into a fresh private
-book with `put` before merging. Arbitrary metadata can resemble a wrapped
-record, so the component does not guess the format.
+Two unreleased prototypes used earlier layouts. For the original bare maps,
+copy the data for each DID into a fresh private book with `put`. For the
+timestamped prototype, rename the outer `:metadata` field to `:data` on
+live records before opening the book. Preserve timestamps, nested keys
+and deletion records. Arbitrary data can resemble a wrapped record, so
+the component does not guess the format.
 
 ## Discovering consensus peers
 

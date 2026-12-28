@@ -23,21 +23,21 @@ import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.generic.MapLattice;
 
 /**
- * Private application metadata about any canonical base DID. Bind one
+ * Private application data about any canonical base DID. Bind one
  * directory per owner to a private slot outside published regions. The
  * embedding controls access and persistence. No network or resolution is
  * involved. A peer bookmark can refer to the same subject by
  * {@link DID#forKey}, independently of the entry's lifetime.
  *
  * <p>The slot maps DIDs to timestamped records. A live record contains
- * an open application map in {@code :metadata}. Removal leaves a
+ * an open application map in {@code :data}. Removal leaves a
  * timestamp-only record so older replicas cannot restore it.
  */
 public final class AddressBook extends ALatticeComponent<ACell> {
 	private static final TimestampOrder<ACell> ORDER=new TimestampOrder<>(value -> {
 		if (!(value instanceof AHashMap<?,?> record)) return null;
 		for (ACell key:record.keySet()) if (!(key instanceof Keyword)) return null;
-		if (record.count()!=1 && !(record.get(Keywords.METADATA) instanceof AHashMap<?,?>)) return null;
+		if (record.count()!=1 && !(record.get(Keywords.DATA) instanceof AHashMap<?,?>)) return null;
 		return record.get(Keywords.TIMESTAMP);
 	});
 
@@ -85,22 +85,22 @@ public final class AddressBook extends ALatticeComponent<ACell> {
 		return Watcher.create(storage,this::rebind);
 	}
 
-	/** The live metadata at one instant, excluding removal records. */
+	/** The live data at one instant, excluding removal records. */
 	public AHashMap<AString,AHashMap<ACell,ACell>> entries() {
 		var all=directory(storage.getOrDefault(null));
 		AHashMap<AString,AHashMap<ACell,ACell>> result=Maps.empty();
 		for (var e:all.entrySet()) {
 			if (!(e.getKey() instanceof AString did) || !DID.isCanonicalBase(did))
 				throw new IllegalStateException("Invalid address book key");
-			var metadata=metadata(checked(e.getValue()));
-			if (metadata!=null) result=result.assoc(did,metadata);
+			var data=payload(checked(e.getValue()));
+			if (data!=null) result=result.assoc(did,data);
 		}
 		return result;
 	}
 
-	/** Metadata for this exact DID, or null if absent. */
+	/** Data for this exact DID, or null if absent. */
 	public AHashMap<ACell,ACell> get(AString did) {
-		return metadata(record(did));
+		return payload(record(did));
 	}
 
 	/** Complete record including its timestamp, or null if never recorded. */
@@ -109,10 +109,10 @@ public final class AddressBook extends ALatticeComponent<ACell> {
 		return entry(directory(storage.getOrDefault(null)),did);
 	}
 
-	/** Replace the metadata. An empty map is still a live entry. */
-	public void put(AString did,AHashMap<?,?> metadata) {
-		Objects.requireNonNull(metadata,"Metadata");
-		update(did,old -> RT.ensureHashMap(metadata));
+	/** Replace the data. An empty map is still a live entry. */
+	public void put(AString did,AHashMap<?,?> data) {
+		Objects.requireNonNull(data,"Data");
+		update(did,old -> RT.ensureHashMap(data));
 	}
 
 	/**
@@ -124,17 +124,17 @@ public final class AddressBook extends ALatticeComponent<ACell> {
 		ACell before=storage.getAndUpdate(stored -> {
 			var all=directory(stored);
 			var old=entry(all,did);
-			var previous=metadata(old);
+			var previous=payload(old);
 			var next=edit.apply(previous);
 			if (Utils.equals(previous,next)) return stored;
 			AHashMap<Keyword,ACell> record=old==null || next==null?Maps.empty():old;
-			if (next!=null) record=record.assoc(Keywords.METADATA,next);
+			if (next!=null) record=record.assoc(Keywords.DATA,next);
 			return all.assoc(did,ATimestampedComponent.stamp(record,clock.get()));
 		});
-		return metadata(entry(directory(before),did));
+		return payload(entry(directory(before),did));
 	}
 
-	/** Delete the metadata for this DID only. */
+	/** Delete the data for this DID only. */
 	public boolean remove(AString did) {
 		return update(did,old -> null)!=null;
 	}
@@ -177,9 +177,9 @@ public final class AddressBook extends ALatticeComponent<ACell> {
 		return RT.ensureHashMap(value);
 	}
 
-	private static AHashMap<ACell,ACell> metadata(AHashMap<Keyword,ACell> record) {
-		if (record==null || !record.containsKey(Keywords.METADATA)) return null;
-		return RT.ensureHashMap(record.get(Keywords.METADATA));
+	private static AHashMap<ACell,ACell> payload(AHashMap<Keyword,ACell> record) {
+		if (record==null || !record.containsKey(Keywords.DATA)) return null;
+		return RT.ensureHashMap(record.get(Keywords.DATA));
 	}
 
 	private static AHashMap<ACell,ACell> directory(ACell value) {

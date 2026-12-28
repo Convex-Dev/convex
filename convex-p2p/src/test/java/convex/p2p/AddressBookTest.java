@@ -34,12 +34,12 @@ class AddressBookTest {
 	void editsStampOnlyChangesAndKeepApplicationKeysNested() {
 		var time=new AtomicLong(20);
 		var book=AddressBook.bind(Cursors.root(null),() -> CVMLong.create(time.getAndIncrement()));
-		var payload=Maps.of(Keywords.TIMESTAMP,999L,Keywords.METADATA,"mine");
+		var payload=Maps.of(Keywords.TIMESTAMP,999L,Keywords.DATA,"mine");
 		book.put(PEER,payload);
 		var record=book.record(PEER);
-		assertEquals(Maps.of(Keywords.TIMESTAMP,20L,Keywords.METADATA,payload),record);
-		book.put(PEER,Maps.of(Keywords.TIMESTAMP,999L,Keywords.METADATA,"mine"));
-		book.update(PEER,metadata -> metadata);
+		assertEquals(Maps.of(Keywords.TIMESTAMP,20L,Keywords.DATA,payload),record);
+		book.put(PEER,Maps.of(Keywords.TIMESTAMP,999L,Keywords.DATA,"mine"));
+		book.update(PEER,data -> data);
 		assertEquals(record,book.record(PEER));
 		assertEquals(21,time.get());
 		assertEquals(payload,book.update(PEER,m -> m.assoc(TAGS,PERSON)));
@@ -88,7 +88,7 @@ class AddressBookTest {
 		var time=new AtomicLong(10);
 		var book=AddressBook.bind(Cursors.root(null),() -> CVMLong.create(time.get()));
 		var extra=Keyword.intern("future");
-		var incoming=Maps.of(Keywords.TIMESTAMP,10L,Keywords.METADATA,Maps.empty(),extra,PERSON);
+		var incoming=Maps.of(Keywords.TIMESTAMP,10L,Keywords.DATA,Maps.empty(),extra,PERSON);
 		book.mergeReplica(Maps.of(PEER,incoming));
 		book.mergeReplica(Maps.of(PEER,Maps.of(Keywords.TIMESTAMP,10L)));
 		assertEquals(incoming,book.record(PEER));
@@ -99,13 +99,13 @@ class AddressBookTest {
 	}
 
 	@Test
-	void invalidIncomingRecordsCannotReplaceMetadataOrBecomeRemovals() {
+	void invalidIncomingRecordsCannotReplaceDataOrBecomeRemovals() {
 		var book=AddressBook.bind(Cursors.root(null),() -> CVMLong.ONE);
 		book.put(PERSON,Maps.empty());
 		var initial=book.value();
 		for (ACell bad:new ACell[] {PERSON,Maps.empty(),Maps.of(Keywords.TIMESTAMP,"bad"),
-				Maps.of(Keywords.TIMESTAMP,2L,Keywords.METADATA,null),
-				Maps.of(Keywords.TIMESTAMP,2L,Keywords.METADATA,"bad"),
+				Maps.of(Keywords.TIMESTAMP,2L,Keywords.DATA,null),
+				Maps.of(Keywords.TIMESTAMP,2L,Keywords.DATA,"bad"),
 				Maps.of(Keywords.TIMESTAMP,2L,"other","bad")}) {
 			book.mergeReplica(Maps.of(PERSON,bad,PEER,bad));
 			assertEquals(initial,book.value());
@@ -129,7 +129,7 @@ class AddressBookTest {
 	}
 
 	@Test
-	void exactDIDsAndOpenMetadata() {
+	void exactDIDsAndOpenData() {
 		var slot=Cursors.<ACell>root(null);
 		var book=AddressBook.bind(slot);
 		assertNull(book.get(PEER));
@@ -217,16 +217,16 @@ class AddressBookTest {
 	void privateRecordsPersistOffline() throws Exception {
 		File file;
 		var did=Strings.create("did:convex:13");
-		var metadata=Maps.of(TAGS,Vectors.of("work"));
+		var data=Maps.of(TAGS,Vectors.of("work"));
 		try (var store=EtchStore.createTemp("address-book")) {
 			file=store.getFile();
 			var slot=Cursors.<ACell>root(null);
-			AddressBook.bind(slot).put(did,metadata);
+			AddressBook.bind(slot).put(did,data);
 			store.setRootData(slot.get());
 		}
 		try (var store=EtchStore.create(file)) {
 			var book=AddressBook.bind(Cursors.root(store.getRootData()));
-			assertEquals(metadata,book.get(did));
+			assertEquals(data,book.get(did));
 		}
 	}
 }
