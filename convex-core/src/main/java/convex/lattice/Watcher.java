@@ -5,6 +5,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Function;
 
 import convex.core.data.ACell;
+import convex.core.util.Utils;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -31,6 +32,29 @@ public interface Watcher<T extends ALatticeComponent<?>> {
 	 * @return An independent registration to close when done
 	 */
 	Watch watch(BiConsumer<? super T,? super T> callback);
+
+	/**
+	 * Experimental. Like {@link #watch}, with a fresh virtual thread for each
+	 * callback. The committing thread supplies the same fixed snapshots and
+	 * does not wait for the callback. The new thread does not inherit thread
+	 * locals from the writer. Calls can overlap and run out of order,
+	 * even for a single writer. There is no concurrency limit or coalescing.
+	 *
+	 * <p>Closing unregisters the watch without cancelling or waiting for calls
+	 * already dispatched. Callback failures are logged at WARNING.</p>
+	 */
+	default Watch watchAsync(BiConsumer<? super T,? super T> callback) {
+		Objects.requireNonNull(callback);
+		return watch((before,after) -> Thread.ofVirtual().inheritInheritableThreadLocals(false).start(() -> {
+			try {
+				callback.accept(before,after);
+			} catch (Throwable failure) {
+				Utils.checkRequestFailure(failure);
+				System.getLogger(Watcher.class.getName()).log(System.Logger.Level.WARNING,
+						"Async watch delivery failed",failure);
+			}
+		}));
+	}
 
 	/**
 	 * Experimental. Watches while the returned handle remains reachable. Keep it in a field

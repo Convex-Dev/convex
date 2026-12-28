@@ -553,7 +553,8 @@ See [fixed snapshots](LATTICE_CURSOR_DESIGN.md#fixed-snapshots).
 
 ### Watching local changes
 
-Watches are experimental, both `watch` and `watchWeak`, on components and cursors.
+Watches are experimental. Components and cursors offer `watch` and `watchWeak`.
+Components also offer `watchAsync`.
 
 Use `component.watch(callback)` to follow a working location until you close
 the returned `Watch`. For example, a watch on a fork sees its private edits.
@@ -577,13 +578,33 @@ binding, ancestor replacement or incoming merge. An unchanged sibling, an
 equal replacement and a failed commit are silent. A fork also sees any change
 it adopts during reconciliation. Watching starts no network activity.
 
-Callbacks run synchronously on the committing thread, which may still hold
+`watch` and `watchWeak` run callbacks on the committing thread, which may still hold
 a claim. Keep them short and avoid writing back or waiting for other writers.
 Concurrent commits can deliver concurrently and out of order. A callback
 exception leaves the commit intact and other watches active. Closing a watch
 is idempotent and allows an in-progress dispatch to finish.
 
-An ordinary `watch` keeps the callback active even if you discard its handle.
+Use `component.watchAsync(callback)` when a callback might block. Each change
+starts a new virtual thread with the same fixed snapshots. The writer does
+not wait for it. Calls can overlap and run out of order even with one writer.
+Closing the watch neither waits for nor cancels callbacks already dispatched.
+Slow callbacks can accumulate without limit, each holding its snapshots.
+
+If a consumer only needs to refresh, use a synchronous watch to signal a
+[LatestUpdateQueue](../src/main/java/convex/core/util/LatestUpdateQueue.java)
+directly. The queue holds one pending signal. A single consumer can wait on
+`take()` and read the current state, even if notifications arrived out of order.
+
+```java
+var refresh = new LatestUpdateQueue<Boolean>();
+try (Watch watch = component.watch((before, after) -> refresh.offer(Boolean.TRUE))) {
+    // On the consumer thread, wait for a change and read the current value.
+    refresh.take();
+    render(component.value());
+}
+```
+
+Both `watch` and `watchAsync` keep the callback active even if you discard the handle.
 For a subscription that should end with its owner, store the result of
 `watchWeak` on that owner. For example, a view can hold a field like this
 and close it when the view is disposed.
@@ -598,10 +619,10 @@ unreachable, its registration is removed automatically, even on an idle
 source. Keeping only the callback is insufficient. Cleanup depends on
 garbage collection, so close the handle for immediate removal.
 
-By default, `component.watch(...)` and `component.watchWeak(...)` call the
+By default, `watch`, `watchWeak` and `watchAsync` on a component call the
 corresponding methods on `component.getWatcher()`. Override `getWatcher()`
-to customise both. An override of just `watch(...)` applies to strong
-registrations only. Custom watchers that capture an owner in a projection
+to customise all three. Overriding only `component.watch(...)` affects only
+that method. Custom watchers that capture an owner in a projection
 or require cleanup on a particular thread should supply their own
 `watchWeak(...)` or use `Watcher.create` with an observable cursor.
 The default watcher uses the visible value and needs no `rebind()`.
@@ -1402,7 +1423,7 @@ host it assembled, because `P2PNode` opens its own host and builds its own node.
 
 The following lifecycle, subscription and asynchronous observation model
 remains a proposal. Its API remains open and needs corresponding CAD updates
-before becoming normative. [Synchronous local watches](#watching-local-changes)
+before becoming normative. [Local watches](#watching-local-changes)
 are available independently.
 
 An application should be usable against local state before any peer is

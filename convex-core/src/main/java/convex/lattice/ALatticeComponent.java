@@ -270,6 +270,14 @@ public abstract class ALatticeComponent<V extends ACell> {
 	}
 
 	/**
+	 * Experimental. Like {@link #watch}, with a new virtual thread per change.
+	 * Calls may overlap and run out of order. See {@link Watcher#watchAsync}.
+	 */
+	public Watch watchAsync(BiConsumer<? super ALatticeComponent<V>,? super ALatticeComponent<V>> callback) {
+		return getWatcher().watchAsync(callback);
+	}
+
+	/**
 	 * Experimental. Like {@link #watch}, with automatic removal when the returned handle
 	 * becomes unreachable. Keep the handle for as long as the callback is
 	 * needed. Delegates to the weak registration of {@link #getWatcher()}.
