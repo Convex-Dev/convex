@@ -447,6 +447,10 @@ drive. Cross-drive moves copy first and remove the source only if it still match
 the copied snapshot. A concurrent source edit leaves both versions and reports an
 error. `ATOMIC_MOVE` across independent drives is rejected.
 
+Opening a file with `SYNC`, `DSYNC` or `DELETE_ON_CLOSE` throws
+`UnsupportedOperationException`. Opening a missing file for writing needs `CREATE`
+or `CREATE_NEW`.
+
 Nodes have an optional content modification time (`mtime`) independent of their
 application-controlled merge clock. NIO `COPY_ATTRIBUTES` and moves preserve
 `mtime`; ordinary copies use the destination operation time. Reads do not update

@@ -40,6 +40,8 @@
     bind: "127.0.0.1",
     port: 8080,
     maxRequestBytes: 67108864,
+    // Experimental: serve directory changes under /api/v1/dlfs/watch/.
+    watch: false,
   },
 
   security: {

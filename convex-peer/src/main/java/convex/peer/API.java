@@ -60,6 +60,10 @@ public class API {
 	 * <li>:source (optional, String, URI or Socket Address) - Endpoint for Peer to replicate initial State/Belief from.
 	 * <li>:state (optional, State) - Genesis state. Defaults to a fresh genesis state for the Peer if neither :source nor :state is specified
 	 * <li>:restore (optional, Boolean) - Boolean Flag to restore from existing store. Default to true
+	 * <li>:backup-file (optional) - CAD3 peer backup or Etch snapshot to restore from into :store.
+	 * Usually set by {@link Server#fromBackupFile(AKeyPair, java.nio.file.Path, Map)}.
+	 * <li>:peer-data (optional, AMap) - Peer data to restore from, as produced by {@code Peer.toData()}.
+	 * <li>:require-restore (optional, Boolean) - Fail launch unless :store already holds this peer's data. Defaults to false.
 	 * <li>:persist (optional, Boolean) - Boolean flag to determine if peer state should be persisted in store at server close. Default true.
 	 * <li>:url (optional, String) - public URL for server. If provided, peer will set its public on-chain address based on this.
 	 * <li>:auto-manage (optional Boolean) - set to true for peer to auto-manage own account. Defaults to true.
