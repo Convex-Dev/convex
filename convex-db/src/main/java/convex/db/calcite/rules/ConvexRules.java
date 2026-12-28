@@ -13,6 +13,9 @@ import org.apache.calcite.rel.core.JoinInfo;
 import org.apache.calcite.rel.logical.LogicalJoin;
 import org.apache.calcite.rel.logical.LogicalProject;
 import org.apache.calcite.rel.logical.LogicalSort;
+import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.sql.type.SqlTypeName;
 
 import convex.db.calcite.convention.ConvexConvention;
 import convex.db.calcite.rel.ConvexAggregate;
@@ -66,6 +69,23 @@ public class ConvexRules {
 		return rules();
 	}
 
+	/** Epoch days support direct comparison. Leave calendar operations and casts to Calcite. */
+	private static boolean needsCalciteDate(RexNode expression) {
+		if (!(expression instanceof RexCall call)) return false;
+		if (call.getType().getSqlTypeName() == SqlTypeName.DATE) return true;
+		for (RexNode operand : call.getOperands()) {
+			if (needsCalciteDate(operand)) return true;
+			if (operand.getType().getSqlTypeName() == SqlTypeName.DATE) {
+				switch (call.getKind()) {
+					case EQUALS, NOT_EQUALS, LESS_THAN, LESS_THAN_OR_EQUAL,
+							GREATER_THAN, GREATER_THAN_OR_EQUAL, IS_NULL, IS_NOT_NULL -> {}
+					default -> { return true; }
+				}
+			}
+		}
+		return false;
+	}
+
 	// ========== Filter Rule ==========
 
 	public static class ConvexFilterRule extends ConverterRule {
@@ -85,6 +105,7 @@ public class ConvexRules {
 		@Override
 		public RelNode convert(RelNode rel) {
 			LogicalFilter filter = (LogicalFilter) rel;
+			if (needsCalciteDate(filter.getCondition())) return null;
 			RelTraitSet traitSet = filter.getTraitSet().replace(ConvexConvention.INSTANCE);
 			RelNode input = convert(filter.getInput(),
 				filter.getInput().getTraitSet().replace(ConvexConvention.INSTANCE));
@@ -111,6 +132,7 @@ public class ConvexRules {
 		@Override
 		public RelNode convert(RelNode rel) {
 			LogicalProject project = (LogicalProject) rel;
+			if (project.getProjects().stream().anyMatch(ConvexRules::needsCalciteDate)) return null;
 			RelTraitSet traitSet = project.getTraitSet().replace(ConvexConvention.INSTANCE);
 			RelNode input = convert(project.getInput(),
 				project.getInput().getTraitSet().replace(ConvexConvention.INSTANCE));
@@ -192,6 +214,7 @@ public class ConvexRules {
 		@Override
 		public RelNode convert(RelNode rel) {
 			LogicalJoin join = (LogicalJoin) rel;
+			if (needsCalciteDate(join.getCondition())) return null;
 			RelTraitSet traitSet = join.getTraitSet().replace(ConvexConvention.INSTANCE);
 			RelNode left = convert(join.getLeft(),
 				join.getLeft().getTraitSet().replace(ConvexConvention.INSTANCE));
@@ -226,6 +249,7 @@ public class ConvexRules {
 		@Override
 		public RelNode convert(RelNode rel) {
 			LogicalJoin join = (LogicalJoin) rel;
+			if (needsCalciteDate(join.getCondition())) return null;
 			// Only use merge join for equi-joins
 			JoinInfo info = join.analyzeCondition();
 			if (info.leftKeys.isEmpty()) return null;

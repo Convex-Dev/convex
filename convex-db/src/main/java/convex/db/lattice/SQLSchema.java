@@ -272,19 +272,18 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 			throw new IllegalArgumentException("Columns and types must have same length");
 		}
 
-		if (getLiveTable(name) != null) return false;
-
 		// Build schema: [[name, typeName, precision, scale], ...]
 		AVector schema = Vectors.empty();
 		for (int i = 0; i < columns.length; i++) {
 			ConvexColumnType ct = types[i];
-			AString typeName = (ct.getBaseType() == ConvexType.ANY) ? null : Strings.create(ct.getBaseType().name());
+			AString typeName = ct.getBaseType().storedName();
 			CVMLong precision = ct.hasPrecision() ? CVMLong.create(ct.getPrecision()) : null;
 			CVMLong scale = ct.hasScale() ? CVMLong.create(ct.getScale()) : null;
 			schema = schema.append(Vectors.of(Strings.create(columns[i]), typeName, precision, scale));
 		}
 
-		// Set state on the table's cursor path
+		// Validate the requested storage types even for CREATE OR REPLACE.
+		if (getLiveTable(name) != null) return false;
 		entry(name).set(SQLTable.createState((AVector<AVector<ACell>>) schema, clock.get()));
 		return true;
 	}

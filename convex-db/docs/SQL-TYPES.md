@@ -10,12 +10,20 @@ not yet supported, is tracked in
 How Convex DB binds the SQL types users declare to the values stored in the lattice, and
 how it presents them through JDBC and the PostgreSQL wire protocol.
 
-DDL now refuses types that the parser recognises but the column binding cannot
+Standard table DDL refuses types that the parser recognises but version 0 cannot
 represent, with SQLSTATE `0A000`, before changing the table. This includes `DATE`,
 `TIME`, time-zone timestamp types, `UUID`, arrays, multisets and row types. A column
 without a declared type, or declared explicitly as `ANY`, remains untyped. Syntax
 the parser does not recognise, such as an `INTERVAL` column declaration, still
 reports a syntax error (`42601`). Existing stored schemas are unchanged.
+
+Custom views can expose SQL `DATE` by returning `"DATE"` from
+`TableView.ColumnType.typeName()`. No precision or scale is needed. Supply the
+signed day count from [CAD039](https://docs.convex.world/docs/cad/convex_sql#dates-in-logical-views)
+as a CVM integer for rows and keys. The Calcite adapter accepts calendar years
+0001 through 9999 and reports invalid day counts with SQLSTATE `22008`.
+`DatabaseWriter` receives the same day counts in before and after rows.
+Use JDBC `setDate` and `getDate` with `java.sql.Date`.
 
 The standard table checks row width, primary key encoding and version 0 cell
 types on local writes, including Java batch writes. Supply CVM values of the

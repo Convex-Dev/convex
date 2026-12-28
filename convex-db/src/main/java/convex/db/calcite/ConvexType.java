@@ -8,7 +8,9 @@ import java.sql.Timestamp;
 import java.util.Map;
 
 import org.apache.calcite.avatica.util.ByteString;
+import org.apache.calcite.runtime.SqlFunctions;
 import org.apache.calcite.sql.type.SqlTypeName;
+import org.apache.calcite.util.DateString;
 
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
@@ -27,9 +29,8 @@ import convex.core.lang.RT;
 /**
  * Defines the mapping between SQL types and Convex CVM types.
  *
- * <p>Each ConvexType represents a column type that can be used in a ConvexTable,
- * named by the type identifier a version 0 table records in its schema. Its SQL type
- * is the type a version 0 column of that identifier is presented as.
+ * <p>Each ConvexType represents a logical column in a ConvexTable.
+ * Stored version 0 types retain their original identifiers and SQL mappings.
  * The ANY type allows dynamic typing (any CVM value).
  */
 public enum ConvexType {
@@ -64,6 +65,9 @@ public enum ConvexType {
 	/** Timestamp (milliseconds since epoch). SQL: TIMESTAMP, Convex: CVMLong */
 	TIMESTAMP(SqlTypeName.TIMESTAMP, CVMLong.class),
 
+	/** SQL DATE on a logical view, as signed days since 1970-01-01. */
+	DATE(SqlTypeName.DATE, CVMLong.class),
+
 	/** JSON/Map data. SQL: OTHER (JSON), Convex: AMap */
 	JSON(SqlTypeName.OTHER, AMap.class),
 
@@ -88,6 +92,27 @@ public enum ConvexType {
 		return cvmType;
 	}
 
+	/** The version 0 storage identifier. Logical views can also expose types absent from that format. */
+	public AString storedName() {
+		if (this == DATE) throw unsupported(sqlType);
+		return this == ANY ? null : Strings.create(name());
+	}
+
+	private static final int FIRST_DAY = new DateString(1, 1, 1).getDaysSinceEpoch();
+	private static final int LAST_DAY = new DateString(9999, 12, 31).getDaysSinceEpoch();
+
+	/** Calcite stores SQL DATE as an int and supports four-digit calendar years. */
+	static int dateDays(Object value) {
+		if (value instanceof java.sql.Date date) value = SqlFunctions.toInt(date);
+		if (value instanceof AInteger i && i.isLong()) value = i.longValue();
+		if (value instanceof Integer || value instanceof Long) {
+			long days = ((Number) value).longValue();
+			if (days >= FIRST_DAY && days <= LAST_DAY) return (int) days;
+		}
+		throw new IllegalArgumentException("Invalid DATE epoch day",
+				new java.sql.SQLDataException("Invalid DATE epoch day", "22008"));
+	}
+
 	/**
 	 * Converts a Java/SQL value to a CVM cell, validating the type.
 	 *
@@ -98,6 +123,7 @@ public enum ConvexType {
 	public ACell toCell(Object value) {
 		if (value == null) return null;
 		if (value instanceof ACell cell) {
+			if (this == DATE) return CVMLong.create(dateDays(cell));
 			if ((this == INTEGER || this == TIMESTAMP) && cell instanceof AInteger i) {
 				if (!i.isLong()) throw outOfRange(i);
 				return i;
@@ -132,6 +158,7 @@ public enum ConvexType {
 				if (value instanceof ByteString b) yield Blob.wrap(b.getBytes());
 				throw new IllegalArgumentException("Cannot convert " + value.getClass().getSimpleName() + " to " + this);
 			}
+			case DATE -> CVMLong.create(dateDays(value));
 			case TIMESTAMP -> {
 				if (value instanceof Number n) yield toLongCell(n);
 				if (value instanceof Timestamp ts) yield CVMLong.create(ts.getTime());
@@ -164,6 +191,7 @@ public enum ConvexType {
 			case CHAR, VARCHAR -> cell instanceof AString s ? s.toString() : null;
 			case BOOLEAN -> cell instanceof CVMBool b ? b.booleanValue() : null;
 			case VARBINARY, BLOB -> cell instanceof ABlob b ? b.getBytes() : null;
+			case DATE -> SqlFunctions.internalToDate(dateDays(cell));
 			case TIMESTAMP -> cell instanceof AInteger i && i.isLong() ? new Timestamp(i.longValue()) : null;
 			case JSON -> cell instanceof AMap<?,?> || cell instanceof AString ? cell.toString() : null;
 			case ANY -> convertAnyToJava(cell);
@@ -297,13 +325,16 @@ public enum ConvexType {
 			case BOOLEAN -> BOOLEAN;
 			case VARBINARY -> VARBINARY;
 			case BINARY -> BLOB;
+			case DATE -> DATE;
 			case TIMESTAMP -> TIMESTAMP;
 			case ANY -> ANY;
-			default -> {
-				String message = "Unsupported SQL column type: " + sqlTypeName;
-				throw new IllegalArgumentException(message, new SQLFeatureNotSupportedException(message, "0A000"));
-			}
+			default -> throw unsupported(sqlTypeName);
 		};
+	}
+
+	private static IllegalArgumentException unsupported(SqlTypeName type) {
+		String message = "Unsupported SQL column type: " + type;
+		return new IllegalArgumentException(message, new SQLFeatureNotSupportedException(message, "0A000"));
 	}
 
 	/**
@@ -324,6 +355,7 @@ public enum ConvexType {
 			case "BOOLEAN", "BOOL" -> BOOLEAN;
 			case "VARBINARY", "BYTES" -> VARBINARY;
 			case "BINARY", "BLOB" -> BLOB;
+			case "DATE" -> DATE;
 			case "TIMESTAMP", "DATETIME" -> TIMESTAMP;
 			case "JSON", "MAP", "OBJECT" -> JSON;
 			case "ANY", "VARIANT", "DYNAMIC" -> ANY;
