@@ -130,9 +130,11 @@ This installs `convex.jar` and adds a `convex` command to your PATH.
 **Docker:**
 
 ```bash
-docker pull convexlive/convex:latest
-docker run convexlive/convex peer start
+docker run --rm -p 8080:8080 --entrypoint java convexlive/convex:latest -jar convex.jar local start
 ```
+
+This starts a temporary local test network, with its REST API at http://localhost:8080.
+Press Ctrl+C to stop it; nothing is saved.
 
 **Build from source:**
 
