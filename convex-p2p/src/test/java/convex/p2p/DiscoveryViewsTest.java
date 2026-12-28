@@ -2,6 +2,7 @@ package convex.p2p;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -85,6 +86,48 @@ class DiscoveryViewsTest {
 		assertTrue(ids.publication(OWNER).nodes().isEmpty());
 		assertNull(ids.publication(NODE));
 		assertNull(region.nodeInfo(OWNER));
+	}
+
+	@Test
+	void watchRegistryThroughRootReplacement() {
+		var root=new Root<Index<Keyword,ACell>>(Index.none());
+		var region=new P2PRegion(root.path(P2PLattice.KEY_P2P));
+		var before=new ArrayList<P2PRegion>();
+		var after=new ArrayList<P2PRegion>();
+		try (var watch=region.getWatcher().watch((old,next) -> {
+			before.add(old);
+			after.add(next);
+		})) {
+			root.set(Index.of(P2PLattice.KEY_ID,P2PLattice.createSignedIdentity(PERSON,ID)));
+			assertTrue(after.isEmpty());
+			// An ancestor can install arbitrary storage. Only the matching signer is visible.
+			var records=Maps.of(NODE,HOST.signData(AD),HUB,PERSON.signData(AD));
+			root.set(Index.of(P2PLattice.KEY_P2P,Index.of(Keywords.NODES,records)));
+			root.set(Index.none());
+		}
+		assertEquals(2,after.size());
+		assertTrue(before.get(0).nodes().isEmpty());
+		var held=after.get(0);
+		assertEquals(Map.of(NODE,held.nodeInfo(NODE)),held.nodes());
+		assertNull(held.nodeInfo(HUB));
+		assertEquals(held.nodes(),before.get(1).nodes());
+		assertTrue(after.get(1).nodes().isEmpty());
+	}
+
+	@Test
+	void watchIdentityThroughWithdrawalAndStaleDelivery() {
+		var ids=new P2PIdentities(new Root<>());
+		var snapshots=new ArrayList<P2PIdentities>();
+		var signed=P2PLattice.createSignedIdentity(PERSON,ID);
+		try (var watch=ids.getWatcher().watchWeak((old,next) -> snapshots.add(next))) {
+			ids.merge(signed);
+			ids.mergeAt(PERSON.signData(Maps.of(Keywords.TIMESTAMP,2)),OWNER);
+			ids.merge(signed);
+		}
+		assertEquals(2,snapshots.size());
+		assertEquals(Strings.create("Ada"),snapshots.get(0).publication(OWNER).name());
+		assertTrue(snapshots.get(1).publications().isEmpty());
+		assertNull(snapshots.get(1).publication(OWNER));
 	}
 
 	@Test

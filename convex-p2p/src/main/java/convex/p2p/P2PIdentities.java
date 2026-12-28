@@ -9,6 +9,7 @@ import convex.core.data.AccountKey;
 import convex.core.data.SignedData;
 import convex.core.util.Utils;
 import convex.lattice.OwnedMap;
+import convex.lattice.Watcher;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -52,6 +53,12 @@ public final class P2PIdentities extends OwnedMap<ACell,ACell> {
 	public P2PIdentity identity(AccountKey owner,BiFunction<ACell,ACell,SignedData<ACell>> signer) {
 		if (owner==null) throw new IllegalArgumentException("User key must not be null");
 		return new P2PIdentity(authoringCursor(owner,value -> (signer==null)?null:signer.apply(owner,value)),owner);
+	}
+
+	/** Experimental. Observe local changes with fixed identity collection views before and after each change. */
+	@Override
+	public Watcher<P2PIdentities> getWatcher() {
+		return Watcher.create(storage,this::rebind);
 	}
 
 	@Override
