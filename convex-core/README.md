@@ -157,6 +157,12 @@ and replaces its value. `getEntry` distinguishes a stored nil from a missing
 key. `seek` returns the insertion position for a missing key, including
 `count()` beyond the last key. Slices use an exclusive end.
 
+When several edits belong to one transaction, apply them in memory and
+persist the final root once at commit. Etch can then skip intermediate
+versions of nodes that changed several times. Nearby keys often share more
+of the same path, so the savings depend on the workload. Choose batch sizes
+to meet your application's durability and latency requirements.
+
 The root uses ordinary [CAD3 cells](https://docs.convex.world/docs/cad/encoding).
 Keep the comparator definition with the application or schema. `wrap` assumes
 a trusted root and skips a full traversal. For incoming data, check the tree
