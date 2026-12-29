@@ -158,6 +158,14 @@ precision equal to the largest CVM integer (`Constants.MAX_BIG_INTEGER_LENGTH` b
 digits), so that `max` above is that limit. A `DECIMAL` declared without precision keeps
 Calcite's default precision of 19, which version 0 DDL records.
 
+The type system's own limit is higher by the maximum scale. Calcite caps the common type of two
+decimals by dropping scale, and the extra room keeps the fraction when an unconstrained integer
+meets a `DECIMAL(p,s)`: `big = 5.5` compares with 5.5, not 5.
+
+Integers and doubles compare as doubles. A key lookup finds cells by their encoding, so
+`ConvexFilter.probeCell` first turns a double into the one integer it can equal, and leaves a
+magnitude of 2^53 or more, which several integers can equal, to a scan.
+
 Result types follow PostgreSQL. The type system's `deriveSumType` makes `SUM` over
 `SMALLINT` and `INTEGER` a `BIGINT`, and over `BIGINT` and `NUMERIC` a `NUMERIC`, so a sum
 cannot overflow. `AVG` over `REAL` and `DOUBLE PRECISION` is `DOUBLE PRECISION`; over the

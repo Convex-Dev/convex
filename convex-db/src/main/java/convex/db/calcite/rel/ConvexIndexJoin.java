@@ -139,13 +139,17 @@ public final class ConvexIndexJoin extends SingleRel implements ConvexRel {
 		var view = probe.scan.view(ctx);
 		var results = new ArrayList<ACell[]>();
 		List<AVector<ACell>> fallback = null;
+		var types = probe.scan.getBinding().columnTypes();
 		for (var outer : ((ConvexRel) getInput()).execute(ctx)) {
 			Map<Integer, ACell> values = new HashMap<>();
-			boolean excluded = false;
+			boolean excluded = false, probed = true;
 			for (var key : probe.keys) {
 				var value = outer[key.driver];
 				if (value == null && key.excludeNull) { excluded = true; break; }
-				values.put(key.column, value);
+				// The SQL types match, but an integer column can face a double.
+				var cell = value == null ? null : ConvexFilter.probeCell(types[key.column], value);
+				if (value != null && cell == null) probed = false;
+				values.put(key.column, cell);
 			}
 			boolean[] matched = {false};
 			if (!excluded) {
@@ -160,11 +164,12 @@ public final class ConvexIndexJoin extends SingleRel implements ConvexRel {
 					matched[0] = true;
 					if (probe.type.projectsRight()) results.add(row);
 				};
-				if (!lookup(view, values, accept)) {
+				if (!probed || !lookup(view, values, accept)) {
 					// A second refusal or a write cannot replan. Materialise the
 					// fallback at most once, from the very same bound snapshot.
+					// A value no single key can find is no reason to replan.
 					if (fallback == null) {
-						ConvexSchemaFactory.unavailablePath(ctx);
+						if (probed) ConvexSchemaFactory.unavailablePath(ctx);
 						fallback = new ArrayList<>();
 						view.forEachRow(fallback::add);
 					}

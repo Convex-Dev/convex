@@ -29,6 +29,7 @@ import convex.db.calcite.ConvexLogicalTableModifyRule;
 import convex.db.calcite.ConvexTableModifyRule;
 import convex.db.calcite.rules.ConvexRules;
 import convex.db.calcite.rules.ConvexEnumerableAggregateRule;
+import convex.db.calcite.rules.ConvexEnumerableJoinRule;
 import convex.db.lattice.RowLWW;
 import convex.db.lattice.DatabaseView;
 import convex.db.lattice.SQLDatabase;
@@ -117,6 +118,8 @@ public class ConvexDriver extends Driver {
 		Hook.PLANNER.add((RelOptPlanner planner) -> {
 			planner.removeRule(EnumerableRules.ENUMERABLE_AGGREGATE_RULE);
 			planner.addRule(ConvexEnumerableAggregateRule.INSTANCE);
+			planner.removeRule(EnumerableRules.ENUMERABLE_JOIN_RULE);
+			planner.addRule(ConvexEnumerableJoinRule.INSTANCE);
 			planner.removeRule(EnumerableRules.ENUMERABLE_TABLE_MODIFICATION_RULE);
 			planner.addRule(ConvexTableModifyRule.INSTANCE);
 			planner.addRule(ConvexLogicalTableModifyRule.INSTANCE);

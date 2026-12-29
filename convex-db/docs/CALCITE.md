@@ -90,12 +90,14 @@ SQL "SELECT name FROM t WHERE id = 1"
 
 No `ConvexTableScanRule` needed — `TranslatableTable.toRel()` creates `ConvexTableScan` directly.
 
+`ConvexEnumerableJoinRule` replaces Calcite's `ENUMERABLE_JOIN_RULE`, which still serves joins whose inputs run in the Enumerable convention and is often cheapest for `EXISTS`. It hashes `DECIMAL` keys as doubles and then compares the exact values, because `BigDecimal.equals` tells 5 from 5.00.
+
 For data modification, the hook replaces Calcite's `ENUMERABLE_TABLE_MODIFICATION_RULE` with:
 
 - `ConvexTableModifyRule` — ConvexLogicalTableModify → ConvexTableModify
 - `ConvexLogicalTableModifyRule` — a LogicalTableModify on a `ConvexTable`, as Calcite creates for `UPDATE` and `DELETE` → ConvexTableModify
 
-The query rules match only `ConvexTable` plans, but the removal of Calcite's rule applies to every Calcite connection in the JVM.
+The query rules match only `ConvexTable` plans, but the removal of Calcite's rules applies to every Calcite connection in the JVM.
 
 ### Expression Evaluator
 
@@ -151,6 +153,7 @@ convex-db/src/main/java/convex/db/
 │   │   └── ConvexResultConverter.java    # Runs the tree, ACell → Java conversion
 │   ├── rules/
 │   │   ├── ConvexRules.java              # Query converter rules
+│   │   ├── ConvexEnumerableJoinRule.java # Calcite's hash join, with DECIMAL keys by value
 │   │   └── ConvexToEnumerableConverterRule.java
 │   ├── eval/
 │   │   └── ConvexExpressionEvaluator.java  # RexNode → ACell evaluation

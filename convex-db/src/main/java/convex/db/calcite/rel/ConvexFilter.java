@@ -29,6 +29,7 @@ import org.apache.calcite.sql.SqlKind;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.prim.CVMBool;
+import convex.core.data.prim.CVMDouble;
 import convex.db.calcite.ConvexTable;
 import convex.db.calcite.ConvexType;
 import convex.db.calcite.convention.ConvexConvention;
@@ -141,13 +142,45 @@ public class ConvexFilter extends Filter implements ConvexRel {
 				&& hasPrimaryKeyEquality(condition);
 	}
 
+	/** A double below this magnitude equals at most one integer. */
+	private static final double EXACT_INTEGERS = 0x1p53;
+
+	/**
+	 * The cell to look up for rows whose column equals a value in SQL. Key lookups
+	 * compare cells, but SQL compares an integer with a double as doubles, so a
+	 * double needs the integer it could equal. The caller rechecks the predicate,
+	 * which rejects a fraction.
+	 *
+	 * @return Cell to look up, or null if several integers can equal the value and
+	 *         only a scan finds them all
+	 */
+	static ACell probeCell(TableView.ColumnType type, ACell value) {
+		if (!(value instanceof CVMDouble d)) return value;
+		return switch (type.typeName()) {
+			case "INTEGER", "BIGINT" -> {
+				double magnitude = Math.abs(d.doubleValue());
+				if (magnitude < EXACT_INTEGERS) yield d.toInteger();
+				// NaN and infinity equal no integer, so looking them up finds nothing.
+				yield magnitude <= Double.MAX_VALUE ? null : value;
+			}
+			default -> value;
+		};
+	}
+
+	/** Equality constraints as cells to look up, without those that need a scan. */
+	private static Map<Integer, ACell> probes(TableView view, Map<Integer, ACell> constraints) {
+		var types = view.getBinding().columnTypes();
+		var result = new HashMap<Integer, ACell>();
+		constraints.forEach((column, value) -> {
+			var probe = value == null ? null : probeCell(types[column], value);
+			if (value == null || probe != null) result.put(column, probe);
+		});
+		return result;
+	}
+
 	static ConvexEnumerable filterTable(DataContext ctx, TableView view, RexNode condition, RelDataType rowType,
-			Map<Integer, ACell> constraints, String path) {
-		if (view instanceof TableView.Keyed keyed && isPrimaryLookup(view, condition) && constraints.get(0) != null) {
-			var row = keyed.selectByKey(constraints.get(0));
-			if (row == null) return ConvexEnumerable.empty();
-			return ConvexEnumerable.of(Collections.singletonList(row.toCellArray()));
-		}
+			Map<Integer, ACell> equalities, String path) {
+		var constraints = probes(view, equalities);
 		// Recheck every predicate, including probed columns. An index may group
 		// values (for example case variants) that SQL considers distinct.
 		List<ACell[]> result = new ArrayList<>();
@@ -157,6 +190,11 @@ public class ConvexFilter extends Filter implements ConvexRel {
 				result.add(cells);
 			}
 		};
+		if (view instanceof TableView.Keyed keyed && isPrimaryLookup(view, condition) && constraints.get(0) != null) {
+			var row = keyed.selectByKey(constraints.get(0));
+			if (row != null) filter.accept(row);
+			return ConvexEnumerable.of(result);
+		}
 		if (!constraints.isEmpty() && view instanceof TableView.Indexed indexed) {
 			boolean visited = path == null ? indexed.tryCandidates(constraints, filter)
 					: indexed.tryCandidates(path, constraints, filter);

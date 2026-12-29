@@ -26,9 +26,14 @@ public class ConvexTypeSystem extends RelDataTypeSystemImpl {
 	public static final int MAX_DECIMAL_PRECISION =
 		BigInteger.ONE.shiftLeft(8 * Constants.MAX_BIG_INTEGER_LENGTH - 1).toString().length();
 
+	/**
+	 * Leaves room for a fraction beside the integer digits of the largest CVM integer.
+	 * Calcite caps a common type at this precision by dropping scale, so without the
+	 * room it would round a {@code DECIMAL} combined with an unconstrained integer.
+	 */
 	@Override
 	public int getMaxPrecision(SqlTypeName typeName) {
-		if (typeName == SqlTypeName.DECIMAL) return MAX_DECIMAL_PRECISION;
+		if (typeName == SqlTypeName.DECIMAL) return MAX_DECIMAL_PRECISION + getMaxScale(typeName);
 		return super.getMaxPrecision(typeName);
 	}
 

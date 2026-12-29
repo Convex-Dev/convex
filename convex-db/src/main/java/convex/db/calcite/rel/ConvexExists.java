@@ -19,6 +19,7 @@ import org.apache.calcite.rex.RexSubQuery;
 import org.apache.calcite.sql.SqlKind;
 
 import convex.core.data.ACell;
+import convex.core.data.AVector;
 import convex.core.data.prim.CVMBool;
 import convex.db.calcite.convention.ConvexEnumerable;
 import convex.db.calcite.convention.ConvexRel;
@@ -81,9 +82,18 @@ public final class ConvexExists extends SingleRel implements ConvexRel {
 		// Keep direct key lookups on providers without exact ordered ranges.
 		if (condition != null && view instanceof TableView.Keyed keyed && ConvexFilter.isPrimaryLookup(view, condition)) {
 			var value = ConvexFilter.equalities(condition, ctx, null).get(0);
-			return value != null && keyed.selectByKey(value) != null;
+			if (value == null) return false;
+			var probe = ConvexFilter.probeCell(view.getBinding().columnTypes()[0], value);
+			if (probe != null) {
+				var row = keyed.selectByKey(probe);
+				return row != null && matches(row, scan, ctx);
+			}
 		}
-		return view.anyRow(row -> condition == null || CVMBool.TRUE.equals(
-				ConvexExpressionEvaluator.evaluate(condition, row.toCellArray(), scan.getRowType(), ctx)));
+		return view.anyRow(row -> matches(row, scan, ctx));
+	}
+
+	private boolean matches(AVector<ACell> row, ConvexTableScan scan, DataContext ctx) {
+		return condition == null || CVMBool.TRUE.equals(
+				ConvexExpressionEvaluator.evaluate(condition, row.toCellArray(), scan.getRowType(), ctx));
 	}
 }
