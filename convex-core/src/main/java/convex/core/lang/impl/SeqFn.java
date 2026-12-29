@@ -1,5 +1,7 @@
 package convex.core.lang.impl;
 
+import java.util.function.Consumer;
+
 import convex.core.cvm.Context;
 import convex.core.data.ACell;
 import convex.core.data.ASequence;
@@ -16,14 +18,25 @@ import convex.core.lang.RT;
  */
 public class SeqFn<T extends ACell> extends ADataFn<T> {
 
-	private ASequence<?> seq;
+	private final ASequence<T> seq;
 
+	@SuppressWarnings("unchecked")
 	public SeqFn(ASequence<?> m) {
-		this.seq = m;
+		this.seq = (ASequence<T>)m;
 	}
 
 	public static <T extends ACell> SeqFn<T> wrap(ASequence<?> m) {
 		return new SeqFn<T>(m);
+	}
+
+	@Override
+	public Iterable<T> getMatches(ACell key) {
+		return seq.getMatches(RT.ensureLong(key));
+	}
+
+	@Override
+	public void forEachMatch(ACell key, Consumer<? super T> visitor) {
+		seq.forEachMatch(RT.ensureLong(key),visitor);
 	}
 
 	@SuppressWarnings({ "unchecked"})

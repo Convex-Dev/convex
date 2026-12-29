@@ -1,5 +1,8 @@
 package convex.core.lang.impl;
 
+import java.util.Collections;
+import java.util.function.Consumer;
+
 import convex.core.cvm.Context;
 import convex.core.data.ACell;
 import convex.core.data.ADataStructure;
@@ -17,6 +20,21 @@ public class KeywordFn<T extends ACell> extends ADataFn<T> {
 
 	public static <T extends ACell> KeywordFn<T> wrap(Keyword k) {
 		return new KeywordFn<T>(k);
+	}
+
+	@Override
+	@SuppressWarnings("unchecked")
+	public Iterable<T> getMatches(ACell collection) {
+		ADataStructure<?> ds=RT.ensureAssociative(collection);
+		if (ds==null || !ds.containsKey(key)) return Collections.emptyList();
+		return Collections.singletonList((T)ds.get(key));
+	}
+
+	@Override
+	@SuppressWarnings("unchecked")
+	public void forEachMatch(ACell collection, Consumer<? super T> visitor) {
+		ADataStructure<?> ds=RT.ensureAssociative(collection);
+		if (ds!=null && ds.containsKey(key)) visitor.accept((T)ds.get(key));
 	}
 
 	@SuppressWarnings("unchecked")

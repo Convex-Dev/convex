@@ -3,17 +3,21 @@ package convex.core.lang.impl;
 import convex.core.cvm.AFn;
 import convex.core.data.ACell;
 import convex.core.data.IRefFunction;
+import convex.core.data.ISingleIndex;
 import convex.core.exceptions.InvalidDataException;
 import convex.core.lang.RT;
 
 /**
  * Abstract base wrapper class for data structure lookup functions.
  * 
- * Not a canonical object, essentially a wrapper for a data structure interpreted as a function
+ * A non-canonical wrapper for a data value interpreted as a function.
+ * As an index it takes one key and returns at most one match, including a
+ * stored nil. An invalid or absent key has no matches. Optional defaults
+ * and CVM errors belong to invocation alone.
  * 
  * @param <T> Type of function return value
  */
-public abstract class ADataFn<T extends ACell> extends AFn<T> {
+public abstract class ADataFn<T extends ACell> extends AFn<T> implements ISingleIndex<ACell,T> {
 
 	@Override
 	protected AFn<T> rebuildRefs(IRefFunction func) {

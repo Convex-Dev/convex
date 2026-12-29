@@ -1,5 +1,7 @@
 package convex.core.lang.impl;
 
+import java.util.function.Consumer;
+
 import convex.core.cvm.Context;
 import convex.core.data.ACell;
 import convex.core.data.ASet;
@@ -16,6 +18,18 @@ public class SetFn<T extends ACell> extends ADataFn<CVMBool> {
 
 	public static <T extends ACell> SetFn<T> wrap(ASet<T> m) {
 		return new SetFn<T>(m);
+	}
+
+	@Override
+	@SuppressWarnings("unchecked")
+	public Iterable<CVMBool> getMatches(ACell key) {
+		return set.getMatches((T)key);
+	}
+
+	@Override
+	@SuppressWarnings("unchecked")
+	public void forEachMatch(ACell key, Consumer<? super CVMBool> visitor) {
+		set.forEachMatch((T)key,visitor);
 	}
 
 	@Override

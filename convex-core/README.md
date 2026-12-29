@@ -77,6 +77,13 @@ Each structure keeps its own key semantics, including [Index key aliases](https:
 A missing key yields no matches. A stored nil yields one Java `null`.
 For sets, membership yields one `true` and absence yields no matches.
 
+The data functions returned by `RT.castFunction` for maps, sequences, sets
+and keywords also implement `ISingleIndex`. A keyword fixes the field and
+takes the collection as its key. For example, the index for `:name` matches
+`"Ada"` on `{:name "Ada"}`. These lookups need no CVM context. A missing
+or invalid key yields no matches. Invoking the function in the CVM retains
+its usual defaults and errors, as in [CAD005](https://docs.convex.world/docs/cad/cvmex).
+
 ### Visiting map differences
 
 `AMap.visitDifferences` compares two hash maps or two indexes. Supply a third

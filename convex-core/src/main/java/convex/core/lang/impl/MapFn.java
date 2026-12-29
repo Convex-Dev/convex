@@ -1,5 +1,7 @@
 package convex.core.lang.impl;
 
+import java.util.function.Consumer;
+
 import convex.core.cvm.Context;
 import convex.core.data.ACell;
 import convex.core.data.AMap;
@@ -15,6 +17,18 @@ public class MapFn<K extends ACell, T  extends ACell> extends ADataFn<T> {
 
 	public static <K extends ACell, T extends ACell> MapFn<K, T> wrap(AMap<K, T> m) {
 		return new MapFn<K, T>(m);
+	}
+
+	@Override
+	@SuppressWarnings("unchecked")
+	public Iterable<T> getMatches(ACell key) {
+		return map.getMatches((K)key);
+	}
+
+	@Override
+	@SuppressWarnings("unchecked")
+	public void forEachMatch(ACell key, Consumer<? super T> visitor) {
+		map.forEachMatch((K)key,visitor);
 	}
 
 	@SuppressWarnings({ "unchecked"})
