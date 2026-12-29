@@ -51,6 +51,7 @@ public final class ConcurrentReadsDemo {
 	private final int seconds = setting("seconds", 5, 1, 3600);
 	private final int warmup = setting("warmup", 5, 1, 3600);
 	private final boolean postgres = Boolean.getBoolean("demo.postgres");
+	private final boolean pgLogged = Boolean.getBoolean("demo.pgLogged");
 	private final DatabaseComponent db;
 	// All PostgreSQL workers need the same table, so a session-local temporary
 	// table won't do. Only drop a table we successfully created ourselves.
@@ -62,6 +63,7 @@ public final class ConcurrentReadsDemo {
 	private final String update = "UPDATE " + table + " SET amount = amount + 1 WHERE id >= ? AND id < ?";
 
 	private ConcurrentReadsDemo(DatabaseComponent db) {
+		if (pgLogged && !postgres) throw new IllegalArgumentException("demo.pgLogged requires demo.postgres=true");
 		this.db = db;
 	}
 
@@ -135,7 +137,8 @@ public final class ConcurrentReadsDemo {
 		System.out.printf("%s, %,d rows, %d readers, %d writers, %d s warmup, 4 x %d s measured%n",
 				postgres ? "PostgreSQL" : "Convex DB", ROWS, readers, writers, warmup, seconds);
 		try (var setup = connect(false); var s = setup.createStatement()) {
-			s.execute("CREATE " + (postgres ? "UNLOGGED " : "") + "TABLE " + table
+			if (postgres) printPostgresSettings(s);
+			s.execute("CREATE " + (postgres && !pgLogged ? "UNLOGGED " : "") + "TABLE " + table
 					+ " (id INTEGER PRIMARY KEY, bucket INTEGER, amount INTEGER, label VARCHAR(32))");
 			try {
 				populate(s);
@@ -156,6 +159,16 @@ public final class ConcurrentReadsDemo {
 			} finally {
 				if (postgres) s.execute("DROP TABLE " + table);
 			}
+		}
+	}
+
+	private void printPostgresSettings(Statement s) throws SQLException {
+		try (var settings = s.executeQuery("SELECT current_setting('server_version'), current_setting('fsync'), "
+				+ "current_setting('synchronous_commit'), current_setting('wal_writer_delay')")) {
+			settings.next();
+			System.out.printf("PostgreSQL %s, %s table, fsync=%s, synchronous_commit=%s, wal_writer_delay=%s%n",
+					settings.getString(1), pgLogged ? "logged" : "unlogged", settings.getString(2),
+					settings.getString(3), settings.getString(4));
 		}
 	}
 

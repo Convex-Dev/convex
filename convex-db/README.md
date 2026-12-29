@@ -582,9 +582,19 @@ remain in the temporary directory after exit.
 To compare with PostgreSQL, leave checkpoints off and set
 `CONVEX_DEMO_PG_URL` to the JDBC URL of a scratch database,
 supply `PGUSER` and `PGPASSWORD` if needed, and append
-`'-Ddemo.postgres=true'`. The demo creates a uniquely named unlogged
-table, then drops it on exit. The PostgreSQL timings include the client
-round trip. Convex runs in process. Neither mode forces each write to disk.
+`'-Ddemo.postgres=true'`. The demo creates a uniquely named table and
+drops it on exit. The default PostgreSQL table is unlogged and loses its
+contents on crash recovery. The PostgreSQL timings include the client
+round trip. Convex runs in process.
+
+For a logged table, also append `'-Ddemo.pgLogged=true'`. The demo prints
+the effective PostgreSQL settings and leaves them unchanged. To approximate
+the one-second Etch durability window, run a dedicated scratch server with
+`fsync=on`, `synchronous_commit=off` and `wal_writer_delay=333ms`.
+PostgreSQL can flush the write-ahead log sooner. Its documented
+[asynchronous commit](https://www.postgresql.org/docs/17/wal-async-commit.html)
+loss window is up to three times the writer delay. Etch persists a snapshot
+at each interval and writes since the last completed checkpoint are at risk.
 
 ### Other examples
 
