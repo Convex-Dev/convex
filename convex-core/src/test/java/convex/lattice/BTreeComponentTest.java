@@ -17,6 +17,7 @@ import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
+import convex.core.data.VectorComparator;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.cursor.ReadOnlyCursorException;
@@ -28,6 +29,28 @@ class BTreeComponentTest {
 	private static final AString A=Strings.create("Ada"), B=Strings.create("Ben");
 	private static final Comparator<AString> NAMES=Comparator.comparing(AString::toString,String.CASE_INSENSITIVE_ORDER);
 	private static final Comparator<CVMLong> IDS=Comparator.comparingLong(CVMLong::longValue);
+
+	@Test void compositeKeysIndexRepeatedNamesWithNilValues() throws Exception {
+		var order=VectorComparator.of(NAMES,IDS.reversed());
+		var index=new BTreeComponent<AVector<ACell>,ACell>(new Root<>(),order);
+		index.execute(draft -> {
+			draft.put(Vectors.of("Ada",12),null);
+			draft.put(Vectors.of("ADA",37),null);
+			draft.put(Vectors.of("Ben",12),null);
+		});
+		assertTrue(index.containsKey(Vectors.of("ada",12)));
+		assertFalse(index.containsKey(Vectors.of("ada")));
+		var ids=new ArrayList<ACell>();
+		VectorComparator.forEachPrefix(index.tree(),Vectors.of("ada"),(key,value)->{
+			assertNull(value);
+			ids.add(key.get(1));
+			index.remove(key);
+		});
+		assertIterableEquals(Vectors.of(37,12),ids);
+		assertEquals(1,index.size());
+		assertTrue(index.containsKey(Vectors.of("Ben",12)));
+		index.tree().validate();
+	}
 
 	@Test void lazyChildDistinguishesMissingKeysAndStoredNil() {
 		var root=new Root<Index<AString,ACell>>();

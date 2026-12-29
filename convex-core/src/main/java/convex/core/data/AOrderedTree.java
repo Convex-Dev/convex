@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import convex.core.exceptions.InvalidDataException;
 
@@ -58,6 +59,21 @@ public abstract class AOrderedTree<K extends ACell,V extends ACell>
 
 	/** Lower bound in 0..count(), including the insertion point for a missing key. */
 	public abstract long seek(K key);
+
+	/**
+	 * Size of an initial run of keys. The predicate must be true up to a
+	 * single boundary and false thereafter. Trees can descend by separator
+	 * instead of repeatedly looking up positions.
+	 */
+	protected long partitionPoint(Predicate<? super K> before) {
+		long lo=0, hi=count();
+		while (lo<hi) {
+			long mid=(lo+hi)>>>1;
+			if (before.test(entryAt(mid).getKey())) lo=mid+1;
+			else hi=mid;
+		}
+		return lo;
+	}
 
 	/** Returns the updated tree. Replacing a value retains the original key. */
 	public abstract AOrderedTree<K,V> assoc(K key,V value);

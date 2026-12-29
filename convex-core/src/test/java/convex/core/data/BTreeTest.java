@@ -294,13 +294,8 @@ class BTreeTest {
 		var c=Blob.createRandom(rng,32);
 		var value=Blob.createRandom(rng,32);
 		AVector<Blob> triple=Vectors.create(a,b,c);
-		Comparator<AVector<Blob>> order=(x,y)->{
-			for (int i=0;i<3;i++) {
-				int cmp=x.get(i).compareTo(y.get(i));
-				if (cmp!=0) return cmp;
-			}
-			return 0;
-		};
+		var bytes=Comparator.<Blob>naturalOrder();
+		var order=VectorComparator.of(bytes,bytes,bytes);
 		BTree<AVector<Blob>,Blob> tree=BTree.empty(order);
 		tree=tree.assoc(triple,value).assoc(Vectors.create(a,c,b),value);
 		var root=tree.getData();

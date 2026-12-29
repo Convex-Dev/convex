@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.IntFunction;
+import java.util.function.Predicate;
 
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
@@ -142,6 +143,27 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 			node=child(node,i);
 		}
 		return rank+slot(node,key);
+	}
+
+	@Override
+	protected long partitionPoint(Predicate<? super K> before) {
+		var node=root;
+		long rank=0;
+		while (true) {
+			boolean isLeaf=leaf(node);
+			var keys=isLeaf ? node : part(node,0);
+			int lo=0, hi=keys.size();
+			while (lo<hi) {
+				int mid=(lo+hi)>>>1;
+				K key=isLeaf ? item(pair(keys,mid),0) : item(keys,mid);
+				if (before.test(key)) lo=mid+1;
+				else hi=mid;
+			}
+			if (isLeaf || lo==0) return rank+lo;
+			// The last child whose minimum passes may only partly pass.
+			rank+=offset(node,lo-1);
+			node=child(node,lo-1);
+		}
 	}
 
 	@SuppressWarnings("unchecked")

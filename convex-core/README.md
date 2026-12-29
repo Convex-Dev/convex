@@ -187,6 +187,31 @@ For atomic writes over shared storage, bind a [`BTreeComponent`](docs/LATTICE_AP
 to a cursor holding the root. Use `tree()` to capture one immutable version
 for a series of reads.
 
+#### Composite keys
+
+Use `VectorComparator.of` to order each position independently. For example,
+an index on `[name row-id]` can hold several rows per name. The row ID makes
+each complete key unique and the value can be nil.
+
+```java
+var names = Comparator.comparing(AString::toString, String.CASE_INSENSITIVE_ORDER);
+var ids = Comparator.comparingLong(CVMLong::longValue).reversed();
+var order = VectorComparator.of(names, ids);
+var byName = new BTreeComponent<AVector<ACell>,ACell>(new Root<>(), order);
+byName.put(Vectors.of("Ada", 12), null);
+byName.put(Vectors.of("ADA", 37), null);
+VectorComparator.forEachPrefix(byName.tree(), Vectors.of("ada"),
+    (key, value) -> System.out.println(key.get(1))); // 37, then 12
+```
+
+An exact lookup treats the whole vector as one key. A shorter key sorts
+before its extensions. A prefix visit includes the shorter key if present,
+then its extensions in order. An empty prefix visits everything. Supply a
+comparator for each position, including its nil policy, and enforce any
+fixed key length in the application. Pass an immutable `BTree` directly or
+capture one with `tree()`. Two boundary searches and a traversal visit
+`m` matches among `n` entries in `O(log n + m)` for fixed-width keys.
+
 ### Key semantics and data functions
 
 Each structure keeps its own key semantics, including [Index key aliases](https://docs.convex.world/docs/cad/encoding).
