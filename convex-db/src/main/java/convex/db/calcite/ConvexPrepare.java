@@ -36,11 +36,14 @@ import org.apache.calcite.sql.util.SqlOperatorTables;
 import org.apache.calcite.sql.validate.SqlValidator;
 import org.apache.calcite.sql.validate.SqlValidatorException;
 import org.apache.calcite.sql2rel.SqlRexConvertletTable;
+import org.apache.calcite.tools.Program;
+import org.apache.calcite.tools.Programs;
 
 import convex.db.calcite.convention.ConvexRel;
 import convex.db.calcite.rel.ConvexExists;
 import convex.db.calcite.rel.ConvexIndexScan;
 import convex.db.calcite.rel.ConvexResultConverter;
+import convex.db.calcite.rules.RowMembership;
 
 /**
  * Calcite prepare implementation for Convex DB that installs a validator
@@ -159,6 +162,11 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 		protected RelRoot optimize(RelRoot root, List<Prepare.Materialization> materializations,
 				List<CalciteSchema.LatticeEntry> lattices) {
 			return root.rel == direct ? root : super.optimize(root, materializations, lattices);
+		}
+
+		@Override
+		protected Program getProgram() {
+			return Programs.sequence(RowMembership.PROGRAM, super.getProgram());
 		}
 
 		// Calcite already performed validation, type inference and SQL-to-rel conversion.

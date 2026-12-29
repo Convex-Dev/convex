@@ -92,6 +92,8 @@ No `ConvexTableScanRule` needed — `TranslatableTable.toRel()` creates `ConvexT
 
 `ConvexEnumerableJoinRule` replaces Calcite's `ENUMERABLE_JOIN_RULE`, which still serves joins whose inputs run in the Enumerable convention and is often cheapest for `EXISTS`. It hashes `DECIMAL` keys as doubles and then compares the exact values, because `BigDecimal.equals` tells 5 from 5.00.
 
+`RowMembership` runs before Calcite's standard program. It restates `(a, b) IN (SELECT x, y ...)` over nullable columns as one correlated subquery, because Calcite's own rewrite treats any NULL key as unknown even when another column differs. Tests that only need exact matches, such as a plain `WHERE ... IN`, keep Calcite's join.
+
 For data modification, the hook replaces Calcite's `ENUMERABLE_TABLE_MODIFICATION_RULE` with:
 
 - `ConvexTableModifyRule` — ConvexLogicalTableModify → ConvexTableModify
@@ -154,7 +156,8 @@ convex-db/src/main/java/convex/db/
 │   ├── rules/
 │   │   ├── ConvexRules.java              # Query converter rules
 │   │   ├── ConvexEnumerableJoinRule.java # Calcite's hash join, with DECIMAL keys by value
-│   │   └── ConvexToEnumerableConverterRule.java
+│   │   ├── ConvexToEnumerableConverterRule.java
+│   │   └── RowMembership.java            # Multi-column IN over nullable columns
 │   ├── eval/
 │   │   └── ConvexExpressionEvaluator.java  # RexNode → ACell evaluation
 │   └── pgcatalog/                        # pg_catalog tables for PostgreSQL clients

@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Support SQL `NOT IN` and other membership tests on any subquery column.
+- Support SQL `NOT IN` and other membership tests on any subquery column, and follow the SQL rules for `NULL` when testing several columns at once.
 - Compare whole-number SQL columns with decimals and doubles by value in every filter and join. ([SQL types](convex-db/docs/SQL-TYPES.md#calcite-type-system))
 
 ## [0.8.21] - 2026-12-28

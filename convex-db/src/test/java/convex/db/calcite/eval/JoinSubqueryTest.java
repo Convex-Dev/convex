@@ -4,8 +4,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.calcite.plan.RelOptPlanner;
@@ -437,6 +441,81 @@ class JoinSubqueryTest {
 			}
 			assertFalse(rs.next());
 		}
+	}
+
+	/** Whether two values are equal, or null if that is unknown. */
+	private static Boolean same(Integer a, Integer b) {
+		return a == null || b == null ? null : (Boolean) a.equals(b);
+	}
+
+	/** SQL's answer for whether a pair is in a list of pairs. */
+	private static Boolean contains(List<Integer[]> list, Integer[] pair) {
+		Boolean result = false;
+		for (Integer[] other : list) {
+			Boolean x = same(pair[0], other[0]), y = same(pair[1], other[1]);
+			if (Boolean.FALSE.equals(x) || Boolean.FALSE.equals(y)) continue;
+			if (x != null && y != null) return true;
+			result = null;
+		}
+		return result;
+	}
+
+	/** Every pair of NULL, 1 and 2 against every list of up to two such pairs. */
+	@Test
+	void testPairMembershipWithNulls() throws Exception {
+		Integer[] values = {null, 1, 2};
+		List<Integer[]> pairs = new ArrayList<>();
+		for (Integer x : values) for (Integer y : values) pairs.add(new Integer[] {x, y});
+		List<List<Integer[]>> lists = new ArrayList<>(List.of(List.of()));
+		for (int i = 0; i < pairs.size(); i++) {
+			lists.add(List.<Integer[]>of(pairs.get(i)));
+			for (int j = i; j < pairs.size(); j++) lists.add(List.of(pairs.get(i), pairs.get(j)));
+		}
+		ConvexColumnType integer = ConvexColumnType.of(ConvexType.INTEGER);
+		db.tables().createTable("item", new String[]{"id", "x", "y"}, new ConvexColumnType[] {integer, integer, integer});
+		db.tables().createTable("pick", new String[]{"id", "list", "x", "y"}, new ConvexColumnType[] {integer, integer, integer, integer});
+		for (int i = 0; i < pairs.size(); i++) db.tables().insert("item", (long) i, pairs.get(i)[0], pairs.get(i)[1]);
+		long id = 0;
+		for (int list = 0; list < lists.size(); list++) {
+			for (Integer[] pair : lists.get(list)) db.tables().insert("pick", id++, (long) list, pair[0], pair[1]);
+		}
+
+		String in = "(x, y) IN (SELECT x, y FROM pick WHERE list = ?)";
+		String notIn = "(x, y) NOT IN (SELECT x, y FROM pick WHERE list = ?";
+		try (var selected = conn.prepareStatement("SELECT " + in + " FROM item ORDER BY id");
+				var found = conn.prepareStatement("SELECT id FROM item WHERE " + in + " ORDER BY id");
+				var missing = conn.prepareStatement("SELECT id FROM item WHERE " + notIn + ") ORDER BY id");
+				var correlated = conn.prepareStatement("SELECT id FROM item WHERE " + notIn + " AND pick.id >= item.id - 100) ORDER BY id");
+				var either = conn.prepareStatement("SELECT id FROM item WHERE " + notIn + ") OR id < 0 ORDER BY id");
+				var delete = conn.prepareStatement("DELETE FROM item WHERE " + notIn + ")")) {
+			for (int list = 0; list < lists.size(); list++) {
+				List<Object> answers = new ArrayList<>(), in1 = new ArrayList<>(), out = new ArrayList<>();
+				for (int i = 0; i < pairs.size(); i++) {
+					Boolean answer = contains(lists.get(list), pairs.get(i));
+					answers.add(answer);
+					if (Boolean.TRUE.equals(answer)) in1.add((long) i);
+					if (Boolean.FALSE.equals(answer)) out.add((long) i);
+				}
+				String message = "list " + Arrays.deepToString(lists.get(list).toArray());
+				assertEquals(answers, column(selected, list), message);
+				assertEquals(in1, column(found, list), message);
+				for (var query : List.of(missing, correlated, either)) assertEquals(out, column(query, list), message);
+				conn.setAutoCommit(false);
+				delete.setInt(1, list);
+				assertEquals(out.size(), delete.executeUpdate(), message);
+				conn.rollback();
+				conn.setAutoCommit(true);
+			}
+		}
+	}
+
+	private static List<Object> column(PreparedStatement query, int parameter) throws Exception {
+		List<Object> result = new ArrayList<>();
+		query.setInt(1, parameter);
+		try (ResultSet rs = query.executeQuery()) {
+			while (rs.next()) result.add(rs.getObject(1));
+		}
+		return result;
 	}
 
 	/** A join on a column with NULLs: NULL = NULL is not true, so they match nothing. */
