@@ -121,7 +121,12 @@ none of these on the application's behalf, including on connection close.
 The writer grants no DDL privileges. A JDBC transaction on a custom view
 remains unsupported.
 
-Calcite calls `writer.apply(table, binding, changes)` once per statement,
+When the same object supplies the view and a `DatabaseWriter.Transactional`
+grant, Calcite calls `executeStatement` so the writer can evaluate the SQL
+input once on its own draft. The [pluggable catalogue](LATTICE-DB-ARCHITECTURE.md#pluggable-table-catalogue)
+uses this contract.
+
+For other writers Calcite calls `writer.apply(table, binding, changes)` once per statement,
 including when no rows matched. The immutable list holds complete typed CVM
 rows before and after each change. INSERT omits the before row and DELETE
 omits the after row. UPDATE includes every assigned column's zero-based
@@ -464,7 +469,9 @@ Each query execution takes one snapshot of each standard database mount
 on first access. Table scans, primary key lookups and virtual catalogue
 reads within that mount see the same version, even if a writer commits
 between scans. Reusing a prepared query takes a fresh snapshot on each
-execution. Separate mounts have independent snapshots.
+execution. Aliases of the same custom `DatabaseView` object share the result
+of `forQuery()`. Separate views have independent snapshots unless the
+application binds them to a common snapshot or draft.
 
 Within a manual transaction, reads of that database see its starting snapshot
 plus the transaction's own edits, including DDL. Concurrent writers can make

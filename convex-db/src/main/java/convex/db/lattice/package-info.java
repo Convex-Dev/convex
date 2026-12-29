@@ -6,6 +6,8 @@
  *
  * <p>Key classes:
  * <ul>
+ *   <li>{@link convex.db.lattice.DatabaseComponent} - Application-owned catalogue of pluggable tables</li>
+ *   <li>{@link convex.db.lattice.TableProvider} - Table format and native operations within a catalogue</li>
  *   <li>{@link convex.db.lattice.SQLDatabase} - Database instance with signing, replication and its merge policy</li>
  *   <li>{@link convex.db.lattice.SQLSchema} - Table store: table operations</li>
  *   <li>{@link convex.db.lattice.SQLTable} - Table entry (schema + rows)</li>
@@ -13,7 +15,7 @@
  *   <li>{@link convex.db.lattice.RowLWW} - The per-row last-write-wins merge policy</li>
  * </ul>
  *
- * <p>How a database merges is a policy supplied by whatever constructs it, with no
+ * <p>How a standard SQLDatabase merges is a policy supplied by whatever constructs it, with no
  * default. The database is the unit of merging: incoming merges, path delivery, fork
  * publication and replica merges all go through its policy, and the table store and
  * tables are live views with no merge of their own. {@link convex.db.ConvexDB} merges

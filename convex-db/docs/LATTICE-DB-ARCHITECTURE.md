@@ -160,6 +160,62 @@ predicate, skips the offset and returns false once the page is full.
 leave the page short when the filter rejects some. If the path or order is unavailable
 on the execution snapshot, return false before the first visit.
 
+## Pluggable table catalogue
+
+`DatabaseComponent` in `convex.db.lattice` is an experimental database
+for self-contained tables that share one commit boundary. It can stand
+alone or bind to a cursor inside an application's state. The application
+controls persistence and publication. The existing signed
+[CAD 039 database](https://docs.convex.world/docs/cad/convex_sql) has a
+separate storage format and merge policy.
+
+```java
+var db = DatabaseComponent.create();
+var columns = new String[] {"ID", "LABEL"};
+var types = new ConvexColumnType[] {
+    ConvexColumnType.of(ConvexType.INTEGER), ConvexColumnType.varchar(64)
+};
+db.execute(draft -> {
+    draft.createTable("ITEMS", columns, types);
+    draft.createTable("ORDERS", columns, types);
+    draft.edit("ITEMS", BTreeTableProvider.INSTANCE,
+        table -> table.insert(Vectors.of(1, "red")));
+});
+try (var c = ConvexDriver.connectView("SHOP", db, db, db);
+     var s = c.createStatement()) {
+    s.execute("CREATE INDEX by_label ON items (label)");
+    s.executeUpdate("INSERT INTO orders SELECT * FROM items");
+}
+```
+
+Create and drop tables with the component's Java API. The B-tree default
+uses the first column as a non-null primary key and derives its order from
+the declared type. The three mount arguments after the name grant reads,
+statement writes and index DDL respectively. Use `connectView("SHOP", db)`
+for reads alone. A SELECT pins the entire catalogue once. Each SQL statement
+that edits rows evaluates its input on a snapshot of its own database draft.
+For a transaction across several statements, mount a `db.fork()` for all
+three grants, then call `sync()` on success or discard the fork on failure.
+Concurrent changes on both sides cause a conflict. Retry the whole decision
+on a fresh fork. Persist the enclosing value after publication.
+
+To add a storage format, implement `TableProvider<S,T>` where `S` is the state
+cell and `T` is the native table handle. Pass the provider to
+`DatabaseComponent.create(provider)` or to the cursor constructor, then call
+`db.createTable(name, provider, definition)`. Supply the same versioned
+format identifiers when reopening a trusted catalogue. Each name maps to
+`[type, definition, state]`. Unknown types fail on opening that table.
+Providers receive cursors for both definition and state. They expose a
+`TableView`, choose their own key shape and can opt into SQL writes and
+index operations. Index names must be discoverable from stored table data
+so the database can enforce schema-wide names after reopening.
+See [DatabaseComponentTest](../src/test/java/convex/db/lattice/DatabaseComponentTest.java)
+for a second format with a composite key.
+
+If one logical table spans multiple owners or a transaction includes
+other schemas, an independent [database view](JDBC.md#custom-database-views)
+can expose the application's own snapshot and authority checks directly.
+
 ## Experimental B-tree table
 
 `BTreeTable` is a custom lattice component for applications that supply their

@@ -3,9 +3,11 @@ package convex.db.calcite;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 
 import convex.core.data.ACell;
 import convex.core.data.AVector;
+import convex.db.lattice.DatabaseView;
 import convex.db.lattice.TableView;
 
 /**
@@ -15,6 +17,16 @@ import convex.db.lattice.TableView;
  */
 @FunctionalInterface
 public interface DatabaseWriter {
+
+	/**
+	 * A database that can evaluate an entire statement on a private draft.
+	 * Used only when this exact object supplies both the view and the write
+	 * grant. Evaluate once on the draft and commit the result atomically.
+	 */
+	interface Transactional extends DatabaseWriter, DatabaseView {
+		long executeStatement(String table, TableView.Binding binding,
+				Function<DatabaseView, StatementChanges> evaluate) throws SQLException;
+	}
 
 	enum Operation { INSERT, UPDATE, DELETE }
 

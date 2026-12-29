@@ -64,15 +64,8 @@ public final class BTreeDatabaseView implements DatabaseView, DatabaseWriter, In
 			List<Column> columns, boolean unique, boolean ifNotExists) throws SQLException {
 		var target = tables.get(table);
 		if (target == null || !binding.equals(target.view().getBinding())) throw new StalePlanException(table);
-		var names = Arrays.asList(binding.columnNames());
-		var orders = new ArrayList<BTreeTable.Order>();
-		for (var column : columns) {
-			int ordinal = names.indexOf(column.name());
-			if (ordinal < 0) throw new SQLException("Unknown column " + column.name(), "42703");
-			orders.add(new BTreeTable.Order(ordinal, column.descending()));
-		}
 		try {
-			if ((owner(name) != null || !target.createIndex(name, unique, orders)) && !ifNotExists) {
+			if ((owner(name) != null || !createIndex(target, name, columns, unique)) && !ifNotExists) {
 				throw new SQLException("Index already exists: " + name, "42P07");
 			}
 		} catch (DuplicateKeyException constraint) {
@@ -82,6 +75,18 @@ public final class BTreeDatabaseView implements DatabaseView, DatabaseWriter, In
 		} catch (MergeConflictException conflict) {
 			throw new SQLTransactionRollbackException("Concurrent index change", "40001", conflict);
 		}
+	}
+
+	/** Apply resolved SQL columns to a B-tree table on the caller's draft. */
+	public static boolean createIndex(BTreeTable target, String name, List<Column> columns, boolean unique) throws SQLException {
+		var names = Arrays.asList(target.view().getBinding().columnNames());
+		var orders = new ArrayList<BTreeTable.Order>();
+		for (var column : columns) {
+			int ordinal = names.indexOf(column.name());
+			if (ordinal < 0) throw new SQLException("Unknown column " + column.name(), "42703");
+			orders.add(new BTreeTable.Order(ordinal, column.descending()));
+		}
+		return target.createIndex(name, unique, orders);
 	}
 
 	@Override public synchronized void dropIndex(String name, boolean ifExists) throws SQLException {
@@ -100,6 +105,11 @@ public final class BTreeDatabaseView implements DatabaseView, DatabaseWriter, In
 	@Override public long apply(String name, TableView.Binding binding, StatementChanges changes) throws SQLException {
 		var table = tables.get(name);
 		if (table == null) throw new StalePlanException(name);
+		return apply(table, name, binding, changes);
+	}
+
+	/** Apply one SQL statement to a B-tree table, including a private database draft. */
+	public static long apply(BTreeTable table, String name, TableView.Binding binding, StatementChanges changes) throws SQLException {
 		try {
 			return table.exclusive().transact(draft -> {
 				var original = draft.view();

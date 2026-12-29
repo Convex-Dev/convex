@@ -1,5 +1,7 @@
 package convex.db.calcite;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -12,6 +14,7 @@ import org.apache.calcite.schema.SchemaFactory;
 import org.apache.calcite.schema.SchemaPlus;
 
 import convex.db.ConvexDB;
+import convex.db.lattice.DatabaseView;
 import convex.db.lattice.SQLDatabase;
 
 /**
@@ -55,6 +58,9 @@ public class ConvexSchemaFactory implements SchemaFactory {
 	static final class QueryContext implements DelegatingContext {
 		private final DataContext source;
 		private final Map<String, ConvexSchema> schemas = new ConcurrentHashMap<>();
+		// Aliases of one application view share a read. Separate providers
+		// may be value-equal while granting different access.
+		private final Map<DatabaseView, DatabaseView> reads = Collections.synchronizedMap(new IdentityHashMap<>(2));
 		Map<String, Object> internal = Map.of();
 		boolean canReplan;
 
@@ -69,7 +75,7 @@ public class ConvexSchemaFactory implements SchemaFactory {
 				ConvexSchema mount = executingSchema(source, key);
 				SQLDatabase db = mount.getDatabase();
 				if (db != null) return new ConvexSchema(db.snapshot(), key);
-				var read = mount.getView().forQuery();
+				var read = reads.computeIfAbsent(mount.getView(), DatabaseView::forQuery);
 				return read == mount.getView() ? mount : new ConvexSchema(read, key);
 			});
 		}

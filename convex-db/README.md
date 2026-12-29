@@ -108,6 +108,10 @@ pstmt.setDouble(3, 19.99);
 pstmt.executeUpdate();
 ```
 
+For an application-owned database with a shared snapshot across tables,
+see [Pluggable table catalogue](docs/LATTICE-DB-ARCHITECTURE.md#pluggable-table-catalogue).
+It provides a B-tree default and accepts additional table formats.
+
 ### Supported SQL
 
 Convex DB supports standard SQL via Apache Calcite:

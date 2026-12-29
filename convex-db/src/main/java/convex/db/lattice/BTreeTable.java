@@ -220,20 +220,23 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			var part = (AVector<?>) spec.get(i);
 			int ordinal = Math.toIntExact(((AInteger) part.get(0)).longValue());
 			String type = definition.types[Objects.checkIndex(ordinal, definition.types.length)].typeName();
-			Comparator<ACell> order = switch (type) {
-				case "BIGINT", "INTEGER", "DATE", "TIMESTAMP" -> (a, b) -> ((AInteger) a).compareTo((AInteger) b);
-				case "CHAR", "VARCHAR" -> Comparator.comparing(ACell::toString);
-				case "BOOLEAN" -> (a, b) -> ((CVMBool) a).compareTo((CVMBool) b);
-				case "BLOB", "VARBINARY" -> (a, b) -> ((ABlob) a).compareTo((ABlob) b);
-				default -> throw new UnsupportedOperationException("No stored index order for " + type);
-			};
-			order = Comparator.nullsLast(order);
+			var order = Comparator.nullsLast(sqlOrder(type));
 			boolean descending = CVMBool.TRUE.equals(part.get(1));
 			columns.add(new Column(ordinal, descending ? order.reversed() : order));
 			ordering.add(new Order(ordinal, descending));
 		}
 		var index = new Index(name.toString(), CVMBool.TRUE.equals(spec.get(0)), columns);
 		return new Secondary(index, name, index.order(definition.primary), List.copyOf(ordering));
+	}
+
+	static Comparator<ACell> sqlOrder(String type) {
+		return switch (type) {
+			case "BIGINT", "INTEGER", "DATE", "TIMESTAMP" -> (a, b) -> ((AInteger) a).compareTo((AInteger) b);
+			case "CHAR", "VARCHAR" -> Comparator.comparing(ACell::toString);
+			case "BOOLEAN" -> (a, b) -> ((CVMBool) a).compareTo((CVMBool) b);
+			case "BLOB", "VARBINARY" -> (a, b) -> ((ABlob) a).compareTo((ABlob) b);
+			default -> throw new UnsupportedOperationException("No stored index order for " + type);
+		};
 	}
 
 	/** Builds a complete index on the current rows. Returns false if the name is taken. */

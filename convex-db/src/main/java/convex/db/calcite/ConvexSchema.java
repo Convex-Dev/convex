@@ -92,6 +92,9 @@ public class ConvexSchema extends AbstractSchema {
 					draft -> evaluate.apply(new ConvexSchema(draft, name)));
 		}
 		if (writer == null) throw new SQLException("Database binding is read-only", "25006");
+		if (writer == view && writer instanceof DatabaseWriter.Transactional transactional) {
+			return transactional.executeStatement(table, binding, draft -> evaluate.apply(new ConvexSchema(draft, name)));
+		}
 		var changes = evaluate.apply(this);
 		getConvexTable(table).boundTable(binding);
 		return writer.apply(table, binding, changes);
