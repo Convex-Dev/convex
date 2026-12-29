@@ -189,7 +189,12 @@ for a series of reads.
 
 #### Composite keys
 
-Use `VectorComparator.of` to order each position independently. For example,
+Use `VectorComparator.of` to order each position independently. It works
+with Java's `List.sort` and other APIs that accept a `Comparator`. Calling
+`order.comparePrefix(vector, prefix)` returns zero for a matching prefix,
+even when the vector has more elements.
+
+`OrderedTrees` uses that comparison to search an ordered tree. For example,
 an index on `[name row-id]` can hold several rows per name. The row ID makes
 each complete key unique and the value can be nil.
 
@@ -202,9 +207,9 @@ byName.put(Vectors.of("Ada", 12), null);
 byName.put(Vectors.of("ADA", 37), null);
 var tree = byName.tree();
 var prefix = Vectors.of("ada");
-long position = VectorComparator.seekPrefix(tree, prefix); // 0
-var first = VectorComparator.firstEntryWithPrefix(tree, prefix); // [["ADA" 37] nil]
-VectorComparator.forEachPrefix(tree, prefix,
+long position = OrderedTrees.seekPrefix(tree, prefix); // 0
+var first = OrderedTrees.firstEntryWithPrefix(tree, prefix); // [["ADA" 37] nil]
+OrderedTrees.forEachPrefix(tree, prefix,
     (key, value) -> System.out.println(key.get(1))); // 37, then 12
 ```
 

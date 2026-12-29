@@ -16,6 +16,7 @@ import convex.core.data.BTree;
 import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Maps;
+import convex.core.data.OrderedTrees;
 import convex.core.data.Strings;
 import convex.core.data.VectorComparator;
 import convex.core.data.Vectors;
@@ -41,12 +42,12 @@ class BTreeComponentTest {
 		assertTrue(index.containsKey(Vectors.of("ada",12)));
 		assertFalse(index.containsKey(Vectors.of("ada")));
 		var snapshot=index.tree();
-		assertEquals(2,VectorComparator.seekPrefix(snapshot,Vectors.of("Ben")));
-		var first=VectorComparator.firstEntryWithPrefix(snapshot,Vectors.of("ada"));
+		assertEquals(2,OrderedTrees.seekPrefix(snapshot,Vectors.of("Ben")));
+		var first=OrderedTrees.firstEntryWithPrefix(snapshot,Vectors.of("ada"));
 		assertEquals(Vectors.of("ADA",37),first.getKey());
 		assertNull(first.getValue());
 		var ids=new ArrayList<ACell>();
-		VectorComparator.forEachPrefix(index.tree(),Vectors.of("ada"),(key,value)->{
+		OrderedTrees.forEachPrefix(index.tree(),Vectors.of("ada"),(key,value)->{
 			assertNull(value);
 			ids.add(key.get(1));
 			index.remove(key);
