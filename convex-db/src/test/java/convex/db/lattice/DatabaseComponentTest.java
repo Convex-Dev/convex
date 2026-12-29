@@ -2,15 +2,19 @@ package convex.db.lattice;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.File;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.apache.calcite.jdbc.CalciteConnection;
 import org.junit.jupiter.api.Test;
 
+import convex.core.crypto.AKeyPair;
 import convex.core.cvm.CVMEncoder;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
@@ -18,6 +22,7 @@ import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Format;
 import convex.core.data.Maps;
+import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
@@ -31,12 +36,17 @@ import convex.db.calcite.DatabaseWriter.StatementChanges;
 import convex.db.calcite.IndexDdl;
 import convex.db.calcite.StalePlanException;
 import convex.db.jdbc.ConvexDriver;
+import convex.etch.EtchStore;
+import convex.lattice.LatticeHost;
 import convex.lattice.MergeConflictException;
 import convex.lattice.MapComponent;
+import convex.lattice.PayloadMerge;
+import convex.lattice.SignedWrapper;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
+import convex.lattice.generic.SignedLattice;
 
 class DatabaseComponentTest {
 	private static final BTreeTableProvider TREE = BTreeTableProvider.INSTANCE;
@@ -51,6 +61,109 @@ class DatabaseComponentTest {
 		var bytes = Format.encodeMultiCell(db.value(), true);
 		AHashMap<AString, AVector<ACell>> decoded = RT.ensureHashMap(CVMEncoder.INSTANCE.decodeMultiCell(bytes));
 		return new DatabaseComponent(Cursors.root(decoded), providers);
+	}
+
+	@Test void typedWatchesObserveWholePublishedTransactionsEvenAtLazyLocations() {
+		var slots = new Slots();
+		var parent = new MapComponent<AString, ACell>(new Root<>()) {
+			DatabaseComponent database() { return new DatabaseComponent(entry(Strings.create("db")), slots); }
+		};
+		var db = parent.database();
+		var before = new ArrayList<DatabaseComponent>();
+		var after = new ArrayList<DatabaseComponent>();
+		try (var watch = db.getWatcher().watch((old, next) -> {
+			before.add(old);
+			after.add(next);
+		})) {
+			assertFalse(db.exists());
+			var draft = db.fork();
+			add(draft, "ITEMS");
+			draft.createTable("SLOTS", slots, null);
+			draft.edit("ITEMS", TREE, table -> table.insert(Vectors.of(1, "red")));
+			assertTrue(after.isEmpty());
+			draft.sync();
+			assertEquals(1, after.size());
+			assertFalse(before.getFirst().exists());
+			assertEquals(Key.INSTANCE, after.getFirst().getTableView("SLOTS").getBinding());
+			assertThrows(ReadOnlyCursorException.class, () -> after.getFirst().dropTable("ITEMS"));
+			assertThrows(DuplicateKeyException.class, () -> db.edit("ITEMS", TREE, t -> t.insert(Vectors.of(1, "duplicate"))));
+			db.edit("ITEMS", TREE, table -> table.put(Vectors.of(1, "red")));
+			assertEquals(1, after.size());
+			var previous = db.transactTable("ITEMS", TREE, table -> table.put(Vectors.of(1, "blue")));
+			assertEquals(Vectors.of(1, "red"), previous);
+			assertEquals(2, after.size());
+			assertEquals(after.getFirst().value(), before.getLast().value());
+		}
+		db.dropTable("ITEMS");
+		assertEquals(2, after.size());
+		assertEquals(Vectors.of(1, "blue"), ((TableView.Keyed) after.getLast().getTableView("ITEMS")).selectByKey(CVMLong.ONE));
+	}
+
+	@Test void nestedDatabasePersistsWithoutPublishingItsParentAndReopensFromEtch() throws Exception {
+		File file;
+		AHashMap<AString, ACell> initial = Maps.of("db", null, "sibling", 0);
+		var location = Strings.create("db");
+		var sibling = Strings.create("sibling");
+		try (var store = EtchStore.createTemp("catalogue"); var host = LatticeHost.open(initial, store)) {
+			file = store.getFile();
+			var parent = new MapComponent<AString, ACell>(host.cursor().fork()) {
+				DatabaseComponent database() { return new DatabaseComponent(entry(location)); }
+			};
+			var db = parent.database();
+			var fork = db.fork();
+			add(fork, "ITEMS");
+			fork.edit("ITEMS", TREE, table -> {
+				for (int i = 0; i < 128; i++) table.insert(Vectors.of(i, "label-" + i));
+				table.createIndex("labels", true, List.of(new BTreeTable.Order(1, false)));
+			});
+			parent.put(sibling, CVMLong.ONE);
+			assertEquals(fork.value(), fork.persist(host::persist));
+			assertNull(db.value());
+			fork.sync();
+			db.sync();
+			assertEquals(CVMLong.ONE, parent.get().get(sibling));
+			assertEquals(initial, host.cursor().get());
+			assertEquals(db.value(), db.persist(host::persist));
+			assertEquals(initial, host.checkpoint());
+			parent.sync();
+		}
+		try (var store = EtchStore.create(file); var host = LatticeHost.open(initial, store)) {
+			var db = new DatabaseComponent(host.cursor().path(location));
+			assertEquals(CVMLong.ONE, host.cursor().get().get(sibling));
+			var items = (BTreeTable.View) db.getTableView("ITEMS");
+			assertEquals(128, items.getRowCount());
+			assertEquals(128, items.secondary("labels").count());
+			assertEquals(Vectors.of(42, "label-42"), items.selectByKey(CVMLong.create(42)));
+			assertThrows(DuplicateKeyException.class, () -> db.edit("ITEMS", TREE, t -> t.insert(Vectors.of(300, "label-42"))));
+		}
+	}
+
+	@Test void onlyEnclosingSignedWrapperSignsOrPublishesTheDatabase() {
+		var key = AKeyPair.createSeeded(1234);
+		var signatures = new AtomicInteger();
+		var destination = new Root<SignedData<AHashMap<AString, AVector<ACell>>>>();
+		var payload = PayloadMerge.<AHashMap<AString, AVector<ACell>>>of(
+				value -> value != null && value.containsKey(Strings.create("ITEMS")),
+				(own, incoming) -> fail("Unexpected incoming delivery"));
+		var rule = SignedLattice.create(payload).withOwner(key.getAccountKey());
+		var signed = new SignedWrapper<>(rule, destination, value -> {
+			signatures.incrementAndGet();
+			return key.signData(value);
+		}, DatabaseComponent::new);
+		var db = signed.component();
+		add(db, "ITEMS");
+		var fork = db.fork();
+		fork.edit("ITEMS", TREE, t -> t.insert(Vectors.of(1, "unsigned")));
+		fork.sync();
+		db.sync();
+		assertEquals(0, signatures.get());
+		assertNull(destination.get());
+		assertThrows(UnsupportedOperationException.class, () -> db.merge(db.value()));
+		assertThrows(UnsupportedOperationException.class, () -> db.mergeAt(null, Strings.create("ITEMS")));
+		signed.sync();
+		assertEquals(1, signatures.get());
+		assertTrue(rule.checkForeign(destination.get()));
+		assertEquals(db.value(), destination.get().getValue());
 	}
 
 	@Test void composedStorageAndRollbackAcrossTables() {
@@ -88,6 +201,26 @@ class DatabaseComponentTest {
 		assertThrows(MergeConflictException.class, stale::sync);
 		assertNull(db.getTableView("THREE"));
 		assertEquals(CVMLong.create(42), parent.get().get(Strings.create("sibling")));
+	}
+
+	@Test void optimisticRetryRecomputesTheResultAndAllTableEditsOnFreshState() {
+		var db = DatabaseComponent.create();
+		add(db, "ITEMS");
+		add(db, "SUMMARY");
+		var attempts = new AtomicInteger();
+		long count = db.transact(draft -> {
+			long observed = draft.getTableView("ITEMS").getRowCount();
+			if (attempts.incrementAndGet() == 1) {
+				db.edit("ITEMS", TREE, table -> table.insert(Vectors.of(1, "concurrent")));
+			}
+			draft.edit("SUMMARY", TREE, table -> table.insert(Vectors.of(observed, "count")));
+			return observed;
+		});
+		assertEquals(2, attempts.get());
+		assertEquals(1, count);
+		var summary = (TableView.Keyed) db.getTableView("SUMMARY");
+		assertEquals(1, summary.getRowCount());
+		assertEquals(Vectors.of(1, "count"), summary.selectByKey(CVMLong.ONE));
 	}
 
 	@Test void lazyCatalogueAndStatementConflictDoNotReplayComputedRows() {

@@ -216,6 +216,37 @@ If one logical table spans multiple owners or a transaction includes
 other schemas, an independent [database view](JDBC.md#custom-database-views)
 can expose the application's own snapshot and authority checks directly.
 
+### Embedding the database
+
+A parent map component can expose a database at a lazy entry without
+creating storage when a reader opens it. Bind the child directly to the
+parent's working location, including on each transaction draft.
+
+```java
+DatabaseComponent database() {
+    return new DatabaseComponent(entry(Strings.create("db")));
+}
+```
+
+Use `edit` for native table operations or `transactTable` when the caller
+needs a result, such as the previous row returned by `BTreeTable.put`.
+For decisions spanning tables, use `db.transact` and read and edit only
+through the supplied draft. The callback may run again after a conflict.
+`db.exclusive().transact` runs at most once. A watch registered through
+`db.getWatcher().watch(...)` receives fixed before and after database
+snapshots with the same providers.
+
+Under [CAD 035](https://docs.convex.world/docs/cad/cursors) and
+[CAD 045](https://docs.convex.world/docs/cad/lattice_apps), a database
+fork publishes only to its immediate destination. A database on a parent
+entry leaves publication of the parent to its owner. For signed drafts,
+pass `DatabaseComponent::new` as the child factory to a `SignedWrapper`.
+The wrapper owns signing and publication. The database refuses incoming
+`merge` and `mergeAt` deliveries. Applications accepting remote values
+must supply their own admission and reconciliation policies.
+`db.persist(host::persist)` stores the working cells independently of
+publication. Checkpoint the enclosing host to retain its published root.
+
 ## Experimental B-tree table
 
 `BTreeTable` is a custom lattice component for applications that supply their

@@ -27,6 +27,7 @@ import convex.db.calcite.StalePlanException;
 import convex.lattice.AMapComponent;
 import convex.lattice.MergeConflictException;
 import convex.lattice.TransactionalComponent;
+import convex.lattice.Watcher;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.DefaultCursor;
@@ -87,6 +88,9 @@ public final class DatabaseComponent extends AMapComponent<AString, AVector<ACel
 	@Override public DatabaseComponent fork() { return rebind(storage.fork()); }
 	@Override public DatabaseComponent snapshot() { return rebind(storage.snapshot()); }
 	@Override public DatabaseComponent forQuery() { return snapshot(); }
+
+	/** Observe committed changes as fixed database snapshots with this binding's providers. */
+	@Override public Watcher<DatabaseComponent> getWatcher() { return Watcher.create(storage, this::rebind); }
 
 	/** A lazy parent can supply an absent catalogue. Only a changed attempt creates it. */
 	@Override public <R> R runTransaction(boolean exclusive, Function<? super DatabaseComponent, ? extends R> action) {
@@ -165,15 +169,31 @@ public final class DatabaseComponent extends AMapComponent<AString, AVector<ACel
 
 	/** Run native table operations on one private draft. Retained handles cannot edit the published database. */
 	public <T> void edit(String name, TableProvider<?, T> provider, Consumer<? super T> action) {
+		Objects.requireNonNull(action);
+		transactTable(name, provider, table -> {
+			action.accept(table);
+			return null;
+		});
+	}
+
+	/**
+	 * Run a native operation and return its result after a successful commit.
+	 * The database claims its working storage and invokes the operation at most
+	 * once. An enclosing optimistic transaction can repeat the entire decision.
+	 * Use the handle only during this call. On a fork the result stays local.
+	 */
+	public <T, R> R transactTable(String name, TableProvider<?, T> provider, Function<? super T, ? extends R> action) {
+		Objects.requireNonNull(action);
 		var key = Strings.create(name);
-		exclusive().execute(db -> {
+		return exclusive().transact(db -> {
 			var record = db.get(key);
 			if (record == null || db.provider(record) != provider) throw new IllegalArgumentException("Missing or incompatible table " + name);
 			var target = open(provider, db.entry(key));
 			var previous = Set.copyOf(target.indexNames());
-			action.accept(target.table);
+			R result = action.apply(target.table);
 			var names = db.read(db.get(key)).indexNames();
 			if (!previous.containsAll(names)) db.checkNames(name, names);
+			return result;
 		});
 	}
 
