@@ -2,11 +2,14 @@ package convex.db.lattice;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
@@ -21,7 +24,10 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
+import convex.db.calcite.BTreeDatabaseView;
 import convex.db.jdbc.ConvexDriver;
+import convex.db.lattice.BTreeTable.Column;
+import convex.db.lattice.BTreeTable.Index;
 import convex.lattice.MapComponent;
 import convex.lattice.MergeConflictException;
 import convex.lattice.cursor.Cursors;
@@ -43,13 +49,18 @@ class BTreeTableTest {
 	private static final Comparator<AString> LABELS = Comparator.nullsLast(
 			Comparator.comparing(AString::toString, String.CASE_INSENSITIVE_ORDER));
 
+	private static final Index LABEL = new Index("label", new Column(1, LABELS));
+	private static final Column PRICE = new Column(2, Comparator.nullsLast(IDS));
+	private static final Index BY_PRICE = new Index("price", PRICE);
+	private static final Index BOTH = new Index("both", new Column(1, LABELS), PRICE);
+
 	private static BTreeTable table() {
-		return new BTreeTable(new Root<>(), Items.INSTANCE, IDS, 1, LABELS);
+		return new BTreeTable(new Root<>(), Items.INSTANCE, IDS, LABEL, BY_PRICE, BOTH);
 	}
 
 	private static List<AVector<ACell>> matches(BTreeTable.View view, String label) {
 		var rows = new ArrayList<AVector<ACell>>();
-		view.forEachMatch(label == null ? null : Strings.create(label), rows::add);
+		view.forEachMatch("label", Vectors.of(label), rows::add);
 		return rows;
 	}
 
@@ -66,7 +77,9 @@ class BTreeTableTest {
 		assertEquals(List.of(first, second), matches(before, "red"));
 		assertEquals(first, before.selectByKey(CVMLong.ONE));
 		assertEquals(first, table.put(Vectors.of(1, "Red", 5)));
-		assertSame(before.secondary().getData(), table.view().secondary().getData());
+		assertSame(before.secondary("label").getData(), table.view().secondary("label").getData());
+		assertNotSame(before.secondary("price").getData(), table.view().secondary("price").getData());
+		assertNotSame(before.secondary("both").getData(), table.view().secondary("both").getData());
 		var changed = Vectors.of(1, "blue", 6);
 		table.put(changed);
 		assertEquals(List.of(second), matches(table.view(), "red"));
@@ -86,7 +99,7 @@ class BTreeTableTest {
 			}
 			return a.toString().compareTo(b.toString());
 		};
-		var table = new BTreeTable(new Root<>(), Items.INSTANCE, IDS, 1, rejecting);
+		var table = new BTreeTable(new Root<>(), Items.INSTANCE, IDS, BY_PRICE, new Index("label", new Column(1, rejecting)));
 		var row = Vectors.of(1, "old", 4);
 		table.insert(row);
 		var original = table.value();
@@ -104,7 +117,7 @@ class BTreeTableTest {
 	}
 
 	@Test void comparatorAliasesCannotReplaceADifferentPrimaryKey() {
-		var table = new BTreeTable(new Root<>(), Items.INSTANCE, (a, b) -> 0, 1, LABELS);
+		var table = new BTreeTable(new Root<>(), Items.INSTANCE, (a, b) -> 0, LABEL);
 		table.insert(Vectors.of(1, "one", 0));
 		assertNull(table.view().selectByKey(CVMLong.TWO));
 		assertFalse(table.deleteByKey(CVMLong.TWO));
@@ -124,7 +137,7 @@ class BTreeTableTest {
 		table.deleteByKey(CVMLong.ONE);
 		assertThrows(MergeConflictException.class, fork::sync);
 		assertEquals(0, table.view().getRowCount());
-		assertEquals(0, table.view().secondary().count());
+		assertEquals(0, table.view().secondary("label").count());
 	}
 
 	@Test void missingChildIsCreatedOnlyOnAChangedCommit() {
@@ -166,9 +179,15 @@ class BTreeTableTest {
 		AVector<ACell> decoded = RT.ensureVector(CVMEncoder.INSTANCE.decodeMultiCell(encoded));
 		var view = table.rebind(Cursors.root(decoded)).view();
 		view.primary().validate();
-		view.secondary().validate();
 		assertEquals(expected.size(), view.getRowCount());
-		assertEquals(expected.size(), view.secondary().count());
+		for (var name : List.of("label", "price", "both")) {
+			view.secondary(name).validate();
+			assertEquals(expected.size(), view.secondary(name).count());
+		}
+		for (var row : expected.values()) {
+			assertNotNull(view.secondary("price").getEntry(Vectors.create(row.get(2), row.get(0))));
+			assertNotNull(view.secondary("both").getEntry(Vectors.create(row.get(1), row.get(2), row.get(0))));
+		}
 		var scanned = new ArrayList<AVector<ACell>>();
 		view.forEachRow(scanned::add);
 		assertIterableEquals(expected.values(), scanned);
@@ -210,6 +229,103 @@ class BTreeTableTest {
 				assertTrue(result.next());
 				assertEquals(2, result.getLong(1));
 				assertFalse(result.next());
+			}
+		}
+	}
+
+	@Test void optionalIndexesAndInvalidDefinitions() {
+		var table = new BTreeTable(new Root<>(), Items.INSTANCE, IDS);
+		table.insert(Vectors.of(1, "a", 7));
+		assertFalse(table.view().tryCandidates(Map.of(1, Strings.create("a")), row -> fail()));
+		assertThrows(IllegalArgumentException.class, () -> table.view().secondary("unknown"));
+		assertThrows(IllegalArgumentException.class, () -> new BTreeTable(new Root<>(), Items.INSTANCE, IDS, LABEL, LABEL));
+		assertThrows(IllegalArgumentException.class, () -> new Index("repeat", PRICE, PRICE));
+		assertThrows(IllegalArgumentException.class, () -> new Index("empty"));
+		assertThrows(IllegalArgumentException.class, () ->
+				new BTreeTable(new Root<>(), Items.INSTANCE, IDS, new Index("missing", new Column(3, IDS))));
+	}
+
+	@Test void reopenByNameAndRefuseIncompleteIndexSets() {
+		var table = table();
+		var row = Vectors.of(1, "a", 7);
+		table.insert(row);
+		var root = Cursors.root(table.value());
+		var reordered = new BTreeTable(root, Items.INSTANCE, IDS, BOTH, LABEL, BY_PRICE);
+		assertEquals(List.of(row), matches(reordered.view(), "a"));
+		var missing = new BTreeTable(root, Items.INSTANCE, IDS, LABEL);
+		assertThrows(IllegalStateException.class, () -> missing.deleteByKey(CVMLong.ONE));
+		assertSame(table.value(), root.get());
+		// The single-index prototype stored an unnamed vector in the second slot.
+		var old = table.rebind(Cursors.root(Vectors.create(table.value().get(0), Vectors.empty())));
+		assertEquals(row, old.view().primary().get(CVMLong.ONE));
+		assertThrows(IllegalStateException.class, () -> matches(old.view(), "a"));
+		assertThrows(IllegalStateException.class, () -> old.put(row));
+	}
+
+	@Test void sqlUsesLongestPrefixAndRechecksComparatorMatches() throws Exception {
+		var probes = new AtomicInteger();
+		Comparator<ACell> counted = (a, b) -> {
+			probes.incrementAndGet();
+			return IDS.compare(a, b);
+		};
+		var both = new Index("both", new Column(1, LABELS), new Column(2, counted));
+		var table = new BTreeTable(new Root<>(), Items.INSTANCE, IDS, LABEL, BY_PRICE, both);
+		table.insert(Vectors.of(1, "Red", 7));
+		table.insert(Vectors.of(2, "RED", 7));
+		table.insert(Vectors.of(3, "Red", 8));
+		table.insert(Vectors.of(4, null, 7));
+		var database = new BTreeDatabaseView(Map.of("ITEMS", table));
+		try (var connection = ConvexDriver.connectView("APP", database);
+				var query = connection.prepareStatement("SELECT id FROM items WHERE price = ? AND label = ?");
+				var statement = connection.createStatement()) {
+			for (int price : List.of(7, 8)) {
+				probes.set(0);
+				query.setLong(1, price);
+				query.setString(2, "Red");
+				try (var rows = query.executeQuery()) {
+					assertTrue(rows.next());
+					assertEquals(price == 7 ? 1 : 3, rows.getLong(1));
+					assertFalse(rows.next());
+				}
+				assertTrue(probes.get() > 0, "Expected a probe on the second component");
+			}
+			for (var predicate : List.of("label IS NULL", "7 = price AND id > 2", "id = 4 OR price > 9")) {
+				try (var rows = statement.executeQuery("SELECT id FROM items WHERE " + predicate)) {
+					assertTrue(rows.next());
+					assertEquals(4, rows.getLong(1));
+					assertFalse(rows.next());
+				}
+			}
+		}
+	}
+
+	@Test void jdbcStatementsMaintainEveryRootAndEnforceUniqueKeysAtomically() throws Exception {
+		var unique = new Index("unique_pair", true, BOTH.columns());
+		var table = new BTreeTable(new Root<>(), Items.INSTANCE, IDS, LABEL, BY_PRICE, unique);
+		var database = new BTreeDatabaseView(Map.of("ITEMS", table));
+		try (var connection = ConvexDriver.connectView("APP", database, database);
+				var statement = connection.createStatement()) {
+			assertEquals(4, statement.executeUpdate("INSERT INTO items VALUES "
+					+ "(1,'red',7), (2,'red',8), (3,NULL,8), (4,NULL,8)"));
+			var saved = table.value();
+			for (String sql : List.of("INSERT INTO items VALUES (5,'new',0), (6,'RED',8)",
+					"UPDATE items SET price = 9 WHERE label = 'red'",
+					"UPDATE items SET id = 1 WHERE id = 2",
+					"INSERT INTO items VALUES (NULL,'bad',42)")) {
+				assertEquals("23000", assertThrows(SQLException.class, () -> statement.executeUpdate(sql)).getSQLState(), sql);
+				assertSame(saved, table.value());
+			}
+			assertEquals(1, statement.executeUpdate("UPDATE items SET id = 10, label = 'green' WHERE price = 7"));
+			assertEquals(List.of(Vectors.of(10, "green", 7)), matches(table.view(), "green"));
+			assertNull(table.view().selectByKey(CVMLong.ONE));
+			assertEquals(2, statement.executeUpdate("DELETE FROM items WHERE label IS NULL"));
+			assertEquals(1, statement.executeUpdate("DELETE FROM items WHERE label = 'red' AND price = 8"));
+			assertEquals(1, table.view().getRowCount());
+			for (String name : List.of("label", "price", "unique_pair")) {
+				var index = table.view().secondary(name);
+				assertEquals(1, index.count());
+				var key = index.entryAt(0).getKey();
+				assertEquals(CVMLong.create(10), key.get(key.count() - 1));
 			}
 		}
 	}

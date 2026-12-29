@@ -1,17 +1,27 @@
 package convex.db.lattice;
 
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import convex.core.data.ABlob;
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
 import convex.core.data.AOrderedTree;
+import convex.core.data.AString;
 import convex.core.data.AVector;
+import convex.core.data.Maps;
 import convex.core.data.OrderedTrees;
+import convex.core.data.Strings;
 import convex.core.data.VectorComparator;
 import convex.core.data.Vectors;
+import convex.core.data.prim.AInteger;
+import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.lattice.ALatticeComponent;
 import convex.lattice.BTreeComponent;
@@ -21,44 +31,99 @@ import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.Transactions;
 
 /**
- * Experimental application-owned table with one primary and one secondary B-tree.
- * The stored vector holds both roots. Reopen trusted state with the same immutable
- * binding, column and stable comparators. The application supplies cells of the
- * declared column types and chooses how to reconcile whole tables.
+ * Application-owned table with a primary tree and named secondary B-trees.
+ * The stored vector holds the primary root and a map of secondary roots.
+ * Reopen trusted state with the same immutable binding, indexes and stable
+ * comparators. The application supplies cells of the declared column types
+ * and chooses how to reconcile whole tables.
  *
- * <p>Each edit publishes both roots together. Use {@link #view()} for a consistent
+ * <p>Each edit publishes all roots together. Use {@link #view()} for a consistent
  * read, including when mounting the table through a {@link DatabaseView}.
  * This is a custom table format, separate from {@link SQLTable}.</p>
  */
 public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		implements TransactionalComponent<AVector<ACell>, BTreeTable> {
 
-	private static final AVector<ACell> EMPTY = Vectors.create(Vectors.empty(), Vectors.empty());
+	/** Zero-based column and its order, including the desired ordering of nulls. */
+	public record Column(int ordinal, Comparator<? extends ACell> order) {
+		public Column { Objects.requireNonNull(order); }
+	}
 
-	private record Definition(TableView.Binding binding, int width, int column,
-			Comparator<ACell> primary, VectorComparator secondary) {}
+	/** Ordered columns of a secondary index. Unique indexes treat nulls as distinct. */
+	public record Index(String name, boolean unique, List<Column> columns) {
+		public Index {
+			if (name.isBlank() || columns.isEmpty()) throw new IllegalArgumentException("Expected index name and columns");
+			columns = List.copyOf(columns);
+			var seen = new HashSet<Integer>();
+			for (var column : columns) {
+				if (column.ordinal < 0 || !seen.add(column.ordinal)) throw new IllegalArgumentException("Invalid index column");
+			}
+		}
+
+		public Index(String name, Column... columns) { this(name, false, List.of(columns)); }
+
+		@SuppressWarnings("unchecked")
+		private VectorComparator order(Comparator<ACell> primary) {
+			Comparator<? extends ACell>[] orders = (Comparator<? extends ACell>[]) new Comparator<?>[columns.size() + 1];
+			for (int i = 0; i < columns.size(); i++) orders[i] = columns.get(i).order;
+			orders[columns.size()] = primary;
+			return VectorComparator.of(orders);
+		}
+
+		private AVector<ACell> key(AVector<ACell> row) {
+			ACell[] parts = new ACell[columns.size() + 1];
+			for (int i = 0; i < columns.size(); i++) parts[i] = row.get(columns.get(i).ordinal);
+			parts[columns.size()] = row.get(0);
+			return Vectors.create(parts);
+		}
+
+		private boolean changed(AVector<ACell> before, AVector<ACell> after) {
+			for (var column : columns) {
+				if (!Objects.equals(before.get(column.ordinal), after.get(column.ordinal))) return true;
+			}
+			return false;
+		}
+
+		private boolean requiresUniqueKey(AVector<ACell> row) {
+			if (!unique) return false;
+			for (var column : columns) if (row.get(column.ordinal) == null) return false;
+			return true;
+		}
+	}
+
+	private record Secondary(Index spec, AString name, VectorComparator order) {}
+
+	private record Definition(TableView.Binding binding, TableView.ColumnType[] types,
+			Comparator<ACell> primary, Map<String, Secondary> indexes, AVector<ACell> empty) {}
 
 	private final Definition definition;
 
 	/**
 	 * Binds a table without reading or creating it. The first column is the
-	 * non-null primary key. The secondary order must handle nil if the indexed
-	 * column is nullable. Both orders must accept the corresponding cell types.
-	 *
-	 * @param secondaryColumn zero-based ordinal of a non-primary column
+	 * non-null primary key. Supply a stable comparator for each indexed column.
+	 * SQL-equal values must compare equal. A broader order is allowed for
+	 * candidate selection because SQL checks the full predicate.
 	 */
 	public BTreeTable(AForkableCursor<AVector<ACell>> cursor, TableView.Binding binding,
-			Comparator<ACell> primaryOrder, int secondaryColumn, Comparator<? extends ACell> secondaryOrder) {
+			Comparator<ACell> primaryOrder, Index... indexes) {
 		super(cursor);
-		int width = binding.columnNames().length;
-		if (binding.columnTypes().length != width || !binding.primaryKey().equals(List.of(0))) {
+		var types = binding.columnTypes();
+		if (types.length == 0 || types.length != binding.columnNames().length || !binding.primaryKey().equals(List.of(0))) {
 			throw new IllegalArgumentException("Expected matching columns and types with primary key [0]");
 		}
-		if (secondaryColumn <= 0 || secondaryColumn >= width) {
-			throw new IllegalArgumentException("Expected a secondary column in 1.." + (width - 1));
+		var entries = new LinkedHashMap<String, Secondary>();
+		AHashMap<AString, AVector<ACell>> roots = Maps.empty();
+		for (var index : indexes) {
+			for (var column : index.columns) {
+				if (column.ordinal >= types.length) throw new IllegalArgumentException("Unknown column " + column.ordinal);
+			}
+			var name = Strings.create(index.name);
+			var secondary = new Secondary(index, name, index.order(primaryOrder));
+			if (entries.put(index.name, secondary) != null) throw new IllegalArgumentException("Duplicate index " + name);
+			roots = roots.assoc(name, Vectors.empty());
 		}
-		definition = new Definition(binding, width, secondaryColumn, primaryOrder,
-				VectorComparator.of(secondaryOrder, primaryOrder));
+		definition = new Definition(binding, types.clone(), Objects.requireNonNull(primaryOrder),
+				entries, Vectors.create(Vectors.empty(), roots));
 	}
 
 	private BTreeTable(AForkableCursor<AVector<ACell>> cursor, Definition definition) {
@@ -75,9 +140,22 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 
 	@Override
 	public <R> R runTransaction(boolean exclusive, Function<? super BTreeTable, ? extends R> action) {
-		// Supply both child locations on the private draft, even on the first insert.
-		var target = DefaultCursor.create(storage, EMPTY);
-		Function<AForkableCursor<AVector<ACell>>, R> attempt = cursor -> action.apply(rebind(cursor));
+		// Supply all child locations on the private draft, even on the first insert.
+		var target = DefaultCursor.create(storage, definition.empty);
+		Function<AForkableCursor<AVector<ACell>>, R> attempt = cursor -> {
+			// Never edit a subset of the persisted indexes after a configuration change.
+			var state = cursor.get();
+			if (state != definition.empty) {
+				if (state.count() != 2 || !(state.get(1) instanceof AHashMap<?, ?> roots)
+						|| roots.count() != definition.indexes.size()) {
+					throw new IllegalStateException("Stored indexes do not match table definition");
+				}
+				for (var index : definition.indexes.values()) {
+					if (!roots.containsKey(index.name)) throw new IllegalStateException("Missing index " + index.name);
+				}
+			}
+			return action.apply(rebind(cursor));
+		};
 		return exclusive ? Transactions.transactExclusively(target, attempt, reconciler())
 				: Transactions.transact(target, attempt, reconciler());
 	}
@@ -86,12 +164,8 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		return new BTreeComponent<>(storage.path(CVMLong.ZERO), definition.primary);
 	}
 
-	private BTreeComponent<AVector<ACell>, ACell> secondary() {
-		return new BTreeComponent<>(storage.path(CVMLong.ONE), definition.secondary);
-	}
-
-	private AVector<ACell> indexKey(AVector<ACell> row) {
-		return Vectors.create(row.get(definition.column), row.get(0));
+	private BTreeComponent<AVector<ACell>, ACell> secondary(Secondary index) {
+		return new BTreeComponent<>(storage.path(CVMLong.ONE, index.name), index.order);
 	}
 
 	/** Inserts a new row, throwing {@link DuplicateKeyException} for an occupied key. */
@@ -105,8 +179,8 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 	}
 
 	private AVector<ACell> write(AVector<ACell> row, boolean newOnly) {
-		if (row == null || row.count() != definition.width || row.get(0) == null) {
-			throw new InvalidRowException("Expected " + definition.width + " columns and a non-null primary key");
+		if (row == null || row.count() != definition.types.length || row.get(0) == null) {
+			throw new InvalidRowException("Expected " + definition.types.length + " columns and a non-null primary key");
 		}
 		ACell key = row.get(0);
 		return transact(draft -> {
@@ -114,11 +188,19 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			if (previous != null) {
 				// A comparator alias must not silently replace a different logical key.
 				if (newOnly || !key.equals(previous.get(0))) throw new DuplicateKeyException(row);
-				if (Objects.equals(previous.get(definition.column), row.get(definition.column))) return previous;
 			}
-			var index = draft.secondary();
-			if (previous != null) index.remove(indexKey(previous));
-			index.put(indexKey(row), null);
+			for (var index : definition.indexes.values()) {
+				var spec = index.spec;
+				if (previous != null && !spec.changed(previous, row)) continue;
+				var tree = draft.secondary(index);
+				if (previous != null) tree.remove(spec.key(previous));
+				var composite = spec.key(row);
+				if (spec.requiresUniqueKey(row) &&
+						OrderedTrees.firstEntryWithPrefix(tree.tree(), composite.slice(0, spec.columns.size())) != null) {
+					throw new DuplicateKeyException(row, spec.name);
+				}
+				tree.put(composite, null);
+			}
 			return previous;
 		});
 	}
@@ -131,18 +213,18 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			var row = rows.get(key);
 			if (row == null || !key.equals(row.get(0))) return false;
 			rows.remove(key);
-			draft.secondary().remove(indexKey(row));
+			for (var index : definition.indexes.values()) draft.secondary(index).remove(index.spec.key(row));
 			return true;
 		});
 	}
 
-	/** Captures both indexes at the same instant. */
+	/** Captures all indexes at the same instant. */
 	public View view() {
 		return new View(snapshot());
 	}
 
 	/** Read-only table snapshot. The ordered trees can also be scanned directly. */
-	public static final class View implements TableView.Keyed {
+	public static final class View implements TableView.Keyed, TableView.Indexed {
 		// Bind the roots lazily. A primary lookup need not fetch the secondary tree.
 		private final BTreeTable fixed;
 
@@ -154,8 +236,16 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		/** Primary key to complete row, in primary order. */
 		public AOrderedTree<ACell, AVector<ACell>> primary() { return fixed.primary().tree(); }
 
-		/** [Indexed value, primary key] to nil, in secondary then primary order. */
-		public AOrderedTree<AVector<ACell>, ACell> secondary() { return fixed.secondary().tree(); }
+		/** Indexed columns followed by the primary key, mapped to nil. */
+		public AOrderedTree<AVector<ACell>, ACell> secondary(String name) {
+			var index = fixed.definition.indexes.get(name);
+			if (index == null) throw new IllegalArgumentException("Unknown index " + name);
+			var component = fixed.secondary(index);
+			if (!component.exists() && fixed.storage.getOrDefault(null) != null) {
+				throw new IllegalStateException("Missing index " + name);
+			}
+			return component.tree();
+		}
 
 		@Override public void forEachRow(Consumer<AVector<ACell>> action) {
 			primary().forEach((key, row) -> action.accept(row));
@@ -167,11 +257,50 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			return row != null && key.equals(row.get(0)) ? row : null;
 		}
 
-		/** Visits rows equivalent under the secondary comparator, in primary key order. */
-		public void forEachMatch(ACell value, Consumer<AVector<ACell>> action) {
+		/** Visits a run of matching rows in index order, breaking ties by primary key. */
+		public void forEachMatch(String name, AVector<ACell> prefix, Consumer<AVector<ACell>> action) {
 			var rows = primary();
-			OrderedTrees.forEachPrefix(secondary(), Vectors.create(value), (key, ignored) ->
-					action.accept(rows.get(key.get(1))));
+			OrderedTrees.forEachPrefix(secondary(name), prefix, (key, ignored) ->
+					action.accept(rows.get(key.get(key.count() - 1))));
+		}
+
+		// Mixed numeric comparisons and dynamic types can have different SQL
+		// equality and index orders. Stop the usable prefix at such a column.
+		private boolean usable(int column, Map<Integer, ACell> equalities) {
+			if (!equalities.containsKey(column)) return false;
+			var value = equalities.get(column);
+			if (value == null) return true;
+			return switch (fixed.definition.types[column].typeName()) {
+				case "INTEGER", "BIGINT", "DATE", "TIMESTAMP" -> value instanceof AInteger;
+				case "CHAR", "VARCHAR" -> value instanceof AString;
+				case "BLOB", "VARBINARY" -> value instanceof ABlob;
+				case "BOOLEAN" -> value instanceof CVMBool;
+				default -> false;
+			};
+		}
+
+		@Override public boolean tryCandidates(Map<Integer, ACell> equalities, Consumer<AVector<ACell>> action) {
+			if (usable(0, equalities)) {
+				var row = selectByKey(equalities.get(0));
+				if (row != null) action.accept(row);
+				return true;
+			}
+			Index best = null;
+			int length = 0;
+			for (var index : fixed.definition.indexes.values()) {
+				var columns = index.spec.columns;
+				int n = 0;
+				while (n < columns.size() && usable(columns.get(n).ordinal, equalities)) n++;
+				if (n > length) {
+					best = index.spec;
+					length = n;
+				}
+			}
+			if (best == null) return false;
+			ACell[] parts = new ACell[length];
+			for (int i = 0; i < length; i++) parts[i] = equalities.get(best.columns.get(i).ordinal);
+			forEachMatch(best.name, Vectors.create(parts), action);
+			return true;
 		}
 	}
 }

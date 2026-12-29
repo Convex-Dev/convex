@@ -21,6 +21,12 @@ public class DuplicateKeyException extends IllegalStateException {
 		this.row = row;
 	}
 
+	/** A secondary index already contains the proposed unique key. */
+	DuplicateKeyException(AVector<ACell> row, String index) {
+		super("Duplicate key in unique index " + index);
+		this.row = row;
+	}
+
 	/** The row whose key is taken, its key first. */
 	public AVector<ACell> getRow() {
 		return row;

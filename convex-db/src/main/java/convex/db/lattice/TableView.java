@@ -1,6 +1,7 @@
 package convex.db.lattice;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import convex.core.data.ACell;
@@ -47,5 +48,15 @@ public interface TableView {
 	interface Keyed extends TableView {
 		/** The visible row with this logical key, or null if absent. */
 		AVector<ACell> selectByKey(ACell key);
+	}
+
+	/**
+	 * Optional equality access path. A table can use any subset of the supplied
+	 * column constraints. A null value means IS NULL. Return false without
+	 * visiting anything to request a scan. On success visit each candidate once,
+	 * including every matching row. The caller checks the complete predicate.
+	 */
+	interface Indexed extends TableView {
+		boolean tryCandidates(Map<Integer, ACell> equalities, Consumer<AVector<ACell>> action);
 	}
 }

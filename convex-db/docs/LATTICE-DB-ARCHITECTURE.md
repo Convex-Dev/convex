@@ -77,7 +77,10 @@ state format, merge policy and transaction scope.
 * `forEachRow` visits visible rows as vectors of cells. A table can omit
   the row count and point lookup. Implement `TableView.Keyed` to offer direct
   lookup by logical key. The current optimizer uses it for equality on a
-  complete single-column key at position zero. Other cases use a scan.
+  complete single-column key at position zero.
+* `TableView.Indexed` can supply candidates for equality conditions on
+  any columns, including `IS NULL`. Calcite tests the full predicate against
+  each candidate. Return false without visiting any rows to request a scan.
 
 Calcite resolves the table again on execution and checks the binding before
 reading it. Keep caller visibility and transaction state out of the plan.
@@ -103,47 +106,65 @@ writer can still cause `SQLDatabase.Conflict` at publication.
 ## Experimental B-tree table
 
 `BTreeTable` is a custom lattice component for applications that supply their
-own immutable `TableView.Binding`. This version supports one primary index and
-one secondary index per table. Multiple rows can share a secondary value.
-It stores both persistent B-tree roots in one CAD3 vector.
-Keep the binding, indexed column and both comparators with
-the application and supply the same definitions when reopening a trusted
-value. The standard [CAD 039](https://docs.convex.world/docs/cad/convex_sql)
-table format and `CREATE TABLE` are unchanged.
+own immutable `TableView.Binding`. It supports a first-column primary key
+and any number of named secondary indexes, each with one or more columns.
+Its CAD3 vector holds the primary root and a map from names to secondary
+roots. Reopen trusted values with the same binding, index definitions and
+stable comparators. To change definitions, populate a fresh table from the
+old snapshot. The standard [CAD 039](https://docs.convex.world/docs/cad/convex_sql)
+table format is unchanged.
 
 For example, given a binding for `(ID INTEGER, LABEL VARCHAR, PRICE INTEGER)`
-with primary key `List.of(0)`, index labels case-insensitively and order ties
-by integer ID.
+with primary key `List.of(0)`, index prices and also enforce uniqueness of
+the label and price together.
 
 ```java
 Comparator<ACell> ids = (a, b) -> ((AInteger) a).compareTo((AInteger) b);
 Comparator<AString> labels = Comparator.nullsLast(
     Comparator.comparing(AString::toString, String.CASE_INSENSITIVE_ORDER));
-var table = new BTreeTable(new Root<>(), binding, ids, 1, labels);
+var label = new BTreeTable.Column(1, labels);
+var price = new BTreeTable.Column(2, Comparator.nullsLast(ids));
+var table = new BTreeTable(new Root<>(), binding, ids,
+    new BTreeTable.Index("by_price", price),
+    new BTreeTable.Index("by_label_price", true, List.of(label, price)));
 table.execute(draft -> {
     draft.insert(Vectors.of(1, "Red", 4));
     draft.insert(Vectors.of(2, "RED", 7));
 });
 var view = table.view();
-view.forEachMatch(Strings.create("red"), System.out::println); // both rows
+view.forEachMatch("by_label_price", Vectors.of("red"), System.out::println); // both rows
 var scan = view.primary().listIterator(view.primary().seek(CVMLong.TWO));
+
+var database = new BTreeDatabaseView(Map.of("ITEMS", table));
+try (var connection = ConvexDriver.connectView("APP", database, database);
+     var statement = connection.createStatement()) {
+    statement.executeUpdate("UPDATE items SET price = 8 WHERE label = 'RED' AND price = 7");
+}
 ```
 
 Supply cells of the declared types. The table checks row width and requires
 a non-null first column. `insert` rejects occupied keys. `put` replaces a row
-only for the same logical primary key. `deleteByKey` removes it. A change to
-the indexed column moves the secondary entry atomically with the row. Batch
+only for the same logical primary key. `deleteByKey` removes it. Each write
+updates the affected indexes atomically with the row. Unique indexes reject
+comparator-equivalent keys unless a component is null. Use null-aware orders
+for nullable columns. SQL-equal values must compare equal. Batch
 edits with `execute` and persist the enclosing value after commit. Concurrent
 fork edits conflict by default. The enclosing database owns merge policy and
-must keep both indexes consistent.
+must keep all indexes consistent.
 
-`view()` captures a single snapshot. Its secondary tree stores
-`[indexed-value, primary-key] → nil`. A prefix visit finds the matching keys,
+`view()` captures a single snapshot. Each secondary tree stores
+`[indexed-values..., primary-key] → nil`. A prefix visit finds the matching keys,
 then `forEachMatch` looks up each row in the primary tree. For a key-only
-query, use `OrderedTrees.forEachPrefix(view.secondary(), prefix, visitor)`.
-To expose the table to JDBC, return a fresh `table.view()` from
-`DatabaseView.getTableView` for each execution. Calcite uses the existing
-primary-key lookup and scan paths. Secondary lookup is a direct Java API.
+query, use `OrderedTrees.forEachPrefix(view.secondary(name), prefix, visitor)`.
+
+`BTreeDatabaseView` in `convex.db.calcite` supports reads and atomic
+`INSERT`, `UPDATE` and `DELETE` statements on a fixed set of tables. Omit
+the writer argument for read-only access. Define indexes in Java. As with
+other [custom JDBC views](JDBC.md#custom-database-views), the application
+owns DDL and transaction scope. The execution path prefers primary equality,
+then the longest usable leading sequence of equality or `IS NULL` conditions.
+It falls back to a scan for unsupported comparisons. SQL rechecks the full
+predicate, so the example updates only the uppercase label.
 
 ## Clock
 

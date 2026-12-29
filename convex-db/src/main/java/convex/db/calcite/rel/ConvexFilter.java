@@ -2,12 +2,16 @@ package convex.db.calcite.rel;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
 
 import org.apache.calcite.DataContext;
 import org.apache.calcite.plan.RelOptCluster;
 import org.apache.calcite.plan.RelOptCost;
 import org.apache.calcite.plan.RelOptPlanner;
+import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Filter;
@@ -36,7 +40,8 @@ import convex.db.lattice.TableView;
  * <p>Filters ACell[] rows using CVM-native comparisons. When the filter
  * is a primary key equality ({@code WHERE id = literal} or {@code WHERE id = ?param})
  * over a ConvexTableScan, the filter is pushed down to {@code selectByKey()}
- * when the table offers a point lookup for that key.
+ * when the table offers a point lookup for that key. Indexed views can also
+ * narrow a scan using equality constraints from a conjunction.
  *
  * <p>Dynamic parameters from PreparedStatements are resolved via the
  * DataContext passed through the ConvexRel execution pipeline.
@@ -91,9 +96,7 @@ public class ConvexFilter extends Filter implements ConvexRel {
 
 	@Override
 	public ConvexEnumerable execute(DataContext ctx) {
-		// Try primary key pushdown: if filtering on column[0] = literal/param
-		// over a table scan, use selectByKey() instead of full scan
-		ConvexEnumerable pushed = tryPrimaryKeyLookup(ctx);
+		ConvexEnumerable pushed = tryIndexLookup(ctx);
 		if (pushed != null) return pushed;
 
 		// Fallback: full scan + filter
@@ -111,19 +114,10 @@ public class ConvexFilter extends Filter implements ConvexRel {
 		return ConvexEnumerable.of(result);
 	}
 
-	/**
-	 * Attempts primary key pushdown. If the condition is an equality check
-	 * on column 0 (the primary key) with a literal or bound parameter value,
-	 * and the input is a keyed table scan, uses the component's point lookup.
-	 *
-	 * @param ctx DataContext for resolving dynamic parameters (may be null)
-	 * @return ConvexEnumerable with the matching row, or null if pushdown not applicable
-	 */
-	private ConvexEnumerable tryPrimaryKeyLookup(DataContext ctx) {
-		if (!(getInput() instanceof ConvexTableScan scan) || !scan.hasFirstColumnKey()) return null;
-
-		ACell pkValue = extractPrimaryKeyEquality(condition, ctx);
-		if (pkValue == null) return null;
+	private ConvexEnumerable tryIndexLookup(DataContext ctx) {
+		if (!(getInput() instanceof ConvexTableScan scan)) return null;
+		var constraints = equalities(condition, ctx);
+		if (constraints.isEmpty()) return null;
 
 		ConvexTable convexTable = scan.getTable().unwrap(ConvexTable.class);
 		if (convexTable == null) return null;
@@ -131,40 +125,43 @@ public class ConvexFilter extends Filter implements ConvexRel {
 
 		// The lookup reads the scan's table, so only under the binding the scan was planned against
 		TableView view = convexTable.boundTable(scan.getBinding());
-		if (!(view instanceof TableView.Keyed keyed)) return null;
-		AVector<ACell> row = keyed.selectByKey(pkValue);
-		if (row == null) return ConvexEnumerable.empty();
-
-		return ConvexEnumerable.of(Collections.singletonList(row.toCellArray()));
+		if (!(view instanceof TableView.Indexed) && view instanceof TableView.Keyed keyed
+				&& scan.hasFirstColumnKey() && hasPrimaryKeyEquality(condition) && constraints.get(0) != null) {
+			var row = keyed.selectByKey(constraints.get(0));
+			if (row == null) return ConvexEnumerable.empty();
+			return ConvexEnumerable.of(Collections.singletonList(row.toCellArray()));
+		}
+		// Recheck every predicate, including probed columns. An index may group
+		// values (for example case variants) that SQL considers distinct.
+		List<ACell[]> result = new ArrayList<>();
+		Consumer<AVector<ACell>> filter = row -> {
+			var cells = row.toCellArray();
+			if (CVMBool.TRUE.equals(ConvexExpressionEvaluator.evaluate(condition, cells, getRowType(), ctx))) {
+				result.add(cells);
+			}
+		};
+		if (!(view instanceof TableView.Indexed indexed && indexed.tryCandidates(constraints, filter))) {
+			view.forEachRow(filter);
+		}
+		return ConvexEnumerable.of(result);
 	}
 
-	/**
-	 * Extracts the primary key value from a condition of the form
-	 * {@code column[0] = literal} or {@code column[0] = ?param}.
-	 *
-	 * @param condition Filter condition
-	 * @param ctx DataContext for resolving dynamic parameters
-	 * @return The value as ACell, or null if the condition doesn't match
-	 */
-	static ACell extractPrimaryKeyEquality(RexNode condition, DataContext ctx) {
-		if (!(condition instanceof RexCall call)) return null;
-		if (call.getKind() != SqlKind.EQUALS) return null;
-
-		List<RexNode> operands = call.getOperands();
-		if (operands.size() != 2) return null;
-
-		// Try column[0] = value
-		if (operands.get(0) instanceof RexInputRef ref && ref.getIndex() == 0) {
-			ACell val = resolveValue(operands.get(1), ctx);
-			if (val != null) return val;
+	private static Map<Integer, ACell> equalities(RexNode condition, DataContext ctx) {
+		Map<Integer, ACell> result = new HashMap<>();
+		for (var term : RelOptUtil.conjunctions(condition)) {
+			if (!(term instanceof RexCall call)) continue;
+			var operands = call.getOperands();
+			if (call.getKind() == SqlKind.IS_NULL && operands.get(0) instanceof RexInputRef ref) {
+				result.put(ref.getIndex(), null);
+			} else if (call.getKind() == SqlKind.EQUALS && operands.size() == 2) {
+				for (int i = 0; i < 2; i++) {
+					if (!(operands.get(i) instanceof RexInputRef ref)) continue;
+					ACell value = resolveValue(operands.get(1 - i), ctx);
+					if (value != null) result.put(ref.getIndex(), value);
+				}
+			}
 		}
-		// Try value = column[0]
-		if (operands.get(1) instanceof RexInputRef ref && ref.getIndex() == 0) {
-			ACell val = resolveValue(operands.get(0), ctx);
-			if (val != null) return val;
-		}
-
-		return null;
+		return result;
 	}
 
 	/**
