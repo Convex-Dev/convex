@@ -42,6 +42,8 @@ class DatabaseViewTest {
 	private static class Labels extends ALatticeComponent<AVector<AVector<ACell>>> implements DatabaseView {
 		Definition definition = new Definition(List.of(0), 1);
 		int scans, lookups;
+		long estimate = -1;
+		boolean fastCount;
 
 		Labels() {
 			super(Cursors.root(Vectors.empty()));
@@ -59,8 +61,11 @@ class DatabaseViewTest {
 			if (!"LABELS".equals(name)) return null;
 			var rows = value();
 			var binding = definition;
+			boolean counted = fastCount;
 			return new TableView.Keyed() {
 				@Override public Binding getBinding() { return binding; }
+				@Override public long getRowCount() { return estimate; }
+				@Override public long countRows() { return counted ? rows.count() : TableView.Keyed.super.countRows(); }
 				@Override public void forEachRow(Consumer<AVector<ACell>> action) {
 					scans++;
 					rows.forEach(action);
@@ -71,6 +76,42 @@ class DatabaseViewTest {
 					return null;
 				}
 			};
+		}
+	}
+
+	@Test void countUsesTheExecutingSnapshotAndNeverThePlanEstimate() throws Exception {
+		var labels = new Labels();
+		labels.estimate = 1000;
+		labels.fastCount = true;
+		try (var c = ConvexDriver.connectView("CUSTOM", labels);
+				var count = c.prepareStatement("SELECT COUNT(*) FROM labels"); var s = c.createStatement()) {
+			try (var r = count.executeQuery()) {
+				assertTrue(r.next());
+				assertEquals(2, r.getLong(1));
+				assertFalse(r.next());
+			}
+			labels.add(3, null);
+			try (var r = count.executeQuery()) {
+				assertTrue(r.next());
+				assertEquals(3, r.getLong(1));
+			}
+			assertEquals(0, labels.scans);
+			for (String sql : List.of("SELECT COUNT(*) FROM labels WHERE id < 3",
+					"SELECT COUNT(label) FROM labels", "SELECT COUNT(*) FILTER (WHERE id > 1) FROM labels")) {
+				try (var r = s.executeQuery(sql)) {
+					assertTrue(r.next());
+					assertEquals(2, r.getLong(1), sql);
+				}
+			}
+			int scans = labels.scans;
+			labels.fastCount = false;
+			try (var r = count.executeQuery()) {
+				assertTrue(r.next());
+				assertEquals(3, r.getLong(1));
+			}
+			assertEquals(scans + 1, labels.scans);
+			labels.definition = new Definition(List.of(0), 2);
+			assertThrows(SQLException.class, count::executeQuery);
 		}
 	}
 

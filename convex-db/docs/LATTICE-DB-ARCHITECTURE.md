@@ -75,10 +75,16 @@ state format, merge policy and transaction scope.
   change that affects how a plan interprets rows. The standard binding uses
   schema and format version as specified by [CAD 039](https://docs.convex.world/docs/cad/convex_sql).
 * `forEachRow` visits visible rows as vectors of cells. A table can omit
-  the row count and point lookup. Implement `TableView.Keyed` to offer direct
+  the row estimate and point lookup. Implement `TableView.Keyed` to offer direct
   lookup by logical key. The direct single-column optimization handles
   position zero. A B-tree also exposes `TableView.Indexed` for keys in
   arbitrary column order, including equality prefixes and bounded scans.
+* `getRowCount()` supplies a planning estimate. A plain `SELECT COUNT(*)`
+  calls `countRows()` on the execution snapshot for an exact answer. Its
+  default counts visible rows through `forEachRow` without collecting them.
+  A provider can override it when the snapshot already holds an exact count
+  with the same visibility and validation rules. The B-tree table uses the
+  primary tree's count, so it can answer without visiting the rows.
 * `TableView.Indexed` can supply candidates for equality conditions on
   any columns, including `IS NULL`. Calcite tests the full predicate against
   each candidate. Return false without visiting any rows to request a scan.

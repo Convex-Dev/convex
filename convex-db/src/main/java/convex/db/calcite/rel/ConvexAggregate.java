@@ -70,9 +70,28 @@ public class ConvexAggregate extends Aggregate implements ConvexRel {
 		return planner.getCostFactory().makeCost(rowCount, rowCount * getAggCallList().size(), 0);
 	}
 
+	private boolean isScalarCountStar() {
+		List<AggregateCall> aggCalls = getAggCallList();
+		if (!groupSet.isEmpty() || groupSets.size() != 1 || aggCalls.size() != 1) return false;
+		var call = aggCalls.getFirst();
+		return call.getAggregation().getKind() == SqlKind.COUNT && call.getArgList().isEmpty()
+				&& !call.hasFilter() && !call.isDistinct();
+	}
+
 	@Override
 	public ConvexEnumerable execute(DataContext ctx) {
 		ConvexRel inputRel = (ConvexRel) getInput();
+		if (isScalarCountStar()) {
+			// Only a bare scan can use the snapshot count. For other plans
+			// count the actual output without retaining a group of all rows.
+			long count = 0;
+			if (inputRel instanceof ConvexTableScan scan) {
+				count = scan.countRows(ctx);
+			} else {
+				for (var ignored : inputRel.execute(ctx)) count++;
+			}
+			return ConvexEnumerable.of(List.<ACell[]>of(new ACell[] {CVMLong.create(count)}));
+		}
 		ConvexEnumerable input = inputRel.execute(ctx);
 		RelDataType inputRowType = getInput().getRowType();
 

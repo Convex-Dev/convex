@@ -43,8 +43,19 @@ public interface TableView {
 	/** Visits each visible row once, in unspecified order. */
 	void forEachRow(Consumer<AVector<ACell>> action);
 
-	/** Visible row count for planning, or a negative value if unknown. */
+	/** Visible row estimate for planning, or a negative value if unknown. */
 	default long getRowCount() { return -1; }
+
+	/**
+	 * Exact number of visible rows in this view, as for SQL COUNT(*).
+	 * Override when the snapshot carries an exact count with the same visibility
+	 * and validation guarantees as {@link #forEachRow}.
+	 */
+	default long countRows() {
+		long[] count = {0};
+		forEachRow(row -> count[0]++);
+		return count[0];
+	}
 
 	/** Optional point lookup by scalar key or vector in declared composite key order. */
 	interface Keyed extends TableView {

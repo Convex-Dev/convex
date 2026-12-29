@@ -59,6 +59,7 @@ public class SQLTableVersionTest {
 		var restored = schemaWith("t", legacy);
 		assertEquals(1, restored.getTable("t").getRowCount());
 		assertEquals(1, restored.getTableView("t").getRowCount());
+		assertEquals(1, restored.getTableView("t").countRows());
 		assertEquals(CVMLong.ONE, RowLWW.mergeTable(legacy, legacy).get(SQLTable.POS_LIVE_COUNT));
 		restored.insert("t", 3L, "three");
 		assertEquals(2, restored.getTable("t").getRowCount());

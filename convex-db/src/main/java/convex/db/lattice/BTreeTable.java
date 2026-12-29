@@ -394,7 +394,8 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		public Set<String> indexNames() { return java.util.Collections.unmodifiableSet(indexes.keySet()); }
 
 		@Override public Binding getBinding() { return fixed.definition.binding; }
-		@Override public long getRowCount() { return primary().count(); }
+		@Override public long getRowCount() { return countRows(); }
+		@Override public long countRows() { return primary().count(); }
 
 		/** Primary key to complete row, in primary order. */
 		public AOrderedTree<ACell, AVector<ACell>> primary() { return fixed.primary().tree(); }

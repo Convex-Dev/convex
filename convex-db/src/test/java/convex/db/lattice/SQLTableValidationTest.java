@@ -74,6 +74,7 @@ class SQLTableValidationTest {
 		var view = (TableView.Keyed) tables.getTableView("items");
 		assertThrows(InvalidRowException.class, () -> view.selectByKey(CVMLong.ONE));
 		assertThrows(InvalidRowException.class, () -> view.forEachRow(r -> fail()));
+		assertThrows(InvalidRowException.class, view::countRows);
 		assertEquals(row, tables.selectByKey("items", CVMLong.ONE));
 	}
 }
