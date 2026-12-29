@@ -200,9 +200,19 @@ var order = VectorComparator.of(names, ids);
 var byName = new BTreeComponent<AVector<ACell>,ACell>(new Root<>(), order);
 byName.put(Vectors.of("Ada", 12), null);
 byName.put(Vectors.of("ADA", 37), null);
-VectorComparator.forEachPrefix(byName.tree(), Vectors.of("ada"),
+var tree = byName.tree();
+var prefix = Vectors.of("ada");
+long position = VectorComparator.seekPrefix(tree, prefix); // 0
+var first = VectorComparator.firstEntryWithPrefix(tree, prefix); // [["ADA" 37] nil]
+VectorComparator.forEachPrefix(tree, prefix,
     (key, value) -> System.out.println(key.get(1))); // 37, then 12
 ```
+
+Use `seekPrefix` for the zero-based insertion position, which can equal
+`tree.count()`. For a vector prefix, `tree.seek(prefix)` gives the same
+position. Use `firstEntryWithPrefix` for the first matching key and value,
+or `null` on a miss. Both take logarithmic time in a BTree and skip the
+search for the end of the range. Positions refer to the captured snapshot.
 
 An exact lookup treats the whole vector as one key. A shorter key sorts
 before its extensions. A prefix visit includes the shorter key if present,

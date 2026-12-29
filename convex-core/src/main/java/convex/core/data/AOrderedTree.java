@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 
 import convex.core.exceptions.InvalidDataException;
 
@@ -73,6 +74,17 @@ public abstract class AOrderedTree<K extends ACell,V extends ACell>
 			else hi=mid;
 		}
 		return lo;
+	}
+
+	/**
+	 * First entry in a contiguous run, or null. The comparison must be
+	 * negative before the run, zero throughout it and positive afterwards.
+	 */
+	protected MapEntry<K,V> firstMatch(ToIntFunction<? super K> comparison) {
+		long start=partitionPoint(key->comparison.applyAsInt(key)<0);
+		if (start==count()) return null;
+		var entry=entryAt(start);
+		return comparison.applyAsInt(entry.getKey())==0 ? entry : null;
 	}
 
 	/** Returns the updated tree. Replacing a value retains the original key. */

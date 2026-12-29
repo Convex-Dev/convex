@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.IntFunction;
 import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
@@ -145,6 +146,17 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 		return rank+slot(node,key);
 	}
 
+	private int partitionSlot(AVector<ACell> keys,boolean isLeaf,Predicate<? super K> before) {
+		int lo=0, hi=keys.size();
+		while (lo<hi) {
+			int mid=(lo+hi)>>>1;
+			K key=isLeaf ? item(pair(keys,mid),0) : item(keys,mid);
+			if (before.test(key)) lo=mid+1;
+			else hi=mid;
+		}
+		return lo;
+	}
+
 	@Override
 	protected long partitionPoint(Predicate<? super K> before) {
 		var node=root;
@@ -152,18 +164,43 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 		while (true) {
 			boolean isLeaf=leaf(node);
 			var keys=isLeaf ? node : part(node,0);
-			int lo=0, hi=keys.size();
-			while (lo<hi) {
-				int mid=(lo+hi)>>>1;
-				K key=isLeaf ? item(pair(keys,mid),0) : item(keys,mid);
-				if (before.test(key)) lo=mid+1;
-				else hi=mid;
-			}
+			int lo=partitionSlot(keys,isLeaf,before);
 			if (isLeaf || lo==0) return rank+lo;
 			// The last child whose minimum passes may only partly pass.
 			rank+=offset(node,lo-1);
 			node=child(node,lo-1);
 		}
+	}
+
+	@Override
+	protected MapEntry<K,V> firstMatch(ToIntFunction<? super K> comparison) {
+		Predicate<K> before=key->comparison.applyAsInt(key)<0;
+		var node=root;
+		AVector<ACell> nextParent=null;
+		int nextSlot=0;
+		while (!leaf(node)) {
+			var keys=part(node,0);
+			int i=partitionSlot(keys,false,before);
+			// A run can start in the preceding child. Remember the nearest
+			// successor without loading it or walking from the root again.
+			if (i<keys.count()) {
+				nextParent=node;
+				nextSlot=i;
+			}
+			if (i==0) break;
+			node=child(node,i-1);
+		}
+		if (leaf(node)) {
+			int i=partitionSlot(node,true,before);
+			if (i<node.count()) {
+				var candidate=entry(node,i);
+				return comparison.applyAsInt(candidate.getKey())==0 ? candidate : null;
+			}
+		}
+		if (nextParent==null || comparison.applyAsInt(item(part(nextParent,0),nextSlot))!=0) return null;
+		node=child(nextParent,nextSlot);
+		while (!leaf(node)) node=child(node,0);
+		return entry(node,0);
 	}
 
 	@SuppressWarnings("unchecked")

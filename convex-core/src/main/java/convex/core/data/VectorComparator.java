@@ -53,6 +53,39 @@ public final class VectorComparator implements Comparator<AVector<?>> {
 		return key.count()<prefix.count() ? -1 : 0;
 	}
 
+	private static VectorComparator requireOrder(AOrderedTree<? extends AVector<?>,?> tree,ASequence<?> prefix) {
+		if (!(tree.comparator() instanceof VectorComparator order)) {
+			throw new IllegalArgumentException("Prefix searches require a VectorComparator");
+		}
+		order.checkLength(prefix.count());
+		return order;
+	}
+
+	/**
+	 * Zero-based lower bound of the prefix, as for {@link AOrderedTree#seek}.
+	 * Returns the insertion position on a miss, including the tree's count
+	 * if the prefix follows all stored keys. An empty prefix starts at zero.
+	 */
+	public static long seekPrefix(AOrderedTree<? extends AVector<?>,?> tree,ASequence<?> prefix) {
+		return requireOrder(tree,prefix).lowerBound(tree,prefix);
+	}
+
+	private long lowerBound(AOrderedTree<? extends AVector<?>,?> tree,ASequence<?> prefix) {
+		return prefix.count()==0 ? 0 : tree.partitionPoint(key->comparePrefix(key,prefix)<0);
+	}
+
+	/**
+	 * Returns the first stored entry in tree order matching the prefix, or null
+	 * for a miss. An empty prefix selects the first entry in the whole tree.
+	 * The search needs neither the end of the run nor the values of other entries.
+	 */
+	public static <K extends AVector<?>,V extends ACell> MapEntry<K,V> firstEntryWithPrefix(
+			AOrderedTree<K,V> tree,ASequence<?> prefix) {
+		var order=requireOrder(tree,prefix);
+		if (prefix.count()==0) return tree.count()==0 ? null : tree.entryAt(0);
+		return tree.firstMatch(key->order.comparePrefix(key,prefix));
+	}
+
 	/**
 	 * Visits complete keys and values in the contiguous run matching the prefix.
 	 * Uses the tree's own component orders, including their equivalence rules.
@@ -63,15 +96,12 @@ public final class VectorComparator implements Comparator<AVector<?>> {
 	 */
 	public static <K extends AVector<?>,V extends ACell> void forEachPrefix(
 			AOrderedTree<K,V> tree,ASequence<?> prefix,BiConsumer<? super K,? super V> visitor) {
-		if (!(tree.comparator() instanceof VectorComparator order)) {
-			throw new IllegalArgumentException("Prefix visits require a VectorComparator");
-		}
-		order.checkLength(prefix.count());
+		var order=requireOrder(tree,prefix);
 		if (prefix.count()==0) {
 			tree.forEach(visitor);
 			return;
 		}
-		long start=tree.partitionPoint(key->order.comparePrefix(key,prefix)<0);
+		long start=order.lowerBound(tree,prefix);
 		long end=tree.partitionPoint(key->order.comparePrefix(key,prefix)<=0);
 		tree.visit(start,end,visitor);
 	}

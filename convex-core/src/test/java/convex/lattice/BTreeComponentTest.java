@@ -40,6 +40,11 @@ class BTreeComponentTest {
 		});
 		assertTrue(index.containsKey(Vectors.of("ada",12)));
 		assertFalse(index.containsKey(Vectors.of("ada")));
+		var snapshot=index.tree();
+		assertEquals(2,VectorComparator.seekPrefix(snapshot,Vectors.of("Ben")));
+		var first=VectorComparator.firstEntryWithPrefix(snapshot,Vectors.of("ada"));
+		assertEquals(Vectors.of("ADA",37),first.getKey());
+		assertNull(first.getValue());
 		var ids=new ArrayList<ACell>();
 		VectorComparator.forEachPrefix(index.tree(),Vectors.of("ada"),(key,value)->{
 			assertNull(value);
