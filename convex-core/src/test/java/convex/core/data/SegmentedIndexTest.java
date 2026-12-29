@@ -20,7 +20,7 @@ class SegmentedIndexTest {
 	private static final CVMLong B=CVMLong.ONE;
 
 	/** Nested maps with a callable map as the last index. */
-	private record Groups(int getArity, AMap<ACell,ACell> groups) implements ISegmentedIndex<ACell,ACell> {
+	record Groups(int getArity, AMap<ACell,ACell> groups) implements ISegmentedIndex<ACell,ACell> {
 		@Override
 		public IIndex<ACell,ACell> getSubIndex(ACell key) {
 			AMap<ACell,ACell> child=groups.getIn(key);

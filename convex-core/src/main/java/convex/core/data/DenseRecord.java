@@ -1,13 +1,16 @@
 package convex.core.data;
 
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 import convex.core.cvm.RecordFormat;
+import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
 import convex.core.data.type.AType;
 import convex.core.data.type.Types;
 import convex.core.exceptions.InvalidDataException;
 
+/** Raw CAD3 fields keyed by their zero-based position in the encoded vector. */
 public class DenseRecord extends ACAD3Record {
 
 	protected final AVector<ACell> data;
@@ -82,7 +85,7 @@ public class DenseRecord extends ACAD3Record {
 	
 	@Override
 	public ACell get(Keyword key) {
-		// TODO Auto-generated method stub
+		// Field names belong to the application interpreting the record.
 		return null;
 	}
 
@@ -99,23 +102,38 @@ public class DenseRecord extends ACAD3Record {
 	}
 
 	@Override
+	public MapEntry<CVMLong,ACell> getEntry(ACell key) {
+		if (!AInteger.isLong(key)) return null;
+		// Return the ordinal, even if the caller supplied an equal big integer.
+		return entryAt(((AInteger)key).longValue());
+	}
+
+	@Override
 	public AVector<CVMLong> getKeys() {
-		// TODO: allow range access in DenseRecords?
-		return null;
+		AVector<CVMLong> keys=Vectors.empty();
+		for (long i=0;i<count;i++) keys=keys.conj(CVMLong.create(i));
+		return keys;
 	}
 
 	@Override
 	public Set<CVMLong> keySet() {
-		return Sets.empty();
+		ASet<CVMLong> keys=Sets.empty();
+		for (long i=0;i<count;i++) keys=keys.include(CVMLong.create(i));
+		return keys;
+	}
+
+	@Override
+	public void forEach(BiConsumer<? super CVMLong,? super ACell> action) {
+		for (long i=0;i<count;i++) action.accept(CVMLong.create(i),data.get(i));
 	}
 
 	@Override
 	public ACell get(ACell key) {
-		return null;
+		return data.get(key);
 	}
 
-
-
-
-
+	@Override
+	public boolean containsKey(ACell key) {
+		return data.containsKey(key);
+	}
 }

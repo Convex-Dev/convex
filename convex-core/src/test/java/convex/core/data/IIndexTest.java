@@ -3,6 +3,7 @@ package convex.core.data;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -13,13 +14,15 @@ import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 import convex.core.cpos.Block;
+import convex.core.cvm.CVMTag;
 import convex.core.cvm.Keywords;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 
 class IIndexTest {
 
-	private static <K extends ACell,V extends ACell> void checkSingle(
+	static <K extends ACell,V extends ACell> void checkSingle(
 			IIndex<K,V> index, K[] keys, ACell... expected) {
 		assertEquals(1,index.getArity());
 		assertTrue(index.hasArity(1));
@@ -30,6 +33,8 @@ class IIndexTest {
 		assertIterableEquals(matches,index.getMatchesForKeys(keys));
 		AVector<K> vector=Vectors.create(keys);
 		assertIterableEquals(matches,index.getMatchesForKeys(vector));
+		AList<K> list=Lists.create(Arrays.asList(keys));
+		assertIterableEquals(matches,index.getMatchesForKeys(list));
 		var visited=new ArrayList<ACell>();
 		index.forEachMatch(keys[0],visited::add);
 		assertEquals(matches,visited);
@@ -38,6 +43,9 @@ class IIndexTest {
 		assertEquals(matches,visited);
 		visited.clear();
 		index.forEachMatchKeys(vector,visited::add);
+		assertEquals(matches,visited);
+		visited.clear();
+		index.forEachMatchKeys(list,visited::add);
 		assertEquals(matches,visited);
 	}
 
@@ -54,6 +62,20 @@ class IIndexTest {
 		checkSingle(Sets.of(1L),new CVMLong[] {CVMLong.ONE},CVMBool.TRUE);
 		checkSingle(Sets.of(1L),new CVMLong[] {CVMLong.ZERO});
 		checkSingle(Block.create(1L,Vectors.empty()),new Keyword[] {Keywords.TIMESTAMP},CVMLong.ONE);
+	}
+
+	@Test
+	void rawRecordOrdinals() {
+		// This field count does not describe a CVM account.
+		var record=DenseRecord.create(CVMTag.ACCOUNT_STATUS,Vectors.of(null,false));
+		checkSingle(record,new CVMLong[] {CVMLong.ZERO},(ACell)null);
+		checkSingle(record,new CVMLong[] {CVMLong.ONE},CVMBool.FALSE);
+		checkSingle(record,new CVMLong[] {CVMLong.create(-1)});
+		assertNull(record.get(CVMLong.ZERO,Keywords.KEY));
+		assertSame(Keywords.KEY,record.get(CVMLong.create(2),Keywords.KEY));
+		assertFalse(record.containsKey(Keywords.KEY));
+		assertNull(RT.ensureDataStructure(record));
+		assertNull(RT.castFunction(record));
 	}
 
 	@Test
