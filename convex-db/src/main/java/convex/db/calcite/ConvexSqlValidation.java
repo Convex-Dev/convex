@@ -26,6 +26,7 @@ public final class ConvexSqlValidation {
 		String name = CalciteResourceKey.methodName(resource);
 		if (name == null) return null;
 		return switch (name) {
+			case "columnNotNullable" -> "23000";
 			case "objectNotFound",
 				 "objectNotFoundDidYouMean",
 				 "objectNotFoundWithin",

@@ -129,6 +129,10 @@ Convex DB supports standard SQL via Apache Calcite:
   a table DDL grant. Custom schemas can grant
   [`CREATE [UNIQUE] INDEX` and `DROP INDEX`](docs/JDBC.md#index-ddl-on-custom-schemas) independently of row writes.
   A multi-schema database also supports `CREATE SCHEMA` and `DROP SCHEMA`.
+- [Catalogue discovery](docs/JDBC.md#catalogue-discovery) includes SQL
+  `INFORMATION_SCHEMA` views, JDBC primary keys and index columns.
+  [Schema search paths](docs/JDBC.md#schema-search-paths) support ordered
+  lookup across schemas, including PostgreSQL `SET search_path`.
 - **DML**: `INSERT`, `UPDATE`, `DELETE`
 - **Queries**: `SELECT`, `WHERE`, `ORDER BY`, `LIMIT`, `OFFSET`
 - **Joins**: `INNER JOIN`, `LEFT JOIN`, `RIGHT JOIN`, `FULL OUTER JOIN`, `CROSS JOIN`

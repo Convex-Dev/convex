@@ -22,6 +22,7 @@ import convex.core.util.Shutdown;
 import convex.db.ConvexDB;
 import convex.db.calcite.ConvexSchema;
 import convex.db.calcite.CatalogRoot;
+import convex.db.calcite.InformationSchema;
 import convex.db.calcite.IndexDdl;
 import convex.db.calcite.DatabaseWriter;
 import convex.db.calcite.ConvexPrepare;
@@ -303,6 +304,11 @@ public class ConvexDriver extends Driver {
 
 		// Set up ConvexSchema
 		if (conn instanceof CalciteConnection calciteConn) {
+			boolean lower = identifiers == IdentifierPolicy.LOWER;
+			String information = lower ? "information_schema" : "INFORMATION_SCHEMA";
+			if (calciteConn.getRootSchema().getSubSchema(information) == null && !information.equals(name)) {
+				calciteConn.getRootSchema().add(information, new InformationSchema(lower));
+			}
 			if (schema != null) calciteConn.getRootSchema().add(name, schema);
 			calciteConn.setSchema(name);
 		}

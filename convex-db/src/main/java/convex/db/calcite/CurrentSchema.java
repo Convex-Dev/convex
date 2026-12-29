@@ -6,6 +6,7 @@ import java.util.List;
 import org.apache.calcite.DataContext;
 import org.apache.calcite.adapter.enumerable.CallImplementor;
 import org.apache.calcite.jdbc.CalciteConnection;
+import org.apache.calcite.jdbc.ConvexMeta;
 import org.apache.calcite.linq4j.tree.Expressions;
 import org.apache.calcite.schema.FunctionParameter;
 import org.apache.calcite.schema.ImplementableFunction;
@@ -41,6 +42,18 @@ public final class CurrentSchema implements ImplementableFunction {
 
 	/** Called by generated code on the executing connection, including prepared statements. */
 	public static String value(DataContext context) {
+		var path = ConvexMeta.searchPath(context);
+		if (path != null) {
+			var names = new CatalogMetadata(context).schemaNames();
+			var connection = (CalciteConnection) context.getQueryProvider();
+			for (var name : path) {
+				if (names.contains(name) || ConvexMeta.explicitMount(connection.getRootSchema(), name)) return name;
+				if (!connection.config().caseSensitive()) {
+					for (var stored : names) if (stored.equalsIgnoreCase(name)) return stored;
+				}
+			}
+			return null;
+		}
 		try {
 			return ((CalciteConnection) context.getQueryProvider()).getSchema();
 		} catch (SQLException e) {

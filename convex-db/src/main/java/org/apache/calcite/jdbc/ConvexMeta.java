@@ -1,17 +1,26 @@
 package org.apache.calcite.jdbc;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.TreeSet;
 
 import org.apache.calcite.DataContext;
 import org.apache.calcite.avatica.AvaticaConnection;
 import org.apache.calcite.schema.SchemaPlus;
 
-import convex.db.calcite.ConvexSchema;
+import convex.db.calcite.CatalogMetadata;
 import convex.db.calcite.CatalogRoot;
+import convex.db.calcite.ConvexSchema;
 import convex.db.calcite.PointQueryPlans;
+import convex.db.lattice.TableView;
 import convex.lattice.MergeConflictException;
 
 /**
@@ -43,6 +52,66 @@ public class ConvexMeta extends CalciteMetaImpl {
 	private final CalciteConnectionImpl calciteConnection;
 	private final PointQueryPlans pointQueries = new PointQueryPlans();
 	private CatalogRoot catalog;
+	private List<String> searchPath;
+
+	public void setSearchPath(List<String> names) {
+		searchPath = names == null ? null : List.copyOf(names);
+		pointQueries().clear();
+	}
+
+	public boolean hasSearchPath() { return searchPath != null; }
+
+	/** Null means the normal Calcite connection default. Never cache schema handles across drafts. */
+	public static List<String> searchPath(DataContext context) {
+		if (context.getQueryProvider() instanceof CalciteConnectionImpl connection
+				&& connection.meta() instanceof ConvexMeta meta) return meta.searchPath;
+		return null;
+	}
+
+	private List<CatalogMetadata.Relation> relations(String catalogName, String schema, String table) {
+		if (catalogName != null && !catalogName.isEmpty() && !catalogName.equals(connProps.getCatalog())) return List.of();
+		return CatalogMetadata.forConnection(calciteConnection).relations(schema, table);
+	}
+
+	@Override public MetaResultSet getPrimaryKeys(ConnectionHandle ch, String catalog, String schema, String table) {
+		var rows = new ArrayList<Object>();
+		for (var relation : relations(catalog, schema, table)) {
+			var binding = relation.table().getBinding();
+			var columns = binding.columnNames();
+			var keys = binding.primaryKey();
+			// JDBC sorts by column name. KEY_SEQ retains the declared order.
+			var sorted = keys.stream().sorted(Comparator.comparing(i -> columns[i])).toList();
+			for (int key : sorted) {
+				rows.add(new Object[]{connProps.getCatalog(), relation.schema(), relation.name(), columns[key],
+						(short) (1 + keys.indexOf(key)), relation.primaryName()});
+			}
+		}
+		return createResultSet(Map.of(), fieldMetaData(MetaPrimaryKey.class).columns, CursorFactory.ARRAY, new Frame(0, true, rows));
+	}
+
+	@Override public MetaResultSet getIndexInfo(ConnectionHandle ch, String catalog, String schema, String table,
+			boolean unique, boolean approximate) {
+		var rows = new ArrayList<Object>();
+		for (var relation : relations(catalog, schema, table)) {
+			var columns = relation.table().getBinding().columnNames();
+			var order = Comparator.comparing(TableView.IndexInfo::unique).reversed().thenComparing(relation::indexName);
+			for (var index : relation.table().indexes().stream().sorted(order).toList()) {
+				if (unique && !index.unique()) continue;
+				short position = 0;
+				for (var column : index.columns()) {
+					String direction = switch (column.direction()) {
+						case ASC -> "A";
+						case DESC -> "D";
+						case UNSPECIFIED -> null;
+					};
+					rows.add(new Object[]{connProps.getCatalog(), relation.schema(), relation.name(), !index.unique(),
+							null, relation.indexName(index), DatabaseMetaData.tableIndexOther, ++position,
+							columns[column.ordinal()], direction, null, null, null});
+				}
+			}
+		}
+		return createResultSet(Map.of(), fieldMetaData(MetaIndexInfo.class).columns, CursorFactory.ARRAY, new Frame(0, true, rows));
+	}
 
 	/** Supply the connection's dynamic root through Calcite's package-private driver API. */
 	public static CalciteConnection openCatalog(Driver driver, Properties properties, CatalogRoot catalog) {
@@ -56,6 +125,14 @@ public class ConvexMeta extends CalciteMetaImpl {
 	/** Only schemas from the directory share its snapshot. An explicit mount takes precedence in Calcite. */
 	public static boolean explicitMount(SchemaPlus root, String name) {
 		return CalciteSchema.from(root).subSchemaMap.containsKey(name, true);
+	}
+
+	public static Set<String> mountedNames(SchemaPlus root) {
+		var names = new TreeSet<String>();
+		CalciteSchema.from(root).subSchemaMap.map().forEach((name, sub) -> {
+			if (sub.schema instanceof ConvexSchema) names.add(name);
+		});
+		return names;
 	}
 
 	public static CatalogRoot catalog(DataContext context) {

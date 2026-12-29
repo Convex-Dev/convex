@@ -7,6 +7,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,6 +27,7 @@ import convex.db.lattice.SQLDatabase;
 class DdlNameResolutionTest {
 
 	private static final ConvexType[] TYPES = {ConvexType.INTEGER, ConvexType.VARCHAR};
+	private static final AtomicInteger NEXT_DATABASE = new AtomicInteger();
 
 	private ConvexDB cdb;
 	private SQLDatabase db;
@@ -34,7 +36,7 @@ class DdlNameResolutionTest {
 
 	@BeforeEach
 	void setUp() throws Exception {
-		dbName = "lower_case_db_" + System.nanoTime();
+		dbName = "lower_case_db_" + NEXT_DATABASE.getAndIncrement();
 		cdb = ConvexDB.create(RowLWW::merge);
 		db = cdb.database(dbName);
 		cdb.register(dbName);

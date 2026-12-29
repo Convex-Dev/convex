@@ -202,6 +202,50 @@ connections keep their storage formats. Independently mounted views outside
 the catalogue have separate read scopes and cannot receive writes in its
 manual transaction.
 
+### Catalogue discovery
+
+Use JDBC `DatabaseMetaData.getPrimaryKeys` and `getIndexInfo` with the stored
+schema and table names. Pass a null schema to include all visible schemas.
+Read `KEY_SEQ` for primary-key order because JDBC returns those rows by
+column name. The index metadata uses one-based `ORDINAL_POSITION` and
+reports directions as `A`, `D` or null for an unspecified order.
+
+The read-only `INFORMATION_SCHEMA` describes application objects visible
+to the executing statement, including changes in its own transaction.
+JDBC classifies these views as system tables. The supported views are
+`SCHEMATA`, `TABLES`, `COLUMNS`, `TABLE_CONSTRAINTS`, `KEY_COLUMN_USAGE`
+and a Convex extension, `INDEXES`. Constraint views cover primary keys.
+Each unnamed primary key has the display name `<table>_pkey`. Unique
+secondary indexes appear in `INDEXES`.
+
+```sql
+SELECT index_name, is_unique, column_name, ordinal_position, sort_order
+FROM information_schema.indexes
+WHERE table_schema = 'AUDIT' AND table_name = 'ITEMS'
+ORDER BY index_name, ordinal_position
+```
+
+A custom `TableView` inherits primary-key metadata from its binding.
+Override `indexes()` to report all visible indexes, including the primary
+key. Use zero-based column ordinals in declared key order. Leave out any
+extra columns used internally to distinguish rows. This metadata can
+change independently of the logical binding and of the access paths
+available to the current query.
+
+### Schema search paths
+
+For ordered lookup across schemas on a JDBC connection, use
+`c.unwrap(ConvexConnection.class).setSearchPath(List.of("AUDIT", "PUBLIC"))`.
+Pass stored names. The path applies to newly prepared SQL. JDBC
+`getSchema()` still reports the single default. Calling `setSchema` clears
+the path. A prepared JDBC statement keeps its resolved table names.
+
+Each unqualified table resolves independently in path order. Missing schemas
+are skipped. `CURRENT_SCHEMA` and `CREATE TABLE` use the first existing
+schema. An empty path requires qualified application table names and
+`CURRENT_SCHEMA` returns null. Specify the schema for `DROP INDEX` if a
+custom provider does not expose its secondary indexes for discovery.
+
 ### Table DDL and catalogue transactions
 
 Use `ConvexDriver.connect(name, db)` for full access to a writable
@@ -681,3 +725,21 @@ Each client connection opens a JDBC connection, by default to
 `jdbc:convex:database=<name>` for the server's database, so it shares the cursor
 chain of the `ConvexDB` registered under that name.
 `PgServer.builder().connectionSupplier(...)` supplies connections another way.
+
+On Convex connections the PostgreSQL server accepts the startup
+`search_path` parameter (pgJDBC `currentSchema`), `SHOW search_path`,
+`SET [SESSION | LOCAL] search_path TO ...` and `RESET search_path`.
+The initial path defaults to the JDBC schema. A session setting survives
+commit and rolls back with the transaction. A local setting expires when
+the transaction ends. Changing the path causes retained statements to
+resolve again on next use, with the same result-type check as a table change.
+
+```sql
+SET search_path TO audit, public
+```
+
+The server searches `pg_catalog` implicitly first unless the path lists
+it explicitly. Its namespace, table and column views cover all visible
+application schemas. Use `INFORMATION_SCHEMA.INDEXES` for index discovery.
+Virtual PostgreSQL object IDs are useful for joins within a snapshot and
+can change after DDL.

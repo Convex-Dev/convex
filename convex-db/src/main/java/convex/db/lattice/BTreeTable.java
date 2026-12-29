@@ -395,6 +395,23 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		/** All secondary index names in this snapshot. */
 		public Set<String> indexNames() { return java.util.Collections.unmodifiableSet(indexes.keySet()); }
 
+		@Override public List<IndexInfo> indexes() {
+			var result = new ArrayList<IndexInfo>();
+			var primary = fixed.definition.sqlPrimary;
+			result.add(new IndexInfo(null, true, true, getBinding().primaryKey().stream()
+					.map(i -> new IndexColumn(i, primary.isEmpty() ? Direction.UNSPECIFIED : Direction.ASC)).toList()));
+			for (var index : indexes.values()) {
+				var columns = new ArrayList<IndexColumn>();
+				for (var column : index.spec.columns) {
+					var direction = index.sqlOrder.isEmpty() ? Direction.UNSPECIFIED
+							: index.sqlOrder.get(columns.size()).descending ? Direction.DESC : Direction.ASC;
+					columns.add(new IndexColumn(column.ordinal, direction));
+				}
+				result.add(new IndexInfo(index.spec.name, index.spec.unique, false, columns));
+			}
+			return List.copyOf(result);
+		}
+
 		@Override public Binding getBinding() { return fixed.definition.binding; }
 		@Override public long getRowCount() { return countRows(); }
 		@Override public long countRows() { return primary().count(); }

@@ -3,6 +3,7 @@ package convex.db.calcite;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.calcite.DataContext;
@@ -105,6 +106,19 @@ public class ConvexSchemaFactory implements SchemaFactory {
 
 	/** Redirect this statement's scans without changing any connection-wide mounts. */
 	public record StatementContext(DataContext source, ConvexSchema target) implements DelegatingContext {}
+
+	/** Enumerate the same Convex mounts that this execution can read, including empty schemas. */
+	static Set<String> schemaNames(DataContext context) {
+		if (context instanceof StatementContext local) context = local.source();
+		var root = root(context);
+		var names = ConvexMeta.mountedNames(root);
+		if (context instanceof QueryContext query && query.catalog != null) {
+			for (String name : query.catalog.schemaNames()) {
+				if (!ConvexMeta.explicitMount(root, name)) names.add(name);
+			}
+		}
+		return names;
+	}
 
 	/**
 	 * Gets a table from the schema attached to the current connection's data context.

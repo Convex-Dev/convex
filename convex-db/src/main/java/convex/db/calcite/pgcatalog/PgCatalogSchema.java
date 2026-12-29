@@ -4,14 +4,20 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.apache.calcite.DataContext;
+import org.apache.calcite.linq4j.Enumerable;
+import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rel.type.RelDataTypeFactory;
+import org.apache.calcite.schema.ScannableTable;
 import org.apache.calcite.schema.Table;
 import org.apache.calcite.schema.impl.AbstractSchema;
+import org.apache.calcite.schema.impl.AbstractTable;
 
+import convex.db.calcite.CatalogMetadata;
 import convex.db.calcite.ConvexSchema;
-import convex.db.calcite.ConvexSchemaFactory;
 import convex.db.lattice.TableView;
 
 /**
@@ -36,23 +42,59 @@ public class PgCatalogSchema extends AbstractSchema {
 		tableMap.put("pg_tables", new PgTablesTable(convexSchema));
 	}
 
-	record Relation(int oid, String name, TableView table) {
+	/** Root catalogue for wire clients. Match the connection's identifier policy. */
+	public static PgCatalogSchema root(boolean lower) {
+		var catalog = new PgCatalogSchema(null);
+		if (!lower) {
+			var tables = Map.copyOf(catalog.tableMap);
+			catalog.tableMap.clear();
+			tables.forEach((name, table) -> catalog.tableMap.put(name.toUpperCase(Locale.ROOT), new UpperCaseTable((ScannableTable) table)));
+		}
+		return catalog;
+	}
+
+	private static final class UpperCaseTable extends AbstractTable implements ScannableTable {
+		private final ScannableTable source;
+
+		UpperCaseTable(ScannableTable source) { this.source = source; }
+
+		@Override public RelDataType getRowType(RelDataTypeFactory factory) {
+			var builder = factory.builder();
+			for (var field : source.getRowType(factory).getFieldList()) {
+				builder.add(field.getName().toUpperCase(Locale.ROOT), field.getType());
+			}
+			return builder.build();
+		}
+
+		@Override public Enumerable<Object[]> scan(DataContext root) { return source.scan(root); }
+	}
+
+	record Relation(int oid, int namespace, String schema, String name, TableView table) {
 		boolean hasIndex() {
-			return table instanceof TableView.Keyed && !table.getBinding().primaryKey().isEmpty();
+			return !table.indexes().isEmpty();
 		}
 	}
 
 	/** All virtual catalogues enumerate the same names in the same order, with no shared counters. */
 	static List<Relation> relations(DataContext context, ConvexSchema schema) {
+		if (context != null) {
+			var metadata = new CatalogMetadata(context);
+			var namespaces = PgNamespaceTable.namespaces(metadata);
+			var relations = new ArrayList<Relation>();
+			for (var table : metadata.relations(null, null)) {
+				relations.add(new Relation(16385 + relations.size(), namespaces.get(table.schema()),
+						table.schema(), table.name(), table.table()));
+			}
+			return relations;
+		}
 		if (schema == null) return List.of();
-		if (context != null) schema = ConvexSchemaFactory.getSchema(context, schema.getName());
 		var view = schema.getView();
 		String[] names = view.getTableNames().clone();
 		Arrays.sort(names);
 		var relations = new ArrayList<Relation>(names.length);
 		for (int i = 0; i < names.length; i++) {
 			var table = view.getTableView(names[i]);
-			if (table != null) relations.add(new Relation(16385 + i, names[i], table));
+			if (table != null) relations.add(new Relation(16385 + i, PgNamespaceTable.OID_PUBLIC, schema.getName(), names[i], table));
 		}
 		return relations;
 	}

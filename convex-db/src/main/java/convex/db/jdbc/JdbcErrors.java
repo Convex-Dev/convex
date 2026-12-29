@@ -16,6 +16,7 @@ import java.sql.SQLSyntaxErrorException;
 import java.sql.Statement;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Set;
 
 import org.apache.calcite.jdbc.CalciteConnection;
@@ -43,7 +44,7 @@ final class JdbcErrors {
 				.withQuotedCasing(config.quotedCasing()).withUnquotedCasing(config.unquotedCasing())
 				.withQuoting(config.quoting()).withConformance(config.conformance())
 				.withCaseSensitive(config.caseSensitive());
-		return (Connection) wrap(connection, CalciteConnection.class, null, null, parser, null, meta);
+		return (Connection) wrap(connection, ConvexConnection.class, null, null, parser, null, meta);
 	}
 
 	private static Object wrap(Object target, Class<?> type, Connection connection, Statement statement,
@@ -83,6 +84,12 @@ final class JdbcErrors {
 				throw new SQLException("Cannot unwrap JDBC access boundary to " + args[0], "0A000");
 			}
 			if (name.equals("isWrapperFor")) return ((Class<?>) args[0]).isInstance(proxy);
+			if (name.equals("setSearchPath")) {
+				@SuppressWarnings("unchecked") var path = (List<String>) args[0];
+				meta.setSearchPath(path);
+				return null;
+			}
+			if (name.equals("setSchema")) meta.setSearchPath(null);
 			if (name.equals("getConnection") && connection != null) return connection;
 			if (name.equals("getStatement") && statement != null) return statement;
 			if (target instanceof DatabaseMetaData) {
@@ -110,7 +117,7 @@ final class JdbcErrors {
 					if (args != null && args.length > 0 && args[0] instanceof String sql) {
 						SqlNode node = SqlParser.create(sql, parser).parseStmt();
 						query = isQuery(node);
-						if (execute && query) pointQuery = meta.pointQueries().parsed(sql, node);
+						if (execute && query && !meta.hasSearchPath()) pointQuery = meta.pointQueries().parsed(sql, node);
 					}
 					if (Boolean.FALSE.equals(query)) {
 						if (owner.isReadOnly()) throw new SQLException("Cannot execute a write on a read-only database connection", "25006");

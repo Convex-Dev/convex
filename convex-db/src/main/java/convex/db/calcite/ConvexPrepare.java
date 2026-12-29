@@ -1,6 +1,7 @@
 package convex.db.calcite;
 
 import java.lang.reflect.Type;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
@@ -9,6 +10,7 @@ import java.util.function.UnaryOperator;
 import org.apache.calcite.adapter.enumerable.EnumerableConvention;
 import org.apache.calcite.adapter.enumerable.EnumerableRel;
 import org.apache.calcite.adapter.java.JavaTypeFactory;
+import org.apache.calcite.avatica.util.Casing;
 import org.apache.calcite.avatica.Meta;
 import org.apache.calcite.config.CalciteConnectionConfig;
 import org.apache.calcite.interpreter.BindableConvention;
@@ -40,6 +42,7 @@ import org.apache.calcite.tools.Program;
 import org.apache.calcite.tools.Programs;
 
 import convex.db.calcite.convention.ConvexRel;
+import convex.db.calcite.pgcatalog.PgCatalogSchema;
 import convex.db.calcite.rel.ConvexExists;
 import convex.db.calcite.rel.ConvexIndexScan;
 import convex.db.calcite.rel.ConvexResultConverter;
@@ -58,7 +61,8 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 	public <T> CalciteSignature<T> prepareSql(Context context, Query<T> query, Type elementType, long maxRowCount) {
 		String sql = query.sql;
 		if (elementType == Object[].class && sql != null && sql.indexOf('=') >= 0 && sql.indexOf('?') < 0) {
-			var cache = ConvexMeta.pointQueries(context.getDataContext());
+			var cache = ConvexMeta.searchPath(context.getDataContext()) == null
+					? ConvexMeta.pointQueries(context.getDataContext()) : null;
 			if (cache != null) {
 				CalciteSignature<T> plan = cache.lookup(context, sql, maxRowCount,
 						template -> preparePlan(context, Query.of(template), elementType, maxRowCount));
@@ -73,6 +77,7 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 		if (plan.statementType != Meta.StatementType.SELECT) return plan;
 		var current = new AtomicReference<>(plan);
 		var schema = List.copyOf(context.getDefaultSchemaPath());
+		var path = ConvexMeta.searchPath(context.getDataContext());
 		// The delegated signature already applies the JDBC row limit.
 		return new CalciteSignature<>(plan.sql, plan.parameters, plan.internalParameters, plan.rowType,
 				plan.columns, plan.cursorFactory, plan.rootSchema, plan.getCollationList(), -1,
@@ -80,7 +85,8 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 					var read = new ConvexSchemaFactory.QueryContext(ctx);
 					var attempt = current.get();
 					read.internal = attempt.internalParameters;
-					read.canReplan = query.sql != null && schema.equals(context.getDefaultSchemaPath());
+					read.canReplan = query.sql != null && schema.equals(context.getDefaultSchemaPath())
+							&& Objects.equals(path, ConvexMeta.searchPath(ctx));
 					try {
 						return attempt.enumerable(read);
 					} catch (ConvexSchemaFactory.Replan lost) {
@@ -107,6 +113,36 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 						read.canReplan = false;
 					}
 				}, plan.statementType);
+	}
+
+	/** Calcite resolves each table independently, then expands identifiers to their full names. */
+	private static final class PathReader extends CalciteCatalogReader {
+		static CalciteCatalogReader forContext(CalciteCatalogReader reader, Context context) {
+			var path = ConvexMeta.searchPath(context.getDataContext());
+			// Only wire sessions mount this system schema at the root. Its implicit
+			// position affects lookup, never CURRENT_SCHEMA or CREATE TABLE.
+			String pg = context.config().unquotedCasing() == Casing.TO_LOWER ? "pg_catalog" : "PG_CATALOG";
+			var root = context.getRootSchema();
+			if (ConvexMeta.explicitMount(root.plus(), pg) && root.getSubSchema(pg, true).schema instanceof PgCatalogSchema) {
+				if (path == null) path = context.getDefaultSchemaPath();
+				if (!path.contains(pg)) {
+					path = new ArrayList<>(path);
+					path.add(0, pg);
+				}
+			}
+			return path == null ? reader : new PathReader(reader, path, context);
+		}
+
+		PathReader(CalciteCatalogReader reader, List<String> path, Context context) {
+			super(reader.getRootSchema(), reader.nameMatcher(), paths(path), context.getTypeFactory(), context.config());
+		}
+
+		private static List<List<String>> paths(List<String> names) {
+			var paths = new ArrayList<List<String>>();
+			for (var name : names) paths.add(List.of(name));
+			paths.add(List.of());
+			return paths;
+		}
 	}
 
 	@Override
@@ -194,15 +230,16 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 				Prepare.CatalogReader catalogReader,
 				UnaryOperator<SqlValidator.Config> transform) {
 			CalciteConnectionConfig config = prepareContext.config();
+			var reader = PathReader.forContext((CalciteCatalogReader) catalogReader, prepareContext);
 			SqlOperatorTable opTab0 = config.fun(SqlOperatorTable.class, SqlStdOperatorTable.instance());
-			SqlOperatorTable opTab = SqlOperatorTables.chain(List.of(opTab0, (CalciteCatalogReader) catalogReader));
+			SqlOperatorTable opTab = SqlOperatorTables.chain(List.of(opTab0, reader));
 			JavaTypeFactory typeFactory = prepareContext.getTypeFactory();
 			SqlValidator.Config validatorConfig = transform.apply(SqlValidator.Config.DEFAULT
 					.withLenientOperatorLookup(config.lenientOperatorLookup())
 					.withConformance(config.conformance())
 					.withDefaultNullCollation(config.defaultNullCollation())
 					.withIdentifierExpansion(true));
-			return new ConvexSqlValidator(opTab, (CalciteCatalogReader) catalogReader,
+			return new ConvexSqlValidator(opTab, reader,
 					typeFactory, validatorConfig);
 		}
 	}

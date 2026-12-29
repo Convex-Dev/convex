@@ -3,6 +3,7 @@ package convex.db.psql;
 import convex.core.crypto.TLS;
 import convex.core.util.Cleanup;
 import convex.db.calcite.StalePlanException;
+import convex.db.jdbc.ConvexConnection;
 import convex.db.psql.msg.*;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
@@ -15,7 +16,9 @@ import org.slf4j.LoggerFactory;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.*;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -32,7 +35,8 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private static final Logger log = LoggerFactory.getLogger(PgProtocolHandler.class);
 	private static final AtomicInteger processIdCounter = new AtomicInteger(1000);
 
-	/** Single-quoted literals and double-quoted identifiers, with doubled-quote escapes */
+	private static final Pattern CURRENT_SCHEMA = Pattern.compile("(?i)\\bcurrent_schema\\s*\\(\\s*\\)");
+	private static final Pattern PARAMETER = Pattern.compile("(?<![\\p{L}\\p{N}_$])\\$\\d+");
 
 	/** The ::type casts removed by rewriteQuery, matched as whole type names */
 	private static final Pattern CAST = Pattern.compile(
@@ -50,6 +54,8 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private Connection connection;
 	private String user;
 	private String database;
+	private String startupPath;
+	private PgSearchPath searchPath;
 	private int processId;
 	private int secretKey;
 	private boolean authenticated = false;
@@ -189,6 +195,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 		this.user = startup.params().get("user");
 		this.database = startup.params().get("database");
+		this.startupPath = startup.params().get("search_path");
 
 		if (requiredPassword != null && !requiredPassword.isEmpty()) {
 			// Request password authentication (always ask before rejecting a wrong user)
@@ -236,6 +243,9 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		// Get a connection
 		try {
 			connection = connectionSupplier.get();
+			if (connection != null && connection.isWrapperFor(ConvexConnection.class)) {
+				searchPath = new PgSearchPath(connection, user, startupPath);
+			}
 		} catch (Exception e) {
 			log.error("Failed to get connection", e);
 			write(ctx, ErrorResponse.fromException(e));
@@ -290,9 +300,10 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 				requireTransactionNotFailed();
 				if (deallocate(ctx, sql)) continue;
 
+				if (pathCommand(ctx, sql, true)) continue;
 				// Handle special commands
 				if (sql.toUpperCase().startsWith("SET ")) {
-					// Ignore SET commands for now
+					// Other session settings remain compatibility no-ops.
 					write(ctx, CommandComplete.set());
 					continue;
 				}
@@ -319,6 +330,23 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		ctx.flush();
 	}
 
+	private static final RowDescription PATH_DESCRIPTION = new RowDescription(new RowDescription.Column[]{
+			new RowDescription.Column("search_path", 0, 0, PgType.TEXT, (short) -1, -1, 0)});
+
+	private boolean pathCommand(ChannelHandlerContext ctx, String sql, boolean describe) throws SQLException {
+		if (searchPath == null) return false;
+		var command = searchPath.parse(sql);
+		if (command == null) return false;
+		if (command.tag().equals("SHOW")) {
+			if (describe) write(ctx, PATH_DESCRIPTION);
+			write(ctx, new DataRow(new byte[][]{searchPath.show().getBytes(StandardCharsets.UTF_8)}));
+		} else {
+			searchPath.set(command, transactionStatus == ReadyForQuery.IN_TRANSACTION);
+		}
+		write(ctx, new CommandComplete(command.tag()));
+		return true;
+	}
+
 	// ========== Transaction control ==========
 
 	/**
@@ -337,6 +365,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 			case BEGIN -> {
 				if (transactionStatus == ReadyForQuery.IDLE) {
 					connection.setAutoCommit(false);
+					if (searchPath != null) searchPath.begin();
 					transactionStatus = ReadyForQuery.IN_TRANSACTION;
 				}
 				write(ctx, CommandComplete.begin());
@@ -358,11 +387,18 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private void endTransaction(boolean commit) throws SQLException {
 		if (transactionStatus == ReadyForQuery.IDLE) return;
 		transactionStatus = ReadyForQuery.IDLE;
+		boolean committed = false;
 		try {
-			if (commit) connection.commit();
-			else connection.rollback();
+			if (commit) {
+				connection.commit();
+				committed = true;
+			} else connection.rollback();
 		} finally {
-			connection.setAutoCommit(true);
+			try {
+				if (searchPath != null) searchPath.end(committed);
+			} finally {
+				connection.setAutoCommit(true);
+			}
 		}
 	}
 
@@ -449,7 +485,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		if (sql == null) return sql;
 
 		sql = sql.trim();
-		String lowerSql = sql.toLowerCase();
+		String lowerSql = PgSqlScanner.code(sql).toLowerCase(java.util.Locale.ROOT);
 
 		// TODO: Remove hack needed to handle PostgreSQL regex operators (!~, ~, ~*, !~*)
 		// Proper fix: Register custom Calcite operators for POSIX regex matching,
@@ -460,7 +496,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 		// TODO: Remove hack needed to handle queries for unimplemented pg_catalog tables
 		// Proper fix: Implement virtual tables for pg_constraint, pg_index, pg_proc,
-		// pg_views, pg_settings, pg_am, pg_roles, pg_stat*, and information_schema
+		// pg_views, pg_settings, pg_am, pg_roles, and pg_stat*
 		if (lowerSql.contains("pg_constraint") ||
 			lowerSql.contains("pg_index") ||
 			lowerSql.contains("pg_proc") ||
@@ -468,26 +504,11 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 			lowerSql.contains("pg_settings") ||
 			lowerSql.contains("pg_am") ||
 			lowerSql.contains("pg_roles") ||
-			lowerSql.contains("pg_stat") ||
-			lowerSql.contains("information_schema.")) {
+			lowerSql.contains("pg_stat")) {
 			return null; // Signal to return empty result
 		}
 
-		// TODO: Remove hack needed to emulate PostgreSQL search_path behavior
-		// Proper fix: Implement Calcite's SchemaPlus.setPath() to configure search path,
-		// or use a custom SqlValidator that resolves unqualified table names
-		sql = addPgCatalogPrefix(sql, "pg_database");
-		sql = addPgCatalogPrefix(sql, "pg_type");
-		sql = addPgCatalogPrefix(sql, "pg_class");
-		sql = addPgCatalogPrefix(sql, "pg_namespace");
-		sql = addPgCatalogPrefix(sql, "pg_attribute");
-		sql = addPgCatalogPrefix(sql, "pg_tables");
-
-		// TODO: Remove hack needed to handle CURRENT_SCHEMA function
-		// Proper fix: Register CURRENT_SCHEMA as a Calcite ScalarFunction that
-		// returns the current schema from session context
-		sql = sql.replaceAll("(?i)CURRENT_SCHEMA\\s*\\(\\s*\\)", "'public'");
-		sql = sql.replaceAll("(?i)\\bCURRENT_SCHEMA\\b", "'public'");
+		sql = PgSqlScanner.replaceCode(sql, CURRENT_SCHEMA, "CURRENT_SCHEMA");
 
 		// TODO: Remove hack needed to handle CURRENT_DATABASE function
 		// Proper fix: Register CURRENT_DATABASE as a Calcite ScalarFunction that
@@ -539,7 +560,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	 * only, so ::int does not consume the prefix of ::int4 or ::interval.
 	 */
 	static String stripCasts(String sql) {
-		return CAST.matcher(sql).replaceAll("");
+		return PgSqlScanner.replaceCode(sql, CAST, "");
 	}
 
 	/**
@@ -587,7 +608,10 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	// The JDBC statement prepared for each statement above, made on its first Execute and
 	// reused for every later one: binding new values and executing again skips parsing and
 	// planning. By identity: a statement parsed again under the same name is a new one.
-	private final Map<PreparedStmt, PreparedStatement> jdbcStatements = new java.util.IdentityHashMap<>();
+	private record Kept(PreparedStatement statement, List<String> path) {}
+	private final Map<PreparedStmt, Kept> jdbcStatements = new java.util.IdentityHashMap<>();
+
+	private List<String> currentPath() { return searchPath == null ? null : searchPath.current(); }
 
 	private void handleParse(ChannelHandlerContext ctx, PgMessageDecoder.Parse parse) {
 		if (!authenticated) {
@@ -760,26 +784,19 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		if (transactionControl(ctx, stmt.query().trim())) return;
 		requireTransactionNotFailed();
 		if (deallocate(ctx, stmt.query())) return;
+		if (pathCommand(ctx, stmt.query(), false)) return;
+
+		// A described portal must keep its result type even if it has no parameters.
+		if ((paramValues == null || paramValues.length == 0) && !jdbcStatements.containsKey(stmt)) {
+			executeQuery(ctx, stmt.query(), false, resultFormats);
+			return;
+		}
 
 		String sql = rewriteQuery(stmt.query());
 		int[] paramTypes = stmt.paramTypes();
 
 		if (sql == null) {
 			write(ctx, CommandComplete.select(0));
-			return;
-		}
-
-		// If no parameters, execute directly
-		if (paramValues == null || paramValues.length == 0) {
-			executeQuery(ctx, sql, false, resultFormats);
-			return;
-		}
-
-		// For pg_catalog queries, substitute parameters directly
-		// (Calcite's virtual tables don't support prepared statements well)
-		if (isCatalogQuery(sql)) {
-			String substituted = substituteParameters(sql, paramValues, paramFormats);
-			executeQuery(ctx, substituted, false, resultFormats);
 			return;
 		}
 
@@ -818,7 +835,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private static boolean bindAndExecute(PreparedStatement pstmt, byte[][] paramValues, short[] paramFormats, int[] paramTypes) throws SQLException {
 		pstmt.clearParameters();
 		ParameterMetaData inferred = null;
-		for (int i = 0; i < paramValues.length; i++) {
+		for (int i = 0; paramValues != null && i < paramValues.length; i++) {
 			byte[] value = paramValues[i];
 			if (value == null) {
 				pstmt.setNull(i + 1, java.sql.Types.NULL);
@@ -854,7 +871,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 			fresh.close();
 			throw new ResultTypeChanged();
 		}
-		jdbcStatements.put(stmt, fresh);
+		jdbcStatements.put(stmt, new Kept(fresh, currentPath()));
 		old.close();
 		return fresh;
 	}
@@ -885,19 +902,16 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	/**
 	 * The RowDescription of a client's prepared statement, from the metadata of its kept JDBC
 	 * statement, which preparing yields without executing anything. Null if the statement
-	 * returns no rows. Catalogue queries, which are not prepared, are described from a run
-	 * with their parameters as NULL; they read only the catalogue.
+	 * returns no rows.
 	 */
 	private RowDescription describeRows(PreparedStmt stmt) throws SQLException {
 		if (PgTransactionControl.classify(stmt.query()) != null) return null;
+		if (searchPath != null) {
+			var command = searchPath.parse(stmt.query());
+			if (command != null) return command.tag().equals("SHOW") ? PATH_DESCRIPTION : null;
+		}
 		String sql = rewriteQuery(stmt.query());
 		if (sql == null) return null;
-		if (isCatalogQuery(sql)) {
-			try (Statement s = connection.createStatement();
-				 ResultSet rs = s.executeQuery(sql.replaceAll("\\$\\d+", "NULL"))) {
-				return RowDescription.fromMetaData(rs.getMetaData());
-			}
-		}
 		String jdbcSql = jdbcSql(sql);
 		if (!returnsRows(jdbcSql)) return null;
 		return describe(keptStatement(stmt, jdbcSql));
@@ -905,26 +919,20 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	/** The JDBC statement kept for a client's prepared statement, prepared on first use. */
 	private PreparedStatement keptStatement(PreparedStmt stmt, String jdbcSql) throws SQLException {
-		PreparedStatement pstmt = jdbcStatements.get(stmt);
-		if (pstmt == null) {
-			pstmt = connection.prepareStatement(jdbcSql);
-			jdbcStatements.put(stmt, pstmt);
+		var kept = jdbcStatements.get(stmt);
+		if (kept == null) {
+			kept = new Kept(connection.prepareStatement(jdbcSql), currentPath());
+			jdbcStatements.put(stmt, kept);
+		} else if (!Objects.equals(kept.path(), currentPath())) {
+			// A different table can have the same name but a different row description.
+			return prepareAgain(stmt, kept.statement(), jdbcSql);
 		}
-		return pstmt;
+		return kept.statement();
 	}
 
 	/** A query with PostgreSQL's numbered parameters as JDBC's. */
 	private static String jdbcSql(String sql) {
-		return sql.replaceAll("\\$\\d+", "?");
-	}
-
-	/** Whether a query reads the virtual catalogue tables, which Calcite does not prepare with parameters. */
-	private static boolean isCatalogQuery(String sql) {
-		String lowerSql = sql.toLowerCase();
-		return lowerSql.contains("pg_catalog") || lowerSql.contains("pg_database") ||
-			lowerSql.contains("pg_type") || lowerSql.contains("pg_class") ||
-			lowerSql.contains("pg_namespace") || lowerSql.contains("pg_attribute") ||
-			lowerSql.contains("pg_tables");
+		return PgSqlScanner.replaceCode(sql, PARAMETER, "?");
 	}
 
 	private static boolean isStalePlan(Throwable e) {
@@ -1059,60 +1067,6 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	}
 
 	/**
-	 * Adds pg_catalog. prefix to a table name if not already qualified.
-	 * PostgreSQL's search path includes pg_catalog, but Calcite requires explicit schema.
-	 */
-	private String addPgCatalogPrefix(String sql, String tableName) {
-		// Match table name that's not already prefixed with pg_catalog.
-		// Use word boundaries and negative lookbehind for the dot
-		String pattern = "(?i)(?<!pg_catalog\\.)\\b" + tableName + "\\b";
-		return sql.replaceAll(pattern, "pg_catalog." + tableName);
-	}
-
-	/**
-	 * Substitutes $1, $2, etc. with actual parameter values.
-	 * Used for pg_catalog queries where PreparedStatement doesn't work well.
-	 */
-	private String substituteParameters(String sql, byte[][] paramValues, short[] paramFormats) {
-		String result = sql;
-		for (int i = 0; i < paramValues.length; i++) {
-			String placeholder = "\\$" + (i + 1);
-			String replacement;
-
-			if (paramValues[i] == null) {
-				replacement = "NULL";
-			} else {
-				if (!PgMessageDecoder.Bind.binary(paramFormats, i)) {
-					// Text format
-					String strValue = new String(paramValues[i], java.nio.charset.StandardCharsets.UTF_8);
-					// Check if it looks like a boolean or number
-					if (strValue.equalsIgnoreCase("t") || strValue.equalsIgnoreCase("true")) {
-						replacement = "TRUE";
-					} else if (strValue.equalsIgnoreCase("f") || strValue.equalsIgnoreCase("false")) {
-						replacement = "FALSE";
-					} else if (strValue.matches("-?\\d+(\\.\\d+)?")) {
-						replacement = strValue; // Number, no quotes
-					} else {
-						// String - escape single quotes and wrap
-						replacement = "'" + strValue.replace("'", "''") + "'";
-					}
-				} else {
-					// Binary format - represent as hex
-					StringBuilder hex = new StringBuilder("'\\x");
-					for (byte b : paramValues[i]) {
-						hex.append(String.format("%02x", b & 0xff));
-					}
-					hex.append("'");
-					replacement = hex.toString();
-				}
-			}
-
-			result = result.replaceFirst(placeholder, replacement);
-		}
-		return result;
-	}
-
-	/**
 	 * Runs {@code DEALLOCATE [PREPARE] name | ALL}, the SQL form of closing prepared
 	 * statements, which clients such as PHP's PDO send. An unquoted name folds to lower
 	 * case, as PostgreSQL folds identifiers; an unknown name is 26000.
@@ -1238,10 +1192,10 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	/** Closes the JDBC statement prepared for a statement that is closed or replaced, if there is one. */
 	private void closeJdbcStatement(PreparedStmt stmt) {
-		PreparedStatement pstmt = (stmt == null) ? null : jdbcStatements.remove(stmt);
-		if (pstmt != null) {
+		var kept = jdbcStatements.remove(stmt);
+		if (kept != null) {
 			try {
-				pstmt.close();
+				kept.statement().close();
 			} catch (SQLException e) {
 				log.warn("Error closing prepared statement", e);
 			}

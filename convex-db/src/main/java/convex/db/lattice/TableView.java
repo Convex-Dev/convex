@@ -35,6 +35,29 @@ public interface TableView {
 
 		/** Zero-based primary key columns in key order, or empty if none declared. */
 		default List<Integer> primaryKey() { return List.of(); }
+
+		/** Nullability guaranteed by this binding, in zero-based column order. */
+		default boolean nullable(int column) { return !primaryKey().contains(column); }
+	}
+
+	/** Unspecified when a comparator has no equivalent SQL ordering. */
+	enum Direction { ASC, DESC, UNSPECIFIED }
+	/** Zero-based table column and its order within the index. */
+	record IndexColumn(int ordinal, Direction direction) {}
+	/** Snapshot metadata, separate from plan identity. Only an implicit primary key can be unnamed. */
+	record IndexInfo(String name, boolean unique, boolean primary, List<IndexColumn> columns) {
+		public IndexInfo {
+			if (!primary && name == null) throw new IllegalArgumentException("Missing index name");
+			columns = List.copyOf(columns);
+		}
+	}
+
+	/** Declared indexes visible to this reader. Omit implementation-only key suffixes. */
+	default List<IndexInfo> indexes() {
+		var key = getBinding().primaryKey();
+		if (key.isEmpty()) return List.of();
+		return List.of(new IndexInfo(null, true, true,
+				key.stream().map(i -> new IndexColumn(i, Direction.UNSPECIFIED)).toList()));
 	}
 
 	/** Definition against which a query can be planned. */

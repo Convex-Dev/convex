@@ -91,11 +91,11 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 
 	/** Resolve logical names only. The mounted provider controls the catalogue and edits. */
 	public void execute(IndexSqlParser.Statement statement, CalcitePrepare.Context context) {
-		var target = schema(context, statement.table == null ? statement.name : statement.table);
+		var target = statement.table == null ? schema(context, statement.name, Target.INDEX)
+				: schema(context, statement.table, Target.TABLE);
 		try {
 			if (target.left == null) throw new SQLException("Unknown schema", "3F000");
-			var mount = target.left.plus().unwrap(ConvexSchema.class);
-			if (mount == null) throw new SQLException("Index DDL requires a Convex schema", "0A000");
+			if (!(target.left.schema instanceof ConvexSchema mount)) throw new SQLException("Index DDL requires a Convex schema", "0A000");
 			ConvexMeta.checkWriteTarget(context.getDataContext(), mount);
 			var ddl = mount.indexDdl();
 			if (statement.table == null) {
@@ -132,7 +132,7 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 	 * Executes CREATE TABLE by creating a Convex lattice-backed table.
 	 */
 	public void execute(SqlCreateTable create, CalcitePrepare.Context context) {
-		final Pair<CalciteSchema, String> pair = schema(context, create.name);
+		final Pair<CalciteSchema, String> pair = schema(context, create.name, Target.NEW_TABLE);
 		CalciteSchema schema = pair.left;
 		if (schema == null) throw new IllegalStateException(new SQLException("Unknown schema", "3F000"));
 		requireWritable(schema, context);
@@ -234,7 +234,7 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 	 * Executes DROP TABLE / DROP VIEW / DROP SCHEMA etc.
 	 */
 	public void execute(SqlDropObject drop, CalcitePrepare.Context context) {
-		final Pair<CalciteSchema, String> pair = schema(context, drop.name);
+		final Pair<CalciteSchema, String> pair = schema(context, drop.name, Target.TABLE);
 		CalciteSchema schema = pair.left;
 		String name = pair.right;
 		if (schema != null) requireWritable(schema, context);
@@ -280,24 +280,39 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 	}
 
 	private static void requireWritable(CalciteSchema schema, CalcitePrepare.Context context) {
-		ConvexSchema convex = schema.plus().unwrap(ConvexSchema.class);
-		if (convex != null) {
-			if (convex.tableDdl() == null) convex.requireWritable();
-			ConvexMeta.checkWriteTarget(context.getDataContext(), convex);
-		}
+		if (!(schema.schema instanceof ConvexSchema convex)) throw unsupported("DDL outside a Convex schema");
+		if (convex.tableDdl() == null) convex.requireWritable();
+		ConvexMeta.checkWriteTarget(context.getDataContext(), convex);
 	}
 
 	private static IllegalStateException unsupported(String feature) {
 		return new IllegalStateException(new java.sql.SQLFeatureNotSupportedException(feature, "0A000"));
 	}
 
+	private enum Target { NEW_TABLE, TABLE, INDEX }
+
+	/** CREATE uses the first existing schema. Existing objects can belong to a later one. */
 	private static Pair<CalciteSchema, String> schema(
-			CalcitePrepare.Context context, SqlIdentifier id) {
+			CalcitePrepare.Context context, SqlIdentifier id, Target target) {
 		final String name;
 		final List<String> path;
 		if (id.isSimple()) {
-			path = context.getDefaultSchemaPath();
 			name = id.getSimple();
+			var search = ConvexMeta.searchPath(context.getDataContext());
+			if (search != null) {
+				var root = context.getMutableRootSchema();
+				CalciteSchema first = null;
+				for (String candidate : search) {
+					var sub = root.getSubSchema(candidate, caseSensitive(context));
+					if (sub == null) continue;
+					if (first == null) first = sub;
+					if (target == Target.NEW_TABLE || matches(sub, target, name, caseSensitive(context))) {
+						return Pair.of(sub, name);
+					}
+				}
+				return Pair.of(first, name);
+			}
+			path = context.getDefaultSchemaPath();
 		} else {
 			path = Util.skipLast(id.names);
 			name = Util.last(id.names);
@@ -309,6 +324,24 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 			schema = sub;
 		}
 		return Pair.of(schema, name);
+	}
+
+	private static boolean matches(CalciteSchema schema, Target target, String name, boolean exact) {
+		if (!(schema.schema instanceof ConvexSchema mount)) return target == Target.TABLE && schema.getTable(name, exact) != null;
+		var view = mount.getView().forQuery();
+		if (target == Target.TABLE && exact) return view.getTableView(name) != null;
+		for (String table : view.getTableNames()) {
+			if (target == Target.TABLE) {
+				if (name.equalsIgnoreCase(table)) return true;
+				continue;
+			}
+			var value = view.getTableView(table);
+			if (value == null) continue;
+			for (var index : value.indexes()) {
+				if (exact ? name.equals(index.name()) : name.equalsIgnoreCase(index.name())) return true;
+			}
+		}
+		return false;
 	}
 
 	// The mutable DDL schema caches names across statements. Resolve custom

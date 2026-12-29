@@ -52,7 +52,7 @@ public class PgClassTable extends AbstractTable implements ScannableTable {
 			var table = relation.table();
 			var binding = table.getBinding();
 			rows.add(new Object[]{
-				relation.oid(), relation.name(), PgNamespaceTable.OID_PUBLIC,
+				relation.oid(), relation.name(), relation.namespace(),
 				0, 10, "r", (double) table.getRowCount(),
 				relation.hasIndex(), "p", (short) binding.columnNames().length
 			});

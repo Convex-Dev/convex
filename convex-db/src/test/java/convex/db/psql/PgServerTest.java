@@ -101,6 +101,21 @@ public class PgServerTest {
 	}
 
 	@Test
+	void pgJdbcSearchPathIsLocalToTheConnection() throws Exception {
+		String url = "jdbc:postgresql://localhost:" + server.getPort() + "/" + dbName + "?user=testuser";
+		try (var first = DriverManager.getConnection(url + "&currentSchema=missing");
+				var second = DriverManager.getConnection(url)) {
+			assertNull(first.getSchema());
+			assertEquals(dbName, second.getSchema());
+			first.setSchema(dbName);
+			assertEquals(dbName, first.getSchema());
+			first.setSchema(null);
+			assertNull(first.getSchema());
+			assertEquals(dbName, second.getSchema());
+		}
+	}
+
+	@Test
 	public void testServerStartAndStop() throws Exception {
 		PgServer own = PgServer.builder().port(0).database(dbName).build();
 		own.start();

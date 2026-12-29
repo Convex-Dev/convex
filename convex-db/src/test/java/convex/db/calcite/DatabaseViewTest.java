@@ -266,7 +266,7 @@ class DatabaseViewTest {
 		}
 	}
 
-	@Test void catalogUsesTheLogicalDefinitionWithoutScanning() {
+	@Test void catalogUsesTheLogicalDefinitionWithoutScanning() throws Exception {
 		var labels = new Labels();
 		var schema = new ConvexSchema(labels, "CUSTOM");
 		assertEquals("LABELS", new PgTablesTable(schema).scan(null).single()[1]);
@@ -280,6 +280,19 @@ class DatabaseViewTest {
 		assertEquals(relation[0], attributes.get(0)[0]);
 		assertEquals(List.of(false, true), attributes.stream().map(row -> row[5]).toList());
 		labels.definition = new Definition(List.of(0, 1), 3);
+		try (var c = ConvexDriver.connectView("CUSTOM", labels);
+				var keys = c.getMetaData().getPrimaryKeys(null, "CUSTOM", "LABELS");
+				var sql = c.createStatement();
+				var columns = sql.executeQuery("SELECT column_name FROM information_schema.indexes ORDER BY ordinal_position")) {
+			for (String name : List.of("ID", "LABEL")) {
+				assertTrue(keys.next());
+				assertEquals(name, keys.getString("COLUMN_NAME"));
+				assertTrue(columns.next());
+				assertEquals(name, columns.getString(1));
+			}
+			assertFalse(keys.next());
+			assertFalse(columns.next());
+		}
 		assertEquals(List.of(true, true), new PgAttributeTable(schema).scan(null).toList().stream().map(row -> row[5]).toList());
 		labels.definition = new Definition(List.of(), 4);
 		assertEquals(List.of(false, false), new PgAttributeTable(schema).scan(null).toList().stream().map(row -> row[5]).toList());

@@ -23,6 +23,8 @@ import convex.db.ConvexDB;
 import convex.db.calcite.ConvexColumnType;
 import convex.db.calcite.ConvexType;
 import convex.db.jdbc.IdentifierPolicy;
+import convex.db.jdbc.ConvexDriver;
+import convex.db.lattice.MultiSchemaDatabase;
 import convex.db.lattice.RowLWW;
 import convex.db.lattice.SQLDatabase;
 import io.netty.buffer.ByteBuf;
@@ -97,6 +99,62 @@ public class PgExtendedQueryTest {
 		channel.writeInbound(new PgMessageDecoder.Query("ROLLBACK"));
 		assertEquals("CZ", responses());
 		assertEquals("12D[Alice]CZ", query("SELECT name FROM users WHERE id = $1", 23, "1"));
+	}
+
+	private String simple(String sql) {
+		channel.writeInbound(new PgMessageDecoder.Query(sql));
+		return responses();
+	}
+
+	@Test
+	void catalogueParametersAndLowerCaseNames() {
+		assertEquals("12D[" + dbName + "]CZ", query(
+				"SELECT table_schema FROM information_schema.tables WHERE table_name = $1", PgType.TEXT, "users"));
+		assertEquals("12D[" + dbName + "]CZ", query(
+				"SELECT nspname FROM pg_class c JOIN pg_catalog.pg_namespace n ON c.relnamespace=n.oid WHERE relname=$1",
+				PgType.TEXT, "users"));
+		assertEquals("TD[" + dbName + ", current_schema(), pg_class]CZ",
+				simple("SELECT current_schema(), 'current_schema()', 'pg_class'"));
+		assertEquals("CZ", simple("SET search_path TO missing"));
+		assertEquals("TD[null]CZ", simple("SELECT current_schema()"));
+		assertEquals("TD[" + dbName + "]CZ", simple("SELECT schemaname FROM pg_tables WHERE tablename='users'"));
+		assertEquals("CZ", simple("RESET search_path"));
+		assertEquals("TD[" + dbName + "]CZ", simple("SHOW search_path"));
+	}
+
+	@Test
+	void searchPathRebindsNamedQueriesAndFollowsTransactions() {
+		channel.finishAndReleaseAll();
+		var database = MultiSchemaDatabase.create();
+		channel = new EmbeddedChannel(new PgProtocolHandler(() -> {
+			try { return tracked(ConvexDriver.connect(database)); }
+			catch (SQLException e) { throw new RuntimeException(e); }
+		}, null));
+		channel.writeInbound(new PgMessageDecoder.StartupMessage(3, 0, Map.of("user", "testuser", "database", "test")));
+		responses();
+		assertEquals("CCCCCZ", simple("CREATE SCHEMA \"A,B\"; CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER); "
+				+ "CREATE TABLE \"A,B\".t(id INTEGER PRIMARY KEY, v INTEGER); INSERT INTO t VALUES(1,10); "
+				+ "INSERT INTO \"A,B\".t VALUES(1,20)"));
+		parse("find", "SELECT v FROM t WHERE id=$1", PgType.INT4);
+		assertEquals("2D[10]CZ", run("find", "1"));
+		assertEquals("12CZ", execute("SET SESSION search_path = missing, \"A,B\", public", new int[0]));
+		assertEquals("12D[MISSING, \"A,B\", PUBLIC]CZ", execute("SHOW search_path", new int[0]));
+		assertEquals("2D[20]CZ", run("find", "1"));
+		assertEquals("TD[A,B]CZ", simple("SELECT CURRENT_SCHEMA"));
+		assertEquals("CCTD[PUBLIC]CCZ", simple("BEGIN; SET LOCAL search_path TO public; SELECT current_schema(); COMMIT"));
+		assertEquals("2D[20]CZ", run("find", "1"));
+		assertEquals("CCZ", simple("BEGIN; RESET search_path"));
+		assertEquals("2D[10]CZ", run("find", "1"));
+		assertEquals("CZ", simple("ROLLBACK"));
+		assertEquals("2D[20]CZ", run("find", "1"));
+		assertEquals("CZ", simple("SET search_path TO 'public, missing'"));
+		assertEquals("2D[10]CZ", run("find", "1"));
+		assertEquals("E(42601)Z", simple("SET search_path TO public,"));
+		assertEquals("TD[2]CZ", simple("SELECT count(*) FROM pg_class WHERE relname='T'"));
+		assertEquals("CCCZ", simple("CREATE SCHEMA more; CREATE TABLE more.t(id INTEGER PRIMARY KEY, v VARCHAR); SET search_path TO more"));
+		assertEquals("2E(0A000 RevalidateCachedQuery)Z", run("find", "1"));
+		assertEquals("CZ", simple("RESET search_path"));
+		assertEquals("2D[10]CZ", run("find", "1"));
 	}
 
 	// ========== Text format parameters ==========

@@ -2,6 +2,7 @@ package convex.db.psql;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Finds the parts of PostgreSQL SQL text that are not code, by PostgreSQL's lexical rules:
@@ -16,6 +17,23 @@ import java.util.List;
 public final class PgSqlScanner {
 
 	private PgSqlScanner() {}
+
+	/** Replace a token in code, leaving literals, quoted identifiers and comments alone. */
+	static String replaceCode(String sql, Pattern pattern, String replacement) {
+		var call = pattern.matcher(sql);
+		if (!call.find()) return sql;
+		var result = new StringBuilder();
+		int start = 0;
+		for (int i = 0; i < sql.length();) {
+			int end = skip(sql, i);
+			if (end > i) i = end;
+			else if (call.region(i, sql.length()).useTransparentBounds(true).lookingAt()) {
+				result.append(sql, start, i).append(replacement);
+				start = i = call.end();
+			} else i++;
+		}
+		return result.append(sql, start, sql.length()).toString();
+	}
 
 	/**
 	 * Splits a simple query into its statements at each semicolon outside literals,

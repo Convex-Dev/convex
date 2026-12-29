@@ -79,7 +79,7 @@ public class ConvexTable extends AbstractQueryableTable
 			ConvexColumnType[] columnTypes = ConvexColumnType.forBinding(binding);
 			for (int i = 0; i < columnNames.length; i++) {
 				RelDataType type = columnTypes[i].toRelDataType(typeFactory);
-				builder.add(columnNames[i], typeFactory.createTypeWithNullability(type, true));
+				builder.add(columnNames[i], typeFactory.createTypeWithNullability(type, binding.nullable(i)));
 			}
 		}
 		return builder.build();

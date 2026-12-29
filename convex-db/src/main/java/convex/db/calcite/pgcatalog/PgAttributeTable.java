@@ -52,7 +52,6 @@ public class PgAttributeTable extends AbstractTable implements ScannableTable {
 			var binding = relation.table().getBinding();
 			var columns = binding.columnNames();
 			var types = ConvexColumnType.forBinding(binding);
-			var key = binding.primaryKey();
 			for (int i = 0; i < columns.length; i++) {
 				var type = types[i];
 				int typeOid = PgTypeTable.getOid(type.getSqlTypeName());
@@ -64,7 +63,7 @@ public class PgAttributeTable extends AbstractTable implements ScannableTable {
 				};
 				rows.add(new Object[]{
 					relation.oid(), columns[i], typeOid, (short) (i + 1), (short) PgType.typeLength(typeOid),
-					key.contains(i), false, typeMod
+					!binding.nullable(i), false, typeMod
 				});
 			}
 		}
