@@ -158,6 +158,50 @@ current draft.
 [DatabaseWriterTest](../src/test/java/convex/db/calcite/DatabaseWriterTest.java)
 demonstrates both failures and an explicit retry with a composite-key table.
 
+### Index DDL on custom schemas
+
+Grant [IndexDdl](../src/main/java/convex/db/calcite/IndexDdl.java) separately
+from row writes. For example, given a [BTreeTable](LATTICE-DB-ARCHITECTURE.md#experimental-b-tree-table)
+called `table` with columns `RA` and `REGNO`, this connection can change
+indexes and query rows. The null writer withholds `INSERT`, `UPDATE` and `DELETE`.
+
+```java
+var schema = new BTreeDatabaseView(Map.of("LE", table));
+try (var connection = ConvexDriver.connectView("APP", schema, null, schema);
+     var statement = connection.createStatement()) {
+    statement.execute("CREATE INDEX IF NOT EXISTS le_ra_regno ON app.le (ra, regno)");
+    statement.execute("DROP INDEX IF EXISTS app.le_ra_regno");
+}
+```
+
+For both grants, pass `schema` in place of the null writer. To mount another
+schema on an existing connection use `new ConvexSchema(view, writer, indexes, name)`.
+Each grant is optional. Passing a writer alone gives no index privileges,
+even when the same Java object implements both interfaces.
+
+```sql
+CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON [schema.]table
+    (column [ASC | DESC], ...)
+DROP INDEX [IF EXISTS] [schema.]name
+```
+
+Names follow the connection's identifier policy. Calcite passes resolved
+table and column names, the expected logical binding, key order, uniqueness
+and existence flags to the schema provider. Index names belong to the
+schema. The provider checks authority and binding against its current draft,
+backfills existing rows, and commits the catalogue and index together.
+It can reject an unsupported specification with SQLSTATE `0A000`. Its
+`SQLException` SQLSTATE reaches JDBC. The application controls publication.
+Calcite can execute DDL at prepare time.
+
+Index availability can change while a prepared query is reused. Keep it
+out of the logical binding and choose access paths on the execution snapshot.
+An implementation of `TableView.Indexed` may decline a lookup, for example
+when an index covers only some of the visible owners. Return false before
+visiting any rows and Calcite will scan. A composite primary key is fine.
+See [IndexDdlTest](../src/test/java/convex/db/calcite/IndexDdlTest.java)
+for an independent provider.
+
 ## URL Format
 
 Follows standard JDBC conventions (H2, Derby, HSQLDB style):

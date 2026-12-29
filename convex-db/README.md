@@ -112,7 +112,8 @@ pstmt.executeUpdate();
 
 Convex DB supports standard SQL via Apache Calcite:
 
-- **DDL**: `CREATE TABLE`, `DROP TABLE`
+- **DDL**: `CREATE TABLE`, `DROP TABLE` on standard tables. Custom schemas can grant
+  [`CREATE [UNIQUE] INDEX` and `DROP INDEX`](docs/JDBC.md#index-ddl-on-custom-schemas) independently of row writes.
 - **DML**: `INSERT`, `UPDATE`, `DELETE`
 - **Queries**: `SELECT`, `WHERE`, `ORDER BY`, `LIMIT`, `OFFSET`
 - **Joins**: `INNER JOIN`, `LEFT JOIN`, `RIGHT JOIN`, `FULL OUTER JOIN`, `CROSS JOIN`

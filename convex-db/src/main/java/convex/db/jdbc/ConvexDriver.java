@@ -22,6 +22,7 @@ import convex.core.store.AStore;
 import convex.core.util.Shutdown;
 import convex.db.ConvexDB;
 import convex.db.calcite.ConvexSchema;
+import convex.db.calcite.IndexDdl;
 import convex.db.calcite.DatabaseWriter;
 import convex.db.calcite.ConvexPrepare;
 import convex.db.calcite.ConvexLogicalTableModifyRule;
@@ -207,6 +208,14 @@ public class ConvexDriver extends Driver {
 	 */
 	public static Connection connectView(String name, DatabaseView view, DatabaseWriter writer) throws SQLException {
 		Connection conn = new ConvexDriver().open(new ConvexSchema(view, writer, name), IdentifierPolicy.UPPER, false, null);
+		if (conn == null) throw new SQLException("Failed to create connection");
+		return conn;
+	}
+
+	/** Opens a custom schema with independent, optional grants for row writes and index DDL. */
+	public static Connection connectView(String name, DatabaseView view, DatabaseWriter writer, IndexDdl indexes) throws SQLException {
+		var schema = new ConvexSchema(view, writer, indexes, name);
+		Connection conn = new ConvexDriver().open(schema, IdentifierPolicy.UPPER, writer == null && indexes == null, null);
 		if (conn == null) throw new SQLException("Failed to create connection");
 		return conn;
 	}

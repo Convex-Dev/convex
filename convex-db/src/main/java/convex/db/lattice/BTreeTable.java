@@ -1,11 +1,13 @@
 package convex.db.lattice;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -15,6 +17,7 @@ import convex.core.data.AHashMap;
 import convex.core.data.AOrderedTree;
 import convex.core.data.AString;
 import convex.core.data.AVector;
+import convex.core.data.BTree;
 import convex.core.data.Maps;
 import convex.core.data.OrderedTrees;
 import convex.core.data.Strings;
@@ -32,8 +35,9 @@ import convex.lattice.cursor.Transactions;
 
 /**
  * Application-owned table with a primary tree and named secondary B-trees.
- * The stored vector holds the primary root and a map of secondary roots.
- * Reopen trusted state with the same immutable binding, indexes and stable
+ * The stored vector holds the primary root, named secondary roots and an
+ * optional catalogue of indexes created at runtime. Reopen trusted state
+ * with the same immutable binding, application-defined indexes and stable
  * comparators. The application supplies cells of the declared column types
  * and chooses how to reconcile whole tables.
  *
@@ -89,7 +93,16 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			for (var column : columns) if (row.get(column.ordinal) == null) return false;
 			return true;
 		}
+
+		private void checkUnique(AOrderedTree<AVector<ACell>, ACell> tree, AVector<ACell> key, AVector<ACell> row) {
+			if (OrderedTrees.firstEntryWithPrefix(tree, key.slice(0, columns.size())) != null) {
+				throw new DuplicateKeyException(row, name);
+			}
+		}
 	}
+
+	/** A persistable column order, using the table's declared logical type. */
+	public record Order(int ordinal, boolean descending) {}
 
 	private record Secondary(Index spec, AString name, VectorComparator order) {}
 
@@ -97,6 +110,11 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			Comparator<ACell> primary, Map<String, Secondary> indexes, AVector<ACell> empty) {}
 
 	private final Definition definition;
+
+	// Cache only the compilation of one immutable catalogue. A draft or
+	// snapshot always selects its own catalogue by identity before use.
+	private record Catalogue(ACell stored, Map<String, Secondary> indexes) {}
+	private volatile Catalogue compiled;
 
 	/**
 	 * Binds a table without reading or creating it. The first column is the
@@ -132,7 +150,9 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 	}
 
 	@Override public BTreeTable rebind(AForkableCursor<AVector<ACell>> cursor) {
-		return new BTreeTable(cursor, definition);
+		var result = new BTreeTable(cursor, definition);
+		result.compiled = compiled;
+		return result;
 	}
 
 	@Override public BTreeTable snapshot() { return rebind(storage.snapshot()); }
@@ -146,11 +166,12 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			// Never edit a subset of the persisted indexes after a configuration change.
 			var state = cursor.get();
 			if (state != definition.empty) {
-				if (state.count() != 2 || !(state.get(1) instanceof AHashMap<?, ?> roots)
-						|| roots.count() != definition.indexes.size()) {
+				var indexes = indexes(state);
+				if ((state.count() != 2 && state.count() != 3) || !(state.get(1) instanceof AHashMap<?, ?> roots)
+						|| roots.count() != indexes.size()) {
 					throw new IllegalStateException("Stored indexes do not match table definition");
 				}
-				for (var index : definition.indexes.values()) {
+				for (var index : indexes.values()) {
 					if (!roots.containsKey(index.name)) throw new IllegalStateException("Missing index " + index.name);
 				}
 			}
@@ -166,6 +187,92 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 
 	private BTreeComponent<AVector<ACell>, ACell> secondary(Secondary index) {
 		return new BTreeComponent<>(storage.path(CVMLong.ONE, index.name), index.order);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static AHashMap<AString, AVector<ACell>> catalogue(AVector<ACell> state) {
+		return state == null || state.count() < 3 ? Maps.empty() : (AHashMap<AString, AVector<ACell>>) state.get(2);
+	}
+
+	private Map<String, Secondary> indexes(AVector<ACell> state) {
+		var stored = catalogue(state);
+		if (stored.isEmpty()) return definition.indexes;
+		var cached = compiled;
+		if (cached != null && cached.stored == stored) return cached.indexes;
+		var result = new LinkedHashMap<>(definition.indexes);
+		stored.forEach((name, spec) -> {
+			var index = compile(name.toString(), spec);
+			if (result.put(index.name, new Secondary(index, name, index.order(definition.primary))) != null) {
+				throw new IllegalStateException("Index conflicts with application definition: " + name);
+			}
+		});
+		compiled = new Catalogue(stored, result);
+		return result;
+	}
+
+	// Each descriptor holds [unique? [column descending?] ...]. Only these
+	// reproducible orders may be added at runtime. Custom orders stay in Java.
+	private Index compile(String name, AVector<ACell> spec) {
+		var columns = new ArrayList<Column>();
+		for (int i = 1; i < spec.count(); i++) {
+			var part = (AVector<?>) spec.get(i);
+			int ordinal = Math.toIntExact(((AInteger) part.get(0)).longValue());
+			String type = definition.types[Objects.checkIndex(ordinal, definition.types.length)].typeName();
+			Comparator<ACell> order = switch (type) {
+				case "BIGINT", "INTEGER", "DATE", "TIMESTAMP" -> (a, b) -> ((AInteger) a).compareTo((AInteger) b);
+				case "CHAR", "VARCHAR" -> Comparator.comparing(ACell::toString);
+				case "BOOLEAN" -> (a, b) -> ((CVMBool) a).compareTo((CVMBool) b);
+				case "BLOB", "VARBINARY" -> (a, b) -> ((ABlob) a).compareTo((ABlob) b);
+				default -> throw new UnsupportedOperationException("No stored index order for " + type);
+			};
+			order = Comparator.nullsLast(order);
+			columns.add(new Column(ordinal, CVMBool.TRUE.equals(part.get(1)) ? order.reversed() : order));
+		}
+		return new Index(name, CVMBool.TRUE.equals(spec.get(0)), columns);
+	}
+
+	/** Builds a complete index on the current rows. Returns false if the name is taken. */
+	public boolean createIndex(String name, boolean unique, List<Order> columns) {
+		ACell[] parts = new ACell[columns.size() + 1];
+		parts[0] = CVMBool.create(unique);
+		for (int i = 0; i < columns.size(); i++) {
+			var column = columns.get(i);
+			parts[i + 1] = Vectors.of(column.ordinal, column.descending);
+		}
+		var descriptor = Vectors.create(parts);
+		var key = Strings.create(name);
+		return exclusive().transact(draft -> {
+			var state = draft.value();
+			if (draft.indexes(state).containsKey(name)) return false;
+			var spec = compile(name, descriptor);
+			var tree = BTree.<AVector<ACell>, ACell>empty(spec.order(definition.primary));
+			for (var entry : draft.primary().tree()) {
+				var row = entry.getValue();
+				var composite = spec.key(row);
+				if (spec.requiresUniqueKey(row)) spec.checkUnique(tree, composite, row);
+				tree = tree.assoc(composite, null);
+			}
+			var roots = (AHashMap<?, ?>) state.get(1);
+			draft.storage.set(Vectors.create(state.get(0), roots.assoc(key, tree.getData()),
+					catalogue(state).assoc(key, descriptor)));
+			return true;
+		});
+	}
+
+	/** Drops a runtime index. Application-defined indexes belong to the binding. */
+	public boolean dropIndex(String name) {
+		if (definition.indexes.containsKey(name)) throw new UnsupportedOperationException("Application-defined index " + name);
+		var key = Strings.create(name);
+		return exclusive().transact(draft -> {
+			var state = draft.value();
+			var current = catalogue(state);
+			if (!current.containsKey(key)) return false;
+			var remaining = current.dissoc(key);
+			var roots = ((AHashMap<?, ?>) state.get(1)).dissoc(key);
+			draft.storage.set(remaining.isEmpty() ? Vectors.create(state.get(0), roots)
+					: Vectors.create(state.get(0), roots, remaining));
+			return true;
+		});
 	}
 
 	/** Inserts a new row, throwing {@link DuplicateKeyException} for an occupied key. */
@@ -189,16 +296,13 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 				// A comparator alias must not silently replace a different logical key.
 				if (newOnly || !key.equals(previous.get(0))) throw new DuplicateKeyException(row);
 			}
-			for (var index : definition.indexes.values()) {
+			for (var index : draft.indexes(draft.value()).values()) {
 				var spec = index.spec;
 				if (previous != null && !spec.changed(previous, row)) continue;
 				var tree = draft.secondary(index);
 				if (previous != null) tree.remove(spec.key(previous));
 				var composite = spec.key(row);
-				if (spec.requiresUniqueKey(row) &&
-						OrderedTrees.firstEntryWithPrefix(tree.tree(), composite.slice(0, spec.columns.size())) != null) {
-					throw new DuplicateKeyException(row, spec.name);
-				}
+				if (spec.requiresUniqueKey(row)) spec.checkUnique(tree.tree(), composite, row);
 				tree.put(composite, null);
 			}
 			return previous;
@@ -213,22 +317,30 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			var row = rows.get(key);
 			if (row == null || !key.equals(row.get(0))) return false;
 			rows.remove(key);
-			for (var index : definition.indexes.values()) draft.secondary(index).remove(index.spec.key(row));
+			for (var index : draft.indexes(draft.value()).values()) draft.secondary(index).remove(index.spec.key(row));
 			return true;
 		});
 	}
 
 	/** Captures all indexes at the same instant. */
 	public View view() {
-		return new View(snapshot());
+		var fixed = snapshot();
+		return new View(fixed, indexes(fixed.storage.getOrDefault(null)));
 	}
 
 	/** Read-only table snapshot. The ordered trees can also be scanned directly. */
 	public static final class View implements TableView.Keyed, TableView.Indexed {
 		// Bind the roots lazily. A primary lookup need not fetch the secondary tree.
 		private final BTreeTable fixed;
+		private final Map<String, Secondary> indexes;
 
-		private View(BTreeTable fixed) { this.fixed = fixed; }
+		private View(BTreeTable fixed, Map<String, Secondary> indexes) {
+			this.fixed = fixed;
+			this.indexes = indexes;
+		}
+
+		/** All secondary index names in this snapshot. */
+		public Set<String> indexNames() { return java.util.Collections.unmodifiableSet(indexes.keySet()); }
 
 		@Override public Binding getBinding() { return fixed.definition.binding; }
 		@Override public long getRowCount() { return primary().count(); }
@@ -238,7 +350,7 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 
 		/** Indexed columns followed by the primary key, mapped to nil. */
 		public AOrderedTree<AVector<ACell>, ACell> secondary(String name) {
-			var index = fixed.definition.indexes.get(name);
+			var index = indexes.get(name);
 			if (index == null) throw new IllegalArgumentException("Unknown index " + name);
 			var component = fixed.secondary(index);
 			if (!component.exists() && fixed.storage.getOrDefault(null) != null) {
@@ -287,7 +399,7 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			}
 			Index best = null;
 			int length = 0;
-			for (var index : fixed.definition.indexes.values()) {
+			for (var index : indexes.values()) {
 				var columns = index.spec.columns;
 				int n = 0;
 				while (n < columns.size() && usable(columns.get(n).ordinal, equalities)) n++;

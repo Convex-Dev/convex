@@ -2,7 +2,11 @@ package convex.db.calcite;
 
 import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.SQLTransactionRollbackException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 import convex.db.lattice.BTreeTable;
@@ -14,10 +18,12 @@ import convex.lattice.MergeConflictException;
 /**
  * Mounts application-owned B-tree tables for SQL reads and optional DML.
  * The supplied names are fixed. Use the same instance as view and writer
- * with ConvexDriver.connectView to enable writes. The application controls
+ * with ConvexDriver.connectView to enable writes. Pass it as the index DDL
+ * capability to manage SQL indexes. Share one instance per mutable schema
+ * to coordinate index names across tables. The application controls
  * the surrounding transaction and publication across tables.
  */
-public final class BTreeDatabaseView implements DatabaseView, DatabaseWriter {
+public final class BTreeDatabaseView implements DatabaseView, DatabaseWriter, IndexDdl {
 	private final Map<String, BTreeTable> tables;
 
 	public BTreeDatabaseView(Map<String, BTreeTable> tables) {
@@ -29,6 +35,55 @@ public final class BTreeDatabaseView implements DatabaseView, DatabaseWriter {
 	@Override public BTreeTable.View getTableView(String name) {
 		var table = tables.get(name);
 		return table == null ? null : table.view();
+	}
+
+	// The catalogue lives with each table. Serialize schema name checks and
+	// edits on this mount, without a separate registry to recover on reopen.
+	private BTreeTable owner(String name) throws SQLException {
+		BTreeTable found = null;
+		for (var table : tables.values()) {
+			if (!table.view().indexNames().contains(name)) continue;
+			if (found != null) throw new SQLException("Ambiguous index " + name, "42725");
+			found = table;
+		}
+		return found;
+	}
+
+	@Override public synchronized void createIndex(String table, TableView.Binding binding, String name,
+			List<Column> columns, boolean unique, boolean ifNotExists) throws SQLException {
+		var target = tables.get(table);
+		if (target == null || !binding.equals(target.view().getBinding())) throw new StalePlanException(table);
+		var names = Arrays.asList(binding.columnNames());
+		var orders = new ArrayList<BTreeTable.Order>();
+		for (var column : columns) {
+			int ordinal = names.indexOf(column.name());
+			if (ordinal < 0) throw new SQLException("Unknown column " + column.name(), "42703");
+			orders.add(new BTreeTable.Order(ordinal, column.descending()));
+		}
+		try {
+			if ((owner(name) != null || !target.createIndex(name, unique, orders)) && !ifNotExists) {
+				throw new SQLException("Index already exists: " + name, "42P07");
+			}
+		} catch (DuplicateKeyException constraint) {
+			throw new SQLIntegrityConstraintViolationException(constraint.getMessage(), "23000", constraint);
+		} catch (UnsupportedOperationException unsupported) {
+			throw new SQLFeatureNotSupportedException(unsupported.getMessage(), "0A000", unsupported);
+		} catch (MergeConflictException conflict) {
+			throw new SQLTransactionRollbackException("Concurrent index change", "40001", conflict);
+		}
+	}
+
+	@Override public synchronized void dropIndex(String name, boolean ifExists) throws SQLException {
+		var target = owner(name);
+		try {
+			if ((target == null || !target.dropIndex(name)) && !ifExists) {
+				throw new SQLException("Unknown index " + name, "42704");
+			}
+		} catch (UnsupportedOperationException unsupported) {
+			throw new SQLFeatureNotSupportedException(unsupported.getMessage(), "0A000", unsupported);
+		} catch (MergeConflictException conflict) {
+			throw new SQLTransactionRollbackException("Concurrent index change", "40001", conflict);
+		}
 	}
 
 	@Override public long apply(String name, TableView.Binding binding, StatementChanges changes) throws SQLException {

@@ -25,6 +25,7 @@ public class ConvexSchema extends AbstractSchema {
 	private final SQLDatabase database;
 	private final DatabaseView view;
 	private final DatabaseWriter writer;
+	private final IndexDdl indexDdl;
 	private final String name;
 
 	/**
@@ -37,23 +38,35 @@ public class ConvexSchema extends AbstractSchema {
 		this.database = database;
 		this.view = database.tables();
 		this.writer = null;
+		this.indexDdl = null;
 		this.name = Objects.requireNonNull(name);
 	}
 
 	/** Mounts a custom database for reads under the given Calcite schema name. */
 	public ConvexSchema(DatabaseView view, String name) {
-		this.database = null;
-		this.view = Objects.requireNonNull(view);
-		this.writer = null;
-		this.name = Objects.requireNonNull(name);
+		this(view, null, null, name);
 	}
 
 	/** Mounts reads and statement writes over the same application-controlled state. */
 	public ConvexSchema(DatabaseView view, DatabaseWriter writer, String name) {
+		this(view, Objects.requireNonNull(writer), null, name);
+	}
+
+	/** Grants statement writes and index DDL independently. A null capability withholds that grant. */
+	public ConvexSchema(DatabaseView view, DatabaseWriter writer, IndexDdl indexDdl, String name) {
 		this.database = null;
 		this.view = Objects.requireNonNull(view);
-		this.writer = Objects.requireNonNull(writer);
+		this.writer = writer;
+		this.indexDdl = indexDdl;
 		this.name = Objects.requireNonNull(name);
+	}
+
+	IndexDdl indexDdl() throws SQLException {
+		if (indexDdl != null) return indexDdl;
+		if (database != null && !database.isReadOnly()) {
+			throw new java.sql.SQLFeatureNotSupportedException("Standard SQL tables do not support index DDL", "0A000");
+		}
+		throw new SQLException("Index DDL is not granted on this schema", "25006");
 	}
 
 	/** The logical database used for all queries and metadata. */

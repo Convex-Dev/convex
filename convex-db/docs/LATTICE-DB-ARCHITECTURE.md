@@ -108,10 +108,12 @@ writer can still cause `SQLDatabase.Conflict` at publication.
 `BTreeTable` is a custom lattice component for applications that supply their
 own immutable `TableView.Binding`. It supports a first-column primary key
 and any number of named secondary indexes, each with one or more columns.
-Its CAD3 vector holds the primary root and a map from names to secondary
-roots. Reopen trusted values with the same binding, index definitions and
-stable comparators. To change definitions, populate a fresh table from the
-old snapshot. The standard [CAD 039](https://docs.convex.world/docs/cad/convex_sql)
+Its CAD3 vector holds the primary root, a map from names to secondary
+roots and an optional catalogue of SQL-defined indexes. Reopen trusted
+values with the same binding, Java index definitions and stable comparators.
+SQL-defined indexes reopen from the catalogue. To change the Java definitions,
+populate a fresh table from the old snapshot. The standard
+[CAD 039](https://docs.convex.world/docs/cad/convex_sql)
 table format is unchanged.
 
 For example, given a binding for `(ID INTEGER, LABEL VARCHAR, PRICE INTEGER)`
@@ -159,9 +161,14 @@ query, use `OrderedTrees.forEachPrefix(view.secondary(name), prefix, visitor)`.
 
 `BTreeDatabaseView` in `convex.db.calcite` supports reads and atomic
 `INSERT`, `UPDATE` and `DELETE` statements on a fixed set of tables. Omit
-the writer argument for read-only access. Define indexes in Java. As with
-other [custom JDBC views](JDBC.md#custom-database-views), the application
-owns DDL and transaction scope. The execution path prefers primary equality,
+the writer argument for read-only access. Grant
+[index DDL](JDBC.md#index-ddl-on-custom-schemas) explicitly to add or drop
+SQL indexes. Share one mount across connections that can concurrently edit
+the same schema catalogue. Java-defined indexes stay under application control.
+The B-tree provider supports SQL index orders for integer, timestamp, date,
+character, boolean and binary columns. Ascending keys sort nulls last and
+descending keys sort them first. A failed unique build leaves every root
+unchanged. The execution path prefers primary equality,
 then the longest usable leading sequence of equality or `IS NULL` conditions.
 It falls back to a scan for unsupported comparisons. SQL rechecks the full
 predicate, so the example updates only the uppercase label.

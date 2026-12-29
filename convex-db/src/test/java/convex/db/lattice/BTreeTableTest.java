@@ -329,4 +329,73 @@ class BTreeTableTest {
 			}
 		}
 	}
+
+	@Test void indexDdlBackfillsAndReopensWithoutChangingTheBinding() throws Exception {
+		var table = new BTreeTable(new Root<>(), Items.INSTANCE, IDS);
+		var database = new BTreeDatabaseView(Map.of("ITEMS", table));
+		for (int i = 0; i < 100; i++) table.insert(Vectors.of(i, "red", i));
+		var before = table.view();
+		try (var c = ConvexDriver.connectView("SHOP", database, database, database);
+				var s = c.createStatement();
+				var query = c.prepareStatement("SELECT id FROM items WHERE label = 'red' AND price = 42")) {
+			var saved = table.value();
+			assertEquals("23000", assertThrows(SQLException.class, () ->
+					s.execute("CREATE UNIQUE INDEX bad ON items (label)")).getSQLState());
+			assertSame(saved, table.value());
+			for (String sql : List.of("CREATE UNIQUE INDEX \"by Pair\" ON shop.items (label, price DESC)",
+					"DROP INDEX shop.\"by Pair\"", "CREATE UNIQUE INDEX \"by Pair\" ON items (label, price DESC)")) {
+				s.execute(sql);
+				try (var r = query.executeQuery()) {
+					assertTrue(r.next());
+					assertEquals(42, r.getLong(1));
+					assertFalse(r.next());
+				}
+			}
+			assertTrue(before.indexNames().isEmpty());
+			var index = table.view().secondary("by Pair");
+			assertEquals(100, index.count());
+			assertEquals(Vectors.of("red", 99, 99), index.entryAt(0).getKey());
+			assertSame(before.primary().getData(), table.view().primary().getData());
+			saved = table.value();
+			s.execute("CREATE INDEX IF NOT EXISTS \"by Pair\" ON items (id)");
+			assertSame(saved, table.value());
+			assertEquals("42P07", assertThrows(SQLException.class, () ->
+					s.execute("CREATE INDEX \"by Pair\" ON items (price)")).getSQLState());
+			assertEquals(1, s.executeUpdate("UPDATE items SET label = 'blue' WHERE price = 42"));
+			assertNotNull(table.view().secondary("by Pair").getEntry(Vectors.of("blue", 42, 42)));
+		}
+		var bytes = Format.encodeMultiCell(table.value(), true);
+		AVector<ACell> decoded = RT.ensureVector(CVMEncoder.INSTANCE.decodeMultiCell(bytes));
+		var reopened = new BTreeTable(Cursors.root(decoded), Items.INSTANCE, IDS);
+		var second = new BTreeDatabaseView(Map.of("ITEMS", reopened));
+		var snapshot = reopened.view();
+		snapshot.secondary("by Pair").validate();
+		try (var c = ConvexDriver.connectView("SHOP", second, second, second); var s = c.createStatement()) {
+			assertEquals("23000", assertThrows(SQLException.class, () ->
+					s.executeUpdate("INSERT INTO items VALUES (200, 'blue', 42)")).getSQLState());
+			s.execute("DROP INDEX \"by Pair\"");
+			assertTrue(reopened.view().indexNames().isEmpty());
+			assertEquals(100, snapshot.secondary("by Pair").count());
+			s.execute("DROP INDEX IF EXISTS \"by Pair\"");
+			assertEquals("42704", assertThrows(SQLException.class, () -> s.execute("DROP INDEX \"by Pair\"")).getSQLState());
+			assertEquals(1, s.executeUpdate("INSERT INTO items VALUES (200, 'blue', 42)"));
+		}
+	}
+
+	@Test void indexDdlStaysInTheDraftAndChecksSchemaNames() throws Exception {
+		var live = new BTreeTable(new Root<>(), Items.INSTANCE, IDS, LABEL);
+		var draft = live.fork();
+		var other = new BTreeTable(new Root<>(), Items.INSTANCE, IDS);
+		var database = new BTreeDatabaseView(Map.of("ITEMS", draft, "EXTRAS", other));
+		try (var c = ConvexDriver.connectView("SHOP", database, null, database); var s = c.createStatement()) {
+			s.execute("CREATE INDEX price_idx ON items (price)");
+			assertFalse(live.view().indexNames().contains("PRICE_IDX"));
+			assertTrue(draft.view().indexNames().contains("PRICE_IDX"));
+			assertEquals("42P07", assertThrows(SQLException.class, () ->
+					s.execute("CREATE INDEX price_idx ON extras (price)")).getSQLState());
+			assertEquals("0A000", assertThrows(SQLException.class, () -> s.execute("DROP INDEX \"label\"")).getSQLState());
+		}
+		draft.sync();
+		assertTrue(live.view().indexNames().contains("PRICE_IDX"));
+	}
 }

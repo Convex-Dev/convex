@@ -1,7 +1,9 @@
 package convex.db.calcite;
 
 import java.io.Reader;
+import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 
 import org.apache.calcite.jdbc.CalcitePrepare;
@@ -19,7 +21,6 @@ import org.apache.calcite.sql.ddl.SqlCreateTable;
 import org.apache.calcite.sql.ddl.SqlDropObject;
 import org.apache.calcite.sql.parser.SqlAbstractParserImpl;
 import org.apache.calcite.sql.parser.SqlParserImplFactory;
-import org.apache.calcite.sql.parser.ddl.SqlDdlParserImpl;
 import org.apache.calcite.jdbc.ContextSqlValidator;
 import org.apache.calcite.sql.validate.SqlValidator;
 import org.apache.calcite.util.Pair;
@@ -32,8 +33,8 @@ import static org.apache.calcite.util.Static.RESOURCE;
  * DDL executor that creates Convex lattice-backed tables instead of
  * Calcite's default in-memory MutableArrayTable.
  *
- * <p>Supports CREATE TABLE and DROP TABLE via SQL. Tables are persisted
- * to the lattice cursor tree and participate in lattice replication.
+ * <p>Supports CREATE TABLE and DROP TABLE on the standard database and
+ * CREATE INDEX and DROP INDEX on mounts granting {@link IndexDdl}.
  * Schema and table names are resolved as the connection's case sensitivity
  * says, the same as in queries.
  */
@@ -44,7 +45,7 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 	public static final SqlParserImplFactory PARSER_FACTORY =
 		new SqlParserImplFactory() {
 			@Override public SqlAbstractParserImpl getParser(Reader stream) {
-				return SqlDdlParserImpl.FACTORY.getParser(stream);
+				return new IndexSqlParser(stream);
 			}
 
 			@Override public DdlExecutor getDdlExecutor() {
@@ -53,6 +54,46 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 		};
 
 	protected ConvexDdlExecutor() {}
+
+	/** Resolve logical names only. The mounted provider controls the catalogue and edits. */
+	public void execute(IndexSqlParser.Statement statement, CalcitePrepare.Context context) {
+		var target = schema(context, statement.table == null ? statement.name : statement.table);
+		try {
+			if (target.left == null) throw new SQLException("Unknown schema", "3F000");
+			var mount = target.left.plus().unwrap(ConvexSchema.class);
+			if (mount == null) throw new SQLException("Index DDL requires a Convex schema", "0A000");
+			ConvexMeta.checkWriteTarget(context.getDataContext(), mount.getDatabase());
+			var ddl = mount.indexDdl();
+			if (statement.table == null) {
+				ddl.dropIndex(target.right, statement.conditional);
+				return;
+			}
+			var entry = target.left.getTable(target.right, caseSensitive(context));
+			if (entry == null) throw new SQLException("Unknown table " + target.right, "42P01");
+			var table = mount.getView().getTableView(entry.name);
+			if (table == null) throw new SQLException("Unknown table " + entry.name, "42P01");
+			var binding = table.getBinding();
+			var names = binding.columnNames();
+			var seen = new HashSet<String>();
+			var columns = new ArrayList<IndexDdl.Column>();
+			for (var column : statement.columns) {
+				String found = null;
+				for (var name : names) {
+					if (caseSensitive(context) ? name.equals(column.name()) : name.equalsIgnoreCase(column.name())) {
+						if (found != null) throw new SQLException("Ambiguous column " + column.name(), "42702");
+						found = name;
+					}
+				}
+				if (found == null) throw new SQLException("Unknown column " + column.name(), "42703");
+				if (!seen.add(found)) throw new SQLException("Repeated column " + found, "42701");
+				columns.add(new IndexDdl.Column(found, column.descending()));
+			}
+			ddl.createIndex(entry.name, binding, statement.name.getSimple(), List.copyOf(columns),
+					statement.unique, statement.conditional);
+		} catch (SQLException failure) {
+			throw new IllegalStateException(failure);
+		}
+	}
 
 	/**
 	 * Executes CREATE TABLE by creating a Convex lattice-backed table.
