@@ -8,6 +8,8 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.apache.calcite.plan.RelOptPlanner;
+import org.apache.calcite.runtime.Hook;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,6 +18,7 @@ import convex.db.ConvexDB;
 import convex.db.calcite.ConvexColumnType;
 
 import convex.db.calcite.ConvexType;
+import convex.db.calcite.rules.ConvexRules;
 import convex.db.jdbc.IdentifierPolicy;
 import convex.db.lattice.RowLWW;
 import convex.db.lattice.SQLDatabase;
@@ -381,10 +384,16 @@ class JoinSubqueryTest {
 		}
 		String sql = "SELECT t.id FROM content t JOIN content m ON m.id = t.parent_id " +
 			"WHERE t.tool = 5 AND t.tp = 1 AND t.hdr = 'h1'";
-		String plan = plan(sql);
-		assertTrue(plan.contains("ConvexJoin") && plan.contains("joinType=[semi]"), plan);
 		assertFalse(expected.toString().isEmpty());
+		assertTrue(plan(sql).contains("ConvexIndexJoin"));
 		assertEquals(expected.toString(), ids(sql + " ORDER BY t.id"));
+		// Preserve the original nested-loop SEMI regression even when the
+		// planner prefers a primary key probe for this selective self-join.
+		try (var hook = Hook.PLANNER.addThread((RelOptPlanner p) -> ConvexRules.INDEX_JOINS.forEach(p::removeRule))) {
+			String plan = plan(sql);
+			assertTrue(plan.contains("ConvexJoin") && plan.contains("joinType=[semi]"), plan);
+			assertEquals(expected.toString(), ids(sql + " ORDER BY t.id"));
+		}
 	}
 
 	/** A join on a column with NULLs: NULL = NULL is not true, so they match nothing. */

@@ -174,6 +174,32 @@ Stopping at that many candidates could leave the page short when the filter
 rejects some. If the path or order is unavailable
 on the execution snapshot, return false before the first visit.
 
+### Indexed joins
+
+For a small set of orders and a large product catalogue, Calcite can
+choose one lookup per order. Check the plan for `ConvexIndexJoin`, the
+table it probes and the chosen `access` path.
+
+```sql
+EXPLAIN PLAN FOR
+SELECT o.id, p.label
+FROM orders o LEFT JOIN products p ON o.product_id = p.id
+WHERE o.id = 42;
+```
+
+`TableView.Indexed` providers receive join key ordinals as unknown
+parameters in `accessPaths`. The cost represents a single probe. At
+execution, `tryCandidates` receives actual values from the driving row.
+The join rechecks all conditions, so prefix matches and coarser index
+comparators are safe. A `TableView.Keyed` provider can also participate
+when equalities supply the complete declared primary key.
+
+Either side of an inner join may provide the index. A left or right outer
+join probes the side that can be missing. Semi and anti joins can probe
+the right side. Full outer joins and broad scans retain the existing
+alternatives. A prepared query can replan or scan the same snapshot if
+the provider can no longer supply its index.
+
 ### Exact index ranges
 
 An ordered provider can optionally implement `Scannable.exactRange`.

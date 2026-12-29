@@ -1,6 +1,7 @@
 package convex.db.calcite.rules;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptRule;
@@ -22,6 +23,7 @@ import convex.db.calcite.convention.ConvexConvention;
 import convex.db.calcite.rel.ConvexAggregate;
 import convex.db.calcite.rel.ConvexFilter;
 import convex.db.calcite.rel.ConvexIndexScan;
+import convex.db.calcite.rel.ConvexIndexJoin;
 import convex.db.calcite.rel.ConvexJoin;
 import convex.db.calcite.rel.ConvexMergeJoin;
 import convex.db.calcite.rel.ConvexProject;
@@ -91,6 +93,25 @@ public class ConvexRules {
 	/** Rule to convert LogicalJoin to ConvexMergeJoin (equi-joins only). */
 	public static final ConvexMergeJoinRule MERGE_JOIN = ConvexMergeJoinRule.INSTANCE;
 
+	// Calcite trims unused fields on either side, and can insert a null
+	// filter below the projection. Keep the driving input free for Volcano.
+	@SuppressWarnings("deprecation")
+	private static RelOptRule indexJoin(boolean probeLeft, boolean project, boolean filter) {
+		var probe = RelOptRule.operand(ConvexTableScan.class, RelOptRule.none());
+		if (filter) probe = RelOptRule.operand(ConvexFilter.class, probe);
+		if (project) probe = RelOptRule.operand(ConvexProject.class, probe);
+		var driver = RelOptRule.operand(org.apache.calcite.plan.volcano.RelSubset.class, RelOptRule.any());
+		return new RelOptRule(RelOptRule.operand(ConvexJoin.class, probeLeft ? probe : driver, probeLeft ? driver : probe),
+				"ConvexIndexJoin" + (probeLeft ? "Left" : "Right") + (project ? "Project" : "") + (filter ? "Filter" : "")) {
+			@Override public void onMatch(RelOptRuleCall call) {
+				int i = probeLeft ? 1 : 2;
+				ConvexProject projection = project ? call.rel(i++) : null;
+				ConvexFilter predicate = filter ? call.rel(i++) : null;
+				ConvexIndexJoin.offer(call, probeLeft, call.rel(i), projection, predicate);
+			}
+		};
+	}
+
 	/** Rule to convert ConvexConvention to EnumerableConvention. */
 	public static final ConvexToEnumerableConverterRule TO_ENUMERABLE =
 		ConvexToEnumerableConverterRule.INSTANCE;
@@ -102,9 +123,16 @@ public class ConvexRules {
 		return RULES;
 	}
 
-	private static final List<RelOptRule> RULES = List.of(FILTER, INDEX_SCAN, PROJECT, SORT,
+	/** Indexed join alternatives for the possible input shapes. */
+	public static final List<RelOptRule> INDEX_JOINS = List.of(
+			indexJoin(false, false, false), indexJoin(false, true, false),
+			indexJoin(false, false, true), indexJoin(false, true, true),
+			indexJoin(true, false, false), indexJoin(true, true, false),
+			indexJoin(true, false, true), indexJoin(true, true, true));
+
+	private static final List<RelOptRule> RULES = Stream.concat(Stream.of(FILTER, INDEX_SCAN, PROJECT, SORT,
 			orderedScan(false, false), orderedScan(false, true), orderedScan(true, false),
-			orderedScan(true, true), AGGREGATE, JOIN, MERGE_JOIN, TO_ENUMERABLE);
+			orderedScan(true, true), AGGREGATE, JOIN, MERGE_JOIN, TO_ENUMERABLE), INDEX_JOINS.stream()).toList();
 
 	/** Alias for rules() - returns query rules. */
 	public static List<RelOptRule> queryRules() {

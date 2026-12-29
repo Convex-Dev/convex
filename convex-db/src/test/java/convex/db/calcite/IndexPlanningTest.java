@@ -10,6 +10,7 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import org.apache.calcite.runtime.Hook;
+import org.apache.calcite.jdbc.CalciteConnection;
 import org.junit.jupiter.api.Test;
 
 import convex.core.data.ACell;
@@ -18,6 +19,7 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.AInteger;
 import convex.db.jdbc.ConvexDriver;
 import convex.db.lattice.BTreeTable;
+import convex.db.lattice.DatabaseComponent;
 import convex.db.lattice.DatabaseView;
 import convex.db.lattice.TableView;
 import convex.lattice.cursor.Root;
@@ -202,6 +204,79 @@ class IndexPlanningTest {
 				visitor.test(Vectors.of(1, "red", 9));
 			}
 			return true;
+		}
+	}
+
+	@Test void joinRechecksCoarseCandidatesAndCanLoseItsIndex() throws Exception {
+		var provider = new Provider() {
+			int probes, snapshots;
+			@Override public DatabaseView forQuery() { snapshots++; return this; }
+			@Override public boolean tryCandidates(String path, Map<Integer, ACell> values, Consumer<AVector<ACell>> action) {
+				probes++;
+				assertTrue(values.containsKey(1));
+				return super.tryCandidates(path, values, action);
+			}
+		};
+		try (var c = ConvexDriver.connect("SHOP", DatabaseComponent.create()); var s = c.createStatement()) {
+			c.unwrap(CalciteConnection.class).getRootSchema().add("STOCK", new ConvexSchema(provider, "STOCK"));
+			s.execute("CREATE TABLE orders (oid INTEGER PRIMARY KEY, colour VARCHAR(20), cutoff INTEGER)");
+			s.execute("INSERT INTO orders VALUES (1,'red',8),(2,'red',9),(3,'RED',11),(4,NULL,0),(5,'blue',0)");
+			String sql = "SELECT i.price FROM orders o LEFT JOIN stock.items i "
+					+ "ON o.colour=i.label AND o.cutoff<i.price ORDER BY o.oid";
+			String explain = plan(c, sql);
+			assertTrue(explain.contains("ConvexIndexJoin") && explain.contains("label_path"), explain);
+			try (var join = c.prepareStatement(sql)) {
+				prices(join.executeQuery(), 9, null, 12, null, null);
+				assertEquals(4, provider.probes);
+				assertEquals(0, provider.scans);
+				assertEquals("label_path", provider.selected);
+				int before = provider.snapshots;
+				provider.available = false;
+				prices(join.executeQuery(), 9, null, 12, null, null);
+				assertEquals(before + 1, provider.snapshots);
+				assertEquals(1, provider.scans);
+			}
+		}
+	}
+
+	@Test void indexedJoinOnCompositePrimaryAndNonUniqueSecondaryKeys() throws Exception {
+		try (var c = ConvexDriver.connect("SHOP", DatabaseComponent.create()); var s = c.createStatement()) {
+			s.execute("CREATE TABLE orders (oid INTEGER PRIMARY KEY, tenant INTEGER, itemid INTEGER)");
+			s.execute("INSERT INTO orders VALUES (1,1,2),(2,1,2),(3,1,900),(4,1,NULL)");
+			s.execute("CREATE TABLE items (price INTEGER, tenant INTEGER, id INTEGER, category INTEGER, PRIMARY KEY (tenant,id))");
+			for (int i = 0; i < 100; i++) {
+				s.execute("INSERT INTO items VALUES (" + (10+i) + ",1," + i + "," + (i/2) + ")");
+			}
+			s.execute("INSERT INTO items VALUES (999,2,2,NULL)");
+			s.execute("CREATE INDEX cat ON items(category)");
+			String nullSafe = "SELECT i.price FROM orders o JOIN items i "
+					+ "ON o.itemid IS NOT DISTINCT FROM i.category WHERE o.oid=4";
+			prices(s.executeQuery(nullSafe), 999);
+			String broad = plan(c, "SELECT a.id,b.id FROM items a JOIN items b ON a.category=b.category");
+			assertFalse(broad.contains("ConvexIndexJoin"), broad);
+			String on = " ON o.itemid=i.id AND o.tenant=i.tenant";
+			for (String from : List.of("orders o LEFT JOIN items i", "items i RIGHT JOIN orders o")) {
+				String query = "SELECT i.price FROM " + from + on + " ORDER BY o.oid";
+				String explain = plan(c, query);
+				assertTrue(explain.contains("ConvexIndexJoin") && explain.contains("PRIMARY"), explain);
+				prices(s.executeQuery(query), 12, 12, null, null);
+			}
+			String query = "SELECT i.price FROM orders o JOIN items i ON o.itemid=i.category WHERE o.oid=? ORDER BY i.price";
+			String explain = plan(c, query);
+			assertTrue(explain.contains("ConvexIndexJoin") && explain.contains("access=[CAT]"), explain);
+			try (var join = c.prepareStatement(query)) {
+				join.setInt(1, 1);
+				prices(join.executeQuery(), 14, 15);
+				join.setInt(1, 4);
+				prices(join.executeQuery());
+				s.execute("DROP INDEX cat");
+				join.setInt(1, 2);
+				prices(join.executeQuery(), 14, 15);
+			}
+			prices(s.executeQuery("SELECT o.oid FROM orders o WHERE EXISTS "
+					+ "(SELECT 1 FROM items i WHERE i.id=o.itemid AND i.tenant=o.tenant) ORDER BY o.oid"), 1, 2);
+			prices(s.executeQuery("SELECT o.oid FROM orders o WHERE NOT EXISTS "
+					+ "(SELECT 1 FROM items i WHERE i.id=o.itemid AND i.tenant=o.tenant) ORDER BY o.oid"), 3, 4);
 		}
 	}
 
