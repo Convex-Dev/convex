@@ -1,5 +1,8 @@
 package convex.db.sql;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -12,12 +15,23 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Phaser;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 
+import convex.core.data.ACell;
+import convex.core.data.AHashMap;
+import convex.core.data.AString;
+import convex.core.data.AVector;
+import convex.core.data.Hash;
+import convex.core.data.Maps;
 import convex.core.data.Vectors;
 import convex.db.jdbc.ConvexDriver;
+import convex.db.lattice.BTreeTable;
 import convex.db.lattice.BTreeTableProvider;
 import convex.db.lattice.DatabaseComponent;
+import convex.etch.EtchStore;
+import convex.lattice.LatticeHost;
 
 /**
  * Run manually with the test classpath. Each worker owns a JDBC connection and
@@ -37,7 +51,7 @@ public final class ConcurrentReadsDemo {
 	private final int seconds = setting("seconds", 5, 1, 3600);
 	private final int warmup = setting("warmup", 5, 1, 3600);
 	private final boolean postgres = Boolean.getBoolean("demo.postgres");
-	private final DatabaseComponent db = DatabaseComponent.create();
+	private final DatabaseComponent db;
 	// All PostgreSQL workers need the same table, so a session-local temporary
 	// table won't do. Only drop a table we successfully created ourselves.
 	private final String table = postgres ? "items_" + UUID.randomUUID().toString().replace("-", "") : "items";
@@ -47,8 +61,55 @@ public final class ConcurrentReadsDemo {
 			+ " WHERE bucket = ? AND id >= ? ORDER BY id LIMIT " + PAGE_SIZE;
 	private final String update = "UPDATE " + table + " SET amount = amount + 1 WHERE id >= ? AND id < ?";
 
+	private ConcurrentReadsDemo(DatabaseComponent db) {
+		this.db = db;
+	}
+
 	public static void main(String[] args) throws Exception {
-		new ConcurrentReadsDemo().run();
+		int interval = setting("checkpointMillis", 0, 0, 3_600_000);
+		if (interval == 0) {
+			new ConcurrentReadsDemo(DatabaseComponent.create()).run(null);
+			return;
+		}
+		if (Boolean.getBoolean("demo.postgres")) throw new IllegalArgumentException("Checkpoints require Convex DB");
+
+		AHashMap<AString, AVector<ACell>> empty = Maps.empty();
+		File file;
+		long expected;
+		Hash root;
+		try (var store = EtchStore.createTemp("concurrent-reads"); var host = LatticeHost.open(empty, store)) {
+			file = store.getFile();
+			var demo = new ConcurrentReadsDemo(new DatabaseComponent(host.cursor()));
+			expected = demo.run(new Checkpoints(host, store, interval));
+			root = host.checkpoint().getHash();
+			if (!root.equals(store.getRootHash())) throw new AssertionError("Final checkpoint was not retained");
+		}
+		// No live connection or cursor from the original store is used for this read.
+		try (var store = EtchStore.create(file); var host = LatticeHost.open(empty, store)) {
+			var reopened = new DatabaseComponent(host.cursor());
+			try (var c = ConvexDriver.connectView("SHOP", reopened); var s = c.createStatement()) {
+				if (!root.equals(store.getRootHash()) || sum(s, "items") != expected) {
+					throw new AssertionError("Reopened catalogue differs from final checkpoint");
+				}
+			}
+			verifyIndexes((BTreeTable.View) reopened.getTableView("ITEMS"));
+			System.out.printf("Reopened Etch and verified the root, sum (%,d) and both secondary indexes.%n", expected);
+		}
+	}
+
+	private static void verifyIndexes(BTreeTable.View items) {
+		var bucket = items.secondary("ITEMS_BUCKET");
+		var amount = items.secondary("ITEMS_AMOUNT");
+		if (items.getRowCount() != ROWS || bucket.count() != ROWS || amount.count() != ROWS) {
+			throw new AssertionError("Unexpected row or index count after reopening");
+		}
+		// Each secondary key ends with the primary key, even for (bucket, id).
+		items.primary().forEach((id, row) -> {
+			if (bucket.getEntry(Vectors.of(row.get(1), id, id)) == null
+					|| amount.getEntry(Vectors.of(row.get(2), id)) == null) {
+				throw new AssertionError("Missing index entry for item " + id);
+			}
+		});
 	}
 
 	private static int setting(String name, int fallback, int min, int max) {
@@ -70,7 +131,7 @@ public final class ConcurrentReadsDemo {
 		return DriverManager.getConnection(url, properties);
 	}
 
-	private void run() throws Exception {
+	private long run(Checkpoints checkpoints) throws Exception {
 		System.out.printf("%s, %,d rows, %d readers, %d writers, %d s warmup, 4 x %d s measured%n",
 				postgres ? "PostgreSQL" : "Convex DB", ROWS, readers, writers, warmup, seconds);
 		try (var setup = connect(false); var s = setup.createStatement()) {
@@ -78,10 +139,11 @@ public final class ConcurrentReadsDemo {
 					+ " (id INTEGER PRIMARY KEY, bucket INTEGER, amount INTEGER, label VARCHAR(32))");
 			try {
 				populate(s);
-				long initial = sum(s);
-				var totals = exercise();
+				long initial = sum(s, table);
+				var totals = checkpoints == null ? exercise() : checkpoints.measure(this);
 				long committed = totals.warmupWrites + totals.mixed.writes.count;
-				if (sum(s) - initial != 2 * committed) throw new AssertionError("Lost or duplicated updates");
+				long expected = initial + 2 * committed;
+				if (sum(s, table) != expected) throw new AssertionError("Lost or duplicated updates");
 				if (totals.mixed.writes.count == 0 || totals.mixed.pages.count == 0 || totals.baseline.pages.count == 0) {
 					throw new IllegalStateException("No writes or pages measured. Increase the duration or rate.");
 				}
@@ -90,6 +152,7 @@ public final class ConcurrentReadsDemo {
 				totals.mixed.print("Mixed", seconds * 2);
 				System.out.printf("%,d pair checks in mixed pages, %,d saw updates. Verified %,d writes including warmup.%n",
 						totals.mixed.pages.count * (PAGE_SIZE / 2), totals.mixed.changed, committed);
+				return expected;
 			} finally {
 				if (postgres) s.execute("DROP TABLE " + table);
 			}
@@ -114,10 +177,61 @@ public final class ConcurrentReadsDemo {
 		if (postgres) s.execute("ANALYZE " + table);
 	}
 
-	private long sum(Statement s) throws SQLException {
+	private static long sum(Statement s, String table) throws SQLException {
 		try (var rows = s.executeQuery("SELECT SUM(amount) FROM " + table)) {
 			if (!rows.next()) throw new AssertionError("Missing sum");
 			return rows.getLong(1);
+		}
+	}
+
+	// Only this worker publishes to the store. JDBC commits update the host's
+	// working root immediately and never wait for the next durability barrier.
+	private static final class Checkpoints {
+		final LatticeHost<?> host;
+		final EtchStore store;
+		final int interval;
+		int ticks, changed;
+		long totalNanos, maxNanos;
+
+		Checkpoints(LatticeHost<?> host, EtchStore store, int interval) {
+			this.host = host;
+			this.store = store;
+			this.interval = interval;
+		}
+
+		Totals measure(ConcurrentReadsDemo demo) throws Exception {
+			host.checkpoint(); // Exclude initial load from the periodic checkpoint costs.
+			long initialBytes = store.getEtch().getDataLength();
+			ScheduledFuture<?> task;
+			Totals totals;
+			try (var timer = Executors.newSingleThreadScheduledExecutor()) {
+				task = timer.scheduleAtFixedRate(this::save, interval, interval, TimeUnit.MILLISECONDS);
+				totals = demo.exercise();
+			}
+			// Closing the scheduler cancels the series unless a checkpoint failed.
+			if (!task.isCancelled()) task.get();
+			System.out.printf(Locale.ROOT, "Etch every %d ms: %d checkpoints, %d with changes, mean %.2f ms, max %.2f ms%n",
+					interval, ticks, changed, totalNanos / 1e6 / Math.max(1, changed), maxNanos / 1e6);
+			System.out.printf("Etch data: %,d bytes initially, %,d bytes added by periodic checkpoints.%n",
+					initialBytes, store.getEtch().getDataLength() - initialBytes);
+			return totals;
+		}
+
+		void save() {
+			try {
+				var previous = store.getRootHash();
+				long start = System.nanoTime();
+				var root = host.checkpoint();
+				long nanos = System.nanoTime() - start;
+				ticks++;
+				if (!root.getHash().equals(previous)) {
+					changed++;
+					totalNanos += nanos;
+					maxNanos = Math.max(maxNanos, nanos);
+				}
+			} catch (IOException e) {
+				throw new UncheckedIOException(e);
+			}
 		}
 	}
 

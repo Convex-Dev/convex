@@ -527,7 +527,7 @@ convex.db.psql        - PostgreSQL wire protocol server
 ### Concurrent readers and writers
 
 [ConcurrentReadsDemo](src/test/java/convex/db/sql/ConcurrentReadsDemo.java)
-shows how to share one in-memory B-tree database across JDBC connections.
+shows how to share one B-tree database across JDBC connections.
 Each of 16 readers reuses two prepared queries against 50,000 rows. About
 80% of reads fetch one record by primary key. The rest fetch ten records
 in order using a secondary index. Two writers each target 200 updates per
@@ -558,16 +558,33 @@ Append options to the second command to change the workload.
 | `-Ddemo.writeRate` | 200 | Target updates per second per writer |
 | `-Ddemo.warmup` | 5 | Warm-up seconds |
 | `-Ddemo.seconds` | 5 | Seconds per measured period |
+| `-Ddemo.checkpointMillis` | 0 | Milliseconds between Convex Etch checkpoints, zero for in-memory operation |
 
 For a paced workload of 16,000 reads and 400 updates per second, append
 `'-Ddemo.readRate=1000'`. Latency includes JDBC execution and consuming
 the result, excluding the wait for the next request.
 
-To compare with PostgreSQL, set `CONVEX_DEMO_PG_URL` to the JDBC URL of a
-scratch database, supply `PGUSER` and `PGPASSWORD` if needed, and append
+For a disk-backed run, append `'-Ddemo.checkpointMillis=1000'` to checkpoint
+the database once a second. With Maven's `exec:java`, also append
+`'-Dexec.cleanupDaemonThreads=false'` so Maven does not wait for the idle
+Etch worker at JVM exit. The demo saves the initial data before measurement.
+One background thread checkpoints the host and flushes Etch while readers
+and writers continue. JDBC commits become visible immediately. A crash can
+lose changes since the last completed checkpoint.
+
+The demo reports the time for checkpoints that changed the root and the
+growth of the Etch data during the run. It then checkpoints once more,
+closes and reopens the temporary file, and verifies the root hash, the sum
+of all amounts and both secondary indexes against every row. The JVM
+schedules the file for deletion on exit. On Windows, mapped files can
+remain in the temporary directory after exit.
+
+To compare with PostgreSQL, leave checkpoints off and set
+`CONVEX_DEMO_PG_URL` to the JDBC URL of a scratch database,
+supply `PGUSER` and `PGPASSWORD` if needed, and append
 `'-Ddemo.postgres=true'`. The demo creates a uniquely named unlogged
 table, then drops it on exit. The PostgreSQL timings include the client
-round trip. Convex runs in process. Neither mode measures durable writes.
+round trip. Convex runs in process. Neither mode forces each write to disk.
 
 ### Other examples
 
