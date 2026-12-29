@@ -1,6 +1,5 @@
 package convex.core.data;
 
-import java.util.Arrays;
 import java.util.ListIterator;
 import java.util.NoSuchElementException;
 import java.util.function.BiFunction;
@@ -310,8 +309,10 @@ public class VectorArray<T extends ACell> extends ASpecialVector<T> {
 		if (i==0) return slice(1,count);
 		if (i==n-1) return slice(0,i);
 		
-		ACell[] cells=Arrays.copyOf(data, n-1);
-		System.arraycopy(data, (int)(i+1), cells, (int)i, (int)(n-i-1));
+		int index=(int)i;
+		ACell[] cells=new ACell[n-1];
+		System.arraycopy(data,start,cells,0,index);
+		System.arraycopy(data,start+index+1,cells,index,n-index-1);
 		
 		return wrap(cells);
 	}

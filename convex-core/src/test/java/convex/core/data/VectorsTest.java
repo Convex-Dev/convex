@@ -284,6 +284,9 @@ public class VectorsTest {
 		doVectorTests(VectorArray.of());
 		
 		doVectorTests(VectorArray.of(1,2,3));
+
+		var slice=VectorArray.of(0,1,2,3,4,5,6).slice(1,6);
+		assertEquals(Vectors.of(1,2,4,5),slice.dissocAt(2));
 		
 		AVector<CVMLong> vc=Vectors.of(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
 	

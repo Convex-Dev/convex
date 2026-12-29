@@ -27,6 +27,6 @@ public abstract class AListComponent<V extends ACell,C extends ALatticeComponent
 
 	@Override protected AList<V> removeAt(AList<V> data,long index) {
 		if (index==0) return data.drop(1);
-		return data.reversed().toVector().dissocAt(data.count()-1-index).reversed();
+		return data.reversed().dissocAt(data.count()-1-index).reversed();
 	}
 }

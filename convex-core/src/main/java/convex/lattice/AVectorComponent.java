@@ -30,7 +30,6 @@ public abstract class AVectorComponent<V extends ACell,C extends ALatticeCompone
 	}
 
 	@Override protected AVector<V> removeAt(AVector<V> data,long index) {
-		// Normalise array slices before dissocAt, which indexes from the array start.
-		return data.toVector().dissocAt(index);
+		return data.dissocAt(index);
 	}
 }
