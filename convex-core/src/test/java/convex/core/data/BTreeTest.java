@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.NoSuchElementException;
 import java.util.Random;
 import java.util.TreeMap;
 
@@ -32,15 +33,20 @@ class BTreeTest {
 		var visited=new ArrayList<MapEntry<CVMLong,CVMLong>>();
 		tree.forEach((k,v)->visited.add(MapEntry.create(k,v)));
 		assertEquals(expected.size(),visited.size());
+		var scan=tree.iterator();
 		int i=0;
 		for (var e:expected.entrySet()) {
 			var k=e.getKey();
 			var entry=MapEntry.create(k,e.getValue());
 			assertEquals(entry,visited.get(i));
+			assertEquals(entry,scan.next());
 			assertEquals(entry,tree.getEntry(k));
 			assertEquals(entry,tree.entryAt(i));
 			assertEquals(i++,tree.seek(k));
 		}
+		assertFalse(scan.hasNext());
+		while (scan.hasPrevious()) assertEquals(visited.get(--i),scan.previous());
+		assertEquals(0,i);
 	}
 
 	@Test void mixedUpdatesAgainstSortedMap() throws InvalidDataException {
@@ -76,6 +82,47 @@ class BTreeTest {
 		}
 	}
 
+	@Test void bidirectionalScansMatchJavaLists() throws Exception {
+		for (int n:new int[] {0,1,16,17,257,4101}) {
+			var bytes=Format.encodeMultiCell(build(n).getData(),true);
+			var decoded=(AVector<?>)CVMEncoder.INSTANCE.decodeMultiCell(bytes);
+			AOrderedTree<CVMLong,CVMLong> tree=BTree.wrap(decoded,ASC);
+			var entries=new ArrayList<MapEntry<CVMLong,CVMLong>>();
+			for (var entry:tree) entries.add(entry);
+			assertEquals(n,entries.size());
+			assertThrows(IndexOutOfBoundsException.class,()->tree.listIterator(-1));
+			assertThrows(IndexOutOfBoundsException.class,()->tree.iterator(n+1L));
+			assertThrows(NoSuchElementException.class,tree.listIterator()::previous);
+			assertThrows(NoSuchElementException.class,tree.listIterator(n)::next);
+			if (n==0) continue;
+			var reverse=tree.listIterator(n);
+			for (int i=n;i>0;i--) assertEquals(key(i-1),reverse.previous().getKey());
+
+			var random=new Random(843);
+			for (int t=0;t<50;t++) {
+				int start=random.nextInt(n+1);
+				var expected=entries.listIterator(start);
+				var actual=tree.listIterator(start);
+				for (int i=0;i<80;i++) {
+					assertEquals(expected.hasNext(),actual.hasNext());
+					assertEquals(expected.hasPrevious(),actual.hasPrevious());
+					assertEquals(expected.nextIndex(),actual.nextIndex());
+					assertEquals(expected.previousIndex(),actual.previousIndex());
+					if (!expected.hasPrevious() || (expected.hasNext() && random.nextBoolean())) {
+						assertEquals(expected.next(),actual.next());
+					} else {
+						assertEquals(expected.previous(),actual.previous());
+					}
+				}
+			}
+			var scan=tree.iterator();
+			var first=scan.next();
+			assertThrows(UnsupportedOperationException.class,scan::remove);
+			assertThrows(UnsupportedOperationException.class,()->scan.add(first));
+			assertThrows(UnsupportedOperationException.class,()->scan.set(first));
+		}
+	}
+
 	@Test void positionalSlicesAndKeyRanges() throws InvalidDataException {
 		int n=4101;
 		var tree=build(n);
@@ -86,6 +133,10 @@ class BTreeTest {
 		assertNull(tree.slice(1,n+1));
 		assertThrows(IndexOutOfBoundsException.class,()->tree.entryAt(-1));
 		assertThrows(IndexOutOfBoundsException.class,()->tree.entryAt(n));
+		assertThrows(IndexOutOfBoundsException.class,()->tree.forEach(-1,0,(k,v)->fail()));
+		assertThrows(IndexOutOfBoundsException.class,()->tree.forEach(1,0,(k,v)->fail()));
+		assertThrows(IndexOutOfBoundsException.class,()->tree.forEach(0,n+1,(k,v)->fail()));
+		tree.forEach(n,n,(k,v)->fail());
 		var random=new Random(7708);
 		for (int t=0;t<350;t++) {
 			int start=random.nextInt(n+1);
@@ -95,6 +146,9 @@ class BTreeTest {
 			assertEquals(end-start,slice.count());
 			var actual=new ArrayList<CVMLong>();
 			tree.forEachRange(key(start),key(end),(k,v)->actual.add(v));
+			var byPosition=new ArrayList<CVMLong>();
+			tree.forEach(start,end,(k,v)->byPosition.add(v));
+			assertEquals(actual,byPosition);
 			assertEquals(slice.count(),actual.size());
 			for (int i=0;i<actual.size();i++) {
 				assertEquals(key(2L*(start+i)),actual.get(i));
@@ -240,6 +294,15 @@ class BTreeTest {
 			refs[i]=i==0 ? Ref.get(c) : RefSoft.createForHash(c.getHash(),null);
 		}
 		BTree<CVMLong,CVMLong> tree=BTree.wrap(root.assoc(2,new VectorLeaf<>(refs)),ASC);
+		long boundary=((AVector<?>)children.get(0)).count();
+		var scan=tree.listIterator(boundary-1);
+		assertEquals(key(boundary-1),scan.next().getKey());
+		assertTrue(scan.hasNext());
+		assertThrows(MissingDataException.class,scan::next);
+		assertEquals(boundary,scan.nextIndex());
+		assertEquals(key(boundary-1),scan.previous().getKey());
+		assertEquals(key(boundary-1),tree.listIterator(boundary).previous().getKey());
+		tree.forEach(0,boundary,(k,v)->assertEquals(key(k.longValue()*2),v));
 		assertThrows(MissingDataException.class,()->tree.get(key(99)));
 		assertEquals(100,tree.count());
 		assertEquals(key(10),tree.entryAt(5).getValue());
@@ -263,6 +326,9 @@ class BTreeTest {
 		assertEquals(17,split.count());
 		assertEquals(key(7),split.get(key(-1)));
 		assertSame(refs[15],split.entryAt(16).getValueRef());
+		var scan=split.listIterator(1);
+		for (int i=0;i<refs.length;i++) assertSame(refs[i],scan.next().getValueRef());
+		for (int i=refs.length-1;i>=0;i--) assertSame(refs[i],scan.previous().getValueRef());
 		assertThrows(MissingDataException.class,()->split.get(key(15)));
 	}
 

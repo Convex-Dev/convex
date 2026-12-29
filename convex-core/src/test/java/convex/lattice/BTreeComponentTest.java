@@ -99,6 +99,7 @@ class BTreeComponentTest {
 		assertEquals(List.of(root.get()),commits);
 		ids.tree().validate();
 		var snapshot=ids.snapshot();
+		var scan=ids.tree().listIterator(50);
 		assertSame(ids.comparator(),snapshot.comparator());
 		var visited=new ArrayList<CVMLong>();
 		ids.forEachRange(CVMLong.create(3),CVMLong.ZERO,(k,v)->{
@@ -107,6 +108,8 @@ class BTreeComponentTest {
 		});
 		assertEquals(List.of(CVMLong.create(6),CVMLong.create(4),CVMLong.TWO),visited);
 		assertTrue(ids.isEmpty());
+		assertEquals(CVMLong.create(49),scan.next().getKey());
+		assertEquals(CVMLong.create(49),scan.previous().getKey());
 		assertEquals(100,snapshot.size());
 		assertThrows(ReadOnlyCursorException.class,snapshot::clear);
 	}

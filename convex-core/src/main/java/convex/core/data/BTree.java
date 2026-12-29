@@ -2,6 +2,7 @@ package convex.core.data;
 
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.ListIterator;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.IntFunction;
@@ -30,6 +31,8 @@ import convex.core.exceptions.InvalidDataException;
  */
 public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K,V> {
 	private static final int MAX=16, MIN=8;
+	// 2 * 8^21 would exceed Long.MAX_VALUE.
+	private static final int MAX_HEIGHT=20;
 	private static final AVector<ACell> EMPTY=Vectors.empty();
 	private final AVector<ACell> root;
 
@@ -220,6 +223,46 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 			node=child(node,i);
 		}
 		return entry(node,(int)position);
+	}
+
+	/**
+	 * Descends to the starting position on first use. A scan of m consecutive
+	 * entries in either direction costs O(log n + m) and retains one path.
+	 */
+	@Override
+	public ListIterator<MapEntry<K,V>> listIterator(long start) {
+		return leaf(root) ? super.listIterator(start) : new TreeIterator(start);
+	}
+
+	private final class TreeIterator extends EntryIterator {
+		private final AVector<ACell>[] path;
+		private final long[] starts;
+		private int depth;
+
+		@SuppressWarnings("unchecked")
+		TreeIterator(long start) {
+			super(start);
+			int height=height(root);
+			if (height<1 || height>MAX_HEIGHT) throw new IllegalStateException("Invalid tree height");
+			path=(AVector<ACell>[])new AVector<?>[height+1];
+			starts=new long[height+1];
+			path[0]=root;
+		}
+
+		@Override protected MapEntry<K,V> read(long index) {
+			// Each start is the absolute rank of a node's first entry. Climb
+			// only as far as the shared ancestor, then reuse the path slots.
+			while (index<starts[depth] || index-starts[depth]>=count(path[depth])) depth--;
+			while (depth<path.length-1) {
+				var node=path[depth];
+				long local=index-starts[depth];
+				int i=local==0 ? 0 : slotAt(node,local);
+				starts[depth+1]=starts[depth]+offset(node,i);
+				path[depth+1]=child(node,i);
+				depth++;
+			}
+			return entry(path[depth],(int)(index-starts[depth]));
+		}
 	}
 
 	@Override
@@ -470,8 +513,7 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 
 	// The next separator is an exclusive upper bound, even if its key is nil.
 	private int validate(AVector<ACell> node,int depth,Ref<ACell> upper) throws InvalidDataException {
-		// 2 * 8^21 would exceed Long.MAX_VALUE.
-		if (depth>20) throw new InvalidDataException("Invalid tree depth",node);
+		if (depth>MAX_HEIGHT) throw new InvalidDataException("Invalid tree depth",node);
 		boolean isLeaf=leaf(node);
 		var keys=isLeaf ? node : part(node,0);
 		long n=keys.count();

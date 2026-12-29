@@ -2,6 +2,8 @@ package convex.core.data;
 
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.ListIterator;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -9,6 +11,7 @@ import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
 
 import convex.core.exceptions.InvalidDataException;
+import convex.core.util.Utils;
 
 /**
  * Persistent ordered tree with one association per comparator-equivalent key.
@@ -19,7 +22,8 @@ import convex.core.exceptions.InvalidDataException;
  * @param <V> Type of matching values
  */
 public abstract class AOrderedTree<K extends ACell,V extends ACell>
-		implements IOrderedIndex<K,V>, ISingleIndex<K,V>, IUniqueIndex<K,V>, IValidated {
+		implements IOrderedIndex<K,V>, ISingleIndex<K,V>, IUniqueIndex<K,V>, IValidated,
+			Iterable<MapEntry<K,V>> {
 
 	private final Comparator<? super K> order;
 
@@ -57,6 +61,64 @@ public abstract class AOrderedTree<K extends ACell,V extends ACell>
 
 	/** Entry at a zero-based position in key order. */
 	public abstract MapEntry<K,V> entryAt(long position);
+
+	/** Iterates over this snapshot's entries in key order. */
+	@Override
+	public ListIterator<MapEntry<K,V>> iterator() { return listIterator(0); }
+
+	/** Starts a scan at a zero-based position. */
+	public ListIterator<MapEntry<K,V>> iterator(long start) { return listIterator(start); }
+
+	/** Starts a bidirectional scan before the first entry. */
+	public ListIterator<MapEntry<K,V>> listIterator() { return listIterator(0); }
+
+	/**
+	 * Read-only iterator positioned before the entry at start. Use count()
+	 * to scan backwards from the end. Positions are long. As for vectors,
+	 * nextIndex() and previousIndex() reject results outside Java's int range.
+	 *
+	 * @throws IndexOutOfBoundsException if start is outside [0,count()]
+	 */
+	public ListIterator<MapEntry<K,V>> listIterator(long start) {
+		return new EntryIterator(start);
+	}
+
+	/** Shares positioning and immutable iterator semantics across tree layouts. */
+	protected class EntryIterator implements ListIterator<MapEntry<K,V>> {
+		private final long end=count();
+		private long position;
+
+		protected EntryIterator(long start) {
+			if (start<0 || start>end) throw new IndexOutOfBoundsException(start);
+			position=start;
+		}
+
+		/** Reads a valid position. Override to retain a traversal path across reads. */
+		protected MapEntry<K,V> read(long index) { return entryAt(index); }
+
+		@Override public boolean hasNext() { return position<end; }
+		@Override public boolean hasPrevious() { return position>0; }
+		@Override public int nextIndex() { return Utils.checkedInt(position); }
+		@Override public int previousIndex() { return Utils.checkedInt(position-1); }
+
+		@Override public MapEntry<K,V> next() {
+			if (!hasNext()) throw new NoSuchElementException();
+			var entry=read(position);
+			position++;
+			return entry;
+		}
+
+		@Override public MapEntry<K,V> previous() {
+			if (!hasPrevious()) throw new NoSuchElementException();
+			var entry=read(position-1);
+			position--;
+			return entry;
+		}
+
+		@Override public void remove() { throw new UnsupportedOperationException(); }
+		@Override public void set(MapEntry<K,V> entry) { throw new UnsupportedOperationException(); }
+		@Override public void add(MapEntry<K,V> entry) { throw new UnsupportedOperationException(); }
+	}
 
 	/** Lower bound in 0..count(), including the insertion point for a missing key. */
 	public abstract long seek(K key);
@@ -119,6 +181,15 @@ public abstract class AOrderedTree<K extends ACell,V extends ACell>
 		visit(0,count(),visitor);
 	}
 
+	/**
+	 * Visits positions [start,end) in key order without constructing a slice.
+	 * @throws IndexOutOfBoundsException if the range is reversed or outside [0,count()]
+	 */
+	public void forEach(long start,long end,BiConsumer<? super K,? super V> visitor) {
+		Objects.checkFromToIndex(start,end,count());
+		visit(start,end,visitor);
+	}
+
 	@Override
 	public void forEachRange(K lower, K upper, BiConsumer<? super K,? super V> visitor) {
 		if (order.compare(lower,upper)>0) throw new IllegalArgumentException("Reversed key range");
@@ -126,5 +197,12 @@ public abstract class AOrderedTree<K extends ACell,V extends ACell>
 	}
 
 	/** Visits a valid half-open positional range in key order. */
-	protected abstract void visit(long start,long end,BiConsumer<? super K,? super V> visitor);
+	protected void visit(long start,long end,BiConsumer<? super K,? super V> visitor) {
+		if (start==end) return;
+		var entries=iterator(start);
+		for (long i=start;i<end;i++) {
+			var entry=entries.next();
+			visitor.accept(entry.getKey(),entry.getValue());
+		}
+	}
 }

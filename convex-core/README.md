@@ -157,6 +157,25 @@ and replaces its value. `getEntry` distinguishes a stored nil from a missing
 key. `seek` returns the insertion position for a missing key, including
 `count()` beyond the last key. Slices use an exclusive end.
 
+For a table scan, use a Java enhanced `for` loop over the tree or call
+`tree.forEach(start, end, visitor)` for a half-open range of positions.
+For a resumable scan, capture a tree once and keep its read-only
+`ListIterator<MapEntry<K,V>>`. The cursor starts just before the given
+position. Use `tree.listIterator(tree.count())` to start at the end.
+
+```java
+var scan = edited.listIterator(edited.seek(CVMLong.create(3)));
+if (scan.hasNext()) {
+    var key = scan.next().getKey(); // 3, without requiring the value
+    var same = scan.previous();     // back over the same entry
+}
+```
+
+A B-tree scan of `m` consecutive entries in either direction takes
+`O(log n + m)` time and keeps a single path in memory. Positions are
+`long`. Java's `nextIndex()` and `previousIndex()` return `int` and
+reject positions outside that range, as they do for Convex vectors.
+
 When several edits belong to one transaction, apply them in memory and
 persist the final root once at commit. Etch can then skip intermediate
 versions of nodes that changed several times. Nearby keys often share more
