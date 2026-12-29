@@ -115,11 +115,11 @@ class BTreeTest {
 			if (i%317==0 || i>=9980) tree.validate();
 		}
 		assertEquals(0,tree.count());
-		assertEquals(2,tree.getData().count());
+		assertEquals(Vectors.empty(),tree.getData());
 	}
 
 	private static int leafCount(AVector<?> node) {
-		if (node.count()==2) return 1;
+		if (node.count()!=4 || !(node.get(3) instanceof CVMLong)) return 1;
 		int n=0;
 		for (var child:(AVector<?>)node.get(2)) n+=leafCount((AVector<?>)child);
 		return n;
@@ -178,7 +178,8 @@ class BTreeTest {
 		assertThrows(IllegalArgumentException.class,()->BTree.wrap(root.assoc(0,Vectors.of(0,99)),ASC).validate());
 		assertThrows(IllegalArgumentException.class,()->BTree.wrap(Vectors.of(Vectors.of(1,2),Vectors.of(1)),ASC).validate());
 		assertThrows(IllegalArgumentException.class,()->BTree.wrap(Vectors.of(0,1),ASC).validate());
-		assertThrows(IllegalArgumentException.class,()->BTree.wrap(Vectors.empty(),ASC));
+		assertThrows(IllegalArgumentException.class,()->BTree.wrap(root.assoc(3,key(2)),ASC).validate());
+		BTree.wrap(Vectors.empty(),ASC).validate();
 	}
 
 	@Test void routingAndUpdatesSkipUnrelatedChildren() {
@@ -200,18 +201,83 @@ class BTreeTest {
 	}
 
 	@Test void splittingALeafDoesNotLoadItsValues() {
-		var root=build(16).getData();
 		@SuppressWarnings("unchecked")
 		Ref<ACell>[] refs=new Ref[16];
+		AVector<ACell> root=Vectors.empty();
 		for (int i=0;i<refs.length;i++) {
 			refs[i]=RefSoft.createForHash(Blob.wrap(new byte[200+i]).getHash(),null);
+			root=root.append(MapEntry.fromRefs(Ref.get(key(i)),refs[i]));
 		}
-		BTree<CVMLong,ACell> tree=BTree.wrap(root.assoc(1,new VectorLeaf<>(refs)),ASC);
+		BTree<CVMLong,ACell> tree=BTree.wrap(root,ASC);
 		var split=tree.assoc(key(-1),key(7));
 		split.validate();
 		assertEquals(17,split.count());
 		assertEquals(key(7),split.get(key(-1)));
 		assertSame(refs[15],split.entryAt(16).getValueRef());
 		assertThrows(MissingDataException.class,()->split.get(key(15)));
+	}
+
+	@Test void smallLeavesAreBarePairsEvenAfterDecoding() throws Exception {
+		for (int n=0;n<=16;n++) {
+			var tree=build(n);
+			var root=tree.getData();
+			assertEquals(n,root.count());
+			for (int i=0;i<n;i++) assertEquals(Vectors.of(i,i*2),root.get(i));
+			var decoded=(AVector<?>)CVMEncoder.INSTANCE.decodeMultiCell(Format.encodeMultiCell(root,true));
+			BTree<CVMLong,CVMLong> restored=BTree.wrap(decoded,ASC);
+			restored.validate();
+			assertEquals(n,restored.count());
+			for (int i=0;i<n;i++) assertEquals(key(i*2),restored.get(key(i)));
+			if (n>=2) {
+				var updated=restored.assoc(key(0),null);
+				assertSame(decoded.get(1),updated.getData().get(1));
+				assertNull(updated.getEntry(key(0)).getValue());
+				assertSame(updated,updated.assoc(key(0),null));
+				updated.dissoc(key(1)).validate();
+			}
+		}
+	}
+
+	@Test void compositeKeysAtEmbeddingBoundary() throws Exception {
+		var rng=new Random(300);
+		var a=Blob.createRandom(rng,32);
+		var b=Blob.createRandom(rng,32);
+		var c=Blob.createRandom(rng,32);
+		var value=Blob.createRandom(rng,32);
+		AVector<Blob> triple=Vectors.create(a,b,c);
+		Comparator<AVector<Blob>> order=(x,y)->{
+			for (int i=0;i<3;i++) {
+				int cmp=x.get(i).compareTo(y.get(i));
+				if (cmp!=0) return cmp;
+			}
+			return 0;
+		};
+		BTree<AVector<Blob>,Blob> tree=BTree.empty(order);
+		tree=tree.assoc(triple,value).assoc(Vectors.create(a,c,b),value);
+		var root=tree.getData();
+		assertFalse(root.isEmbedded());
+		assertEquals(140,root.get(0).getEncodingLength());
+		assertTrue(root.getElementRef(0).isEmbedded());
+		assertTrue(root.getElementRef(1).isEmbedded());
+		var decoded=(AVector<?>)CVMEncoder.INSTANCE.decodeMultiCell(Format.encodeMultiCell(root,true));
+		BTree<AVector<Blob>,Blob> restored=BTree.wrap(decoded,order);
+		restored.validate();
+		assertEquals(value,restored.get(triple));
+		var larger=restored.assoc(triple,Blob.createRandom(rng,33));
+		assertFalse(larger.getEntry(triple).isEmbedded());
+		assertEquals(141,larger.getEntry(triple).getEncodingLength());
+	}
+
+	@Test void standaloneLeafPromotesAndCollapses() {
+		AVector<ACell> pairs=Vectors.empty();
+		for (int i=0;i<16;i++) pairs=pairs.append(Vectors.of(i,i+1));
+		BTree<CVMLong,CVMLong> leaf=BTree.wrap(pairs,ASC);
+		leaf.validate();
+		assertSame(pairs,leaf.getData());
+		assertEquals(key(6),leaf.get(key(5)));
+		var branch=leaf.assoc(key(16),key(17));
+		branch.validate();
+		assertEquals(key(1),branch.getData().get(3));
+		assertEquals(pairs,branch.dissoc(key(16)).getData());
 	}
 }

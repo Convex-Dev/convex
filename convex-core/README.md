@@ -167,8 +167,13 @@ The root uses ordinary [CAD3 cells](https://docs.convex.world/docs/cad/encoding)
 Keep the comparator definition with the application or schema. `wrap` assumes
 a trusted root and skips a full traversal. For incoming data, check the tree
 with `validate()` and enforce the application's key and value types before use.
-The experimental layout can change. Trees with identical entries can have
-different root hashes depending on edit history.
+An individual leaf is a sorted vector of up to 16 `[key value]` pairs.
+You can wrap such a vector directly, including the empty vector.
+Inserting a seventeenth key promotes the leaf to a tree with two children.
+The experimental layout has changed. Rebuild any snapshots that used
+parallel key and value vectors before opening them with this implementation.
+Trees with identical entries can have different root hashes depending on
+edit history.
 
 ### Key semantics and data functions
 
