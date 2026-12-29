@@ -202,6 +202,31 @@ class BTreeTest {
 		BTree.wrap(Vectors.empty(),ASC).validate();
 	}
 
+	@Test void validateChecksChildRangesAndOccupancy() {
+		var left=build(8).getData();
+		var right=build(16).getData().slice(8,16);
+		var root=Vectors.<ACell>create(Vectors.of(0,8),Vectors.of(8,16),Vectors.create(left,right),key(1));
+		AOrderedTree<CVMLong,CVMLong> valid=BTree.wrap(root,ASC);
+		valid.validate();
+
+		// Each leaf is sorted and the separators and counts still match.
+		var overlap=left.assoc(7,Vectors.of(8,16));
+		AOrderedTree<CVMLong,CVMLong> invalid=BTree.wrap(root.assoc(2,Vectors.create(overlap,right)),ASC);
+		assertThrows(IllegalArgumentException.class,invalid::validate);
+
+		var shortLeft=root.assoc(2,Vectors.create(left.slice(0,7),right)).assoc(1,Vectors.of(7,15));
+		assertThrows(IllegalArgumentException.class,BTree.wrap(shortLeft,ASC)::validate);
+	}
+
+	@Test void validateRejectsMixedLeafDepths() {
+		// A valid branch and a valid leaf, with adjacent ranges and exact counts.
+		var branch=build(120).getData();
+		var leaf=build(8).getData();
+		for (int i=0;i<8;i++) leaf=leaf.assoc(i,Vectors.of(120+i,i));
+		var root=Vectors.create(Vectors.of(0,120),Vectors.of(120,128),Vectors.create(branch,leaf),key(2));
+		assertThrows(IllegalArgumentException.class,BTree.wrap(root,ASC)::validate);
+	}
+
 	@Test void routingAndUpdatesSkipUnrelatedChildren() {
 		var root=build(100).getData();
 		var children=(AVector<?>)root.get(2);
@@ -218,6 +243,7 @@ class BTreeTest {
 		assertEquals(6,tree.seek(key(6)));
 		assertEquals(101,tree.assoc(key(-1),key(3)).count());
 		assertEquals(99,tree.dissoc(key(1)).count());
+		assertThrows(MissingDataException.class,tree::validate);
 	}
 
 	@Test void splittingALeafDoesNotLoadItsValues() {

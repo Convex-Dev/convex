@@ -169,9 +169,11 @@ an outer index. Compare roots with `Cells.equals(a.getData(), b.getData())`
 for CAD3 equality. Keep each comparator with the application or schema and
 reopen each level with `BTree.wrap` after decoding.
 
-`wrap` assumes a trusted root and skips a full traversal. For incoming data,
-`root.validate()` checks the cells and `tree.validate()` checks the tree
-layout and ordering. Enforce the application's key and value types separately.
+For tests or incoming roots, call `AOrderedTree.validate()` after wrapping.
+It walks the tree in key order and throws `IllegalArgumentException` for
+invalid structure or ordering. Wrapping, lookups and edits skip this scan.
+Validation leaves stored values unread. Use `root.validate()` to check the
+underlying cells and enforce application key and value types separately.
 
 An individual leaf is a sorted vector of up to 16 `[key value]` pairs.
 You can wrap such a vector directly, including the empty vector.

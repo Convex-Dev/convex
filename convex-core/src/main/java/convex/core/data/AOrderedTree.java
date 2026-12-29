@@ -35,6 +35,15 @@ public abstract class AOrderedTree<K extends ACell,V extends ACell>
 	 */
 	public abstract ACell getData();
 
+	/**
+	 * Checks the entire tree structure and key order under this comparator.
+	 * This explicit traversal is intended for tests and externally supplied
+	 * roots. It does not check the stored values or their application types.
+	 *
+	 * @throws IllegalArgumentException if the structure or ordering is invalid
+	 */
+	public abstract void validate();
+
 	/** Number of associations. */
 	public abstract long count();
 

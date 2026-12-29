@@ -393,12 +393,12 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 	}
 
 	/**
-	 * Checks the complete tree layout and ordering using the supplied comparator.
-	 * This does not validate the cells stored as values. For full cell validation
-	 * call {@code getData().validate()}.
-	 * The caller is responsible for application-specific key and value types.
-	 * @throws IllegalArgumentException for a malformed tree
+	 * {@inheritDoc}
+	 * Checks node occupancy, pair layout, child ranges, separators, cumulative
+	 * counts and heights in one linear pass. For full cell validation call
+	 * {@code getData().validate()} separately.
 	 */
+	@Override
 	public void validate() {
 		try {
 			validate(root,0,null);
