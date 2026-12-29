@@ -52,7 +52,7 @@ SQL "SELECT name FROM t WHERE id = 1"
 | `ConvexFilter` | `WHERE ...` | PK pushdown for `WHERE pk = literal/param` → O(log n) `selectByKey()` |
 | `ConvexProject` | `SELECT expr, ...` | Expression evaluation via `ConvexExpressionEvaluator` |
 | `ConvexSort` | `ORDER BY ... LIMIT N OFFSET M` | Type-specific comparators from `SqlTypeName` at plan time |
-| `ConvexAggregate` | `GROUP BY ... COUNT/SUM/AVG/MIN/MAX` | CVM-native arithmetic via `RT.plus()`, `RT.min()`, etc.; `FILTER (WHERE ...)` on each aggregate, which is also how Calcite plans `MAX(CASE WHEN ... END)`; the one value of a scalar subquery, SQLSTATE 21000 for more |
+| `ConvexAggregate` | `GROUP BY ... COUNT/SUM/AVG/MIN/MAX` | CVM-native arithmetic via `RT.plus()`, `RT.min()`, etc.; `FILTER (WHERE ...)` on each aggregate, which is also how Calcite plans `MAX(CASE WHEN ... END)`; the one value of a scalar subquery, SQLSTATE 21000 for more; the constant that marks a match for `NOT IN` |
 | `ConvexIndexJoin` | `JOIN ... ON a = b` | Probes a primary or secondary index for each driving row and checks the full join condition. See [indexed joins](LATTICE-DB-ARCHITECTURE.md#indexed-joins). |
 | `ConvexHashJoin` | `JOIN ... ON a = b` | Builds a query-local hash table on one input and probes it with the other. Look for `build` in the plan. |
 | `ConvexOrderedMergeJoin` | `JOIN ... ON a = b` | Reads both indexes in compatible order without sorting. Look for `leftAccess` and `rightAccess`. |

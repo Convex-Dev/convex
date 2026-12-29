@@ -396,6 +396,49 @@ class JoinSubqueryTest {
 		}
 	}
 
+	/**
+	 * Membership in a column that is not a key, where a value can repeat or be NULL.
+	 * A NULL on either side leaves a miss unknown, unless the subquery is empty.
+	 */
+	@Test
+	void testMembershipInNonKeyColumn() throws Exception {
+		db.tables().createTable("item", new String[]{"id", "v", "price"}, new ConvexColumnType[] {
+			ConvexColumnType.of(ConvexType.INTEGER), ConvexColumnType.of(ConvexType.INTEGER), ConvexColumnType.decimal(10, 2)
+		});
+		db.tables().createTable("pick", new String[]{"id", "v"}, new ConvexColumnType[] {
+			ConvexColumnType.of(ConvexType.INTEGER), ConvexColumnType.of(ConvexType.INTEGER)
+		});
+		db.tables().insert("item", 1L, 1L, 1.0);
+		db.tables().insert("item", 2L, 2L, 3.5);
+		db.tables().insert("item", 3L, 3L, 3.0);
+		db.tables().insert("item", 4L, null, null);
+		db.tables().insert("pick", 1L, 1L);
+		db.tables().insert("pick", 2L, 3L);
+		db.tables().insert("pick", 3L, 3L);
+
+		String notIn = "SELECT id FROM item WHERE v NOT IN (SELECT v FROM pick";
+		assertEquals("2", ids(notIn + ") ORDER BY id"));
+		assertEquals("2", ids("SELECT id FROM item WHERE price NOT IN (SELECT v FROM pick) ORDER BY id"));
+		assertEquals("1,2,3,4", ids(notIn + " WHERE id > 9) ORDER BY id"));
+		// Correlated: compare each item only with the pick of the same id
+		assertEquals("2,4", ids("SELECT id FROM item WHERE COALESCE(v, 0) NOT IN (SELECT v FROM pick WHERE pick.id = item.id) ORDER BY id"));
+		assertEquals("1,2,3", ids("SELECT id FROM item WHERE v IN (SELECT v FROM pick) OR id = 2 ORDER BY id"));
+
+		db.tables().insert("pick", 4L, null);
+		assertEquals("", ids(notIn + ") ORDER BY id"));
+		assertEquals("2", ids(notIn + " WHERE v IS NOT NULL) ORDER BY id"));
+		assertEquals("1,2,3", ids("SELECT id FROM item WHERE v IN (SELECT v FROM pick) OR id = 2 ORDER BY id"));
+		try (Statement stmt = conn.createStatement();
+				ResultSet rs = stmt.executeQuery("SELECT v IN (SELECT v FROM pick), v NOT IN (SELECT v FROM pick) FROM item ORDER BY id")) {
+			for (Boolean found : new Boolean[] {true, null, true, null}) {
+				assertTrue(rs.next());
+				assertEquals(found, rs.getObject(1));
+				assertEquals(found == null ? null : !found, rs.getObject(2));
+			}
+			assertFalse(rs.next());
+		}
+	}
+
 	/** A join on a column with NULLs: NULL = NULL is not true, so they match nothing. */
 	@Test
 	void testJoinOnNullKeys() throws Exception {

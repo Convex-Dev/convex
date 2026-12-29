@@ -16,6 +16,7 @@ import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.AggregateCall;
 import org.apache.calcite.rel.metadata.RelMetadataQuery;
 import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.util.ImmutableBitSet;
@@ -42,6 +43,7 @@ import convex.db.lattice.TableView;
  *   <li>MIN/MAX - uses the input column's SQL ordering</li>
  *   <li>AVG - SUM/COUNT with CVMDouble</li>
  *   <li>SINGLE_VALUE - the one value of a scalar subquery, NULL for none, an error for more</li>
+ *   <li>LITERAL_AGG - a constant, with which Calcite marks the groups a membership test found</li>
  * </ul>
  *
  * <p>An aggregate with a {@code FILTER (WHERE ...)} clause sees only the rows the filter
@@ -192,6 +194,7 @@ public class ConvexAggregate extends Aggregate implements ConvexRel {
 			case MAX -> computeExtremum(rows, colIndex, inputRowType, true);
 			case AVG -> computeAvg(rows, colIndex, aggCall.getType());
 			case SINGLE_VALUE -> computeSingleValue(rows, colIndex);
+			case LITERAL_AGG -> ConvexExpressionEvaluator.literalToCell((RexLiteral) aggCall.rexList.getFirst());
 			default -> throw new UnsupportedOperationException("Aggregate not supported: " + kind);
 		};
 	}
