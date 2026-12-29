@@ -312,7 +312,7 @@ synchronously and exceptions propagate without retry.
   - [Etch garbage collection](docs/ETCH_GC.md) — online collection, backup snapshots, cutover and recovery
   - [Lattice regions](docs/LATTICE_REGIONS.md) — the root lattice catalogue
   - [Lattice cursors](docs/LATTICE_CURSOR_DESIGN.md) — fork/sync, navigation, write boundaries
-  - [Lattice applications](docs/LATTICE_APPLICATIONS.md) — component patterns over cursors
+  - [Lattice applications](docs/LATTICE_APPLICATIONS.md) — component patterns over cursors, including [working with child components](docs/LATTICE_APPLICATIONS.md#working-with-child-components)
   - [CellExplorer](docs/CELL_EXPLORER_DESIGN.md) — budget-bounded JSON5 rendering
   - [JSON Schema](docs/JSON_SCHEMA.md) — ACell-native schema validation
 - [Java Examples](https://github.com/Convex-Dev/convex/tree/develop/convex-core/src/test/java/convex/core/examples) (see `RawCVM.java` for running CVM code directly)

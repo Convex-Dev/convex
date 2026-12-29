@@ -329,15 +329,12 @@ does. It never syncs a child registered as an existing instance, which belongs t
 whoever made it. Syncing regions is sequential, not atomic: earlier successful
 work remains if a later region fails.
 
-Within its place, a domain component makes its parts on its own cursor when they
-are needed, such as `new Stock(entry(STOCK))` from an `AMapComponent`, rather than
-registering them as regions. Such a part holds nothing but that cursor, so it is
-cheap to make and works alike on live storage, a fork or a transaction's draft. It
-shares its component's publication and claim boundary, and the component's merge
-rule covers it. A child needs to be a region only for a boundary of its own:
-separate publication, staging or exclusive transactions. A transaction reads its
-component's value, so whoever makes a component at a place that may still be
-absent gives it a default there, such as `DefaultCursor.create(cursor, Index.none())`.
+A child bound directly to its parent's editing cursor shares the parent's
+publication and claim boundary. The parent's merge rule covers it. Give a
+child a region of its own when it needs separate publication, staging or
+exclusive transactions. A transaction reads its component's value, so a
+component that must transact at a potentially absent location needs a
+default there, such as `DefaultCursor.create(cursor, Index.none())`.
 
 A root application made only of regions extends a region container and is registered
 with the host as it is. One with root-level behaviour of its own, such as a merge
@@ -359,6 +356,28 @@ Components must tolerate their destination changing through another view,
 publication or incoming merge. Live views observe shared changes directly;
 staged views reconcile when they publish. Keeping a component open does not
 give it exclusive ownership of the value at its path.
+
+### Working with child components
+
+Keep child components cheap to construct. An `AMapComponent` can bind a
+child on demand with `new Stock(entry(STOCK))`. Pass along any configuration
+the child needs, such as a clock or signer. Defer reads and writes until
+a domain operation needs them. A lookup in a [map](#maps-of-child-components)
+or [sequence](#sequences-of-child-components) binds one child. There is no
+need to build or cache a collection of child objects.
+
+Reuse a child for repeated operations at the same location. A live child
+follows changes at that location. When the parent is rebound, build its
+children from the new cursor. In a transaction, obtain children from the
+draft on every attempt. Editing a child retained from the live parent
+would bypass the draft.
+
+| Task | Approach |
+|---|---|
+| Apply a domain operation | Use the child so its checks and editing rules run. |
+| Read several children consistently through their domain methods | Take one [snapshot](#component-snapshots) of the common parent and bind the children there. |
+| Scan a large collection for stored values alone | Read the containing component's immutable value once and traverse it directly. This avoids binding a child and looking up its value again for every entry. |
+| Commit changes to several children together | Use a [transaction](#forks-and-transactions) on their common parent. |
 
 ### Index components
 
@@ -431,13 +450,15 @@ public VectorComponent<AString,Task> tasks() {
 }
 ```
 
-Callers can edit a single task or complete the whole collection atomically.
+To add a task and edit it atomically, use the same draft for both steps.
+If the sequence is still absent, transact on its parent.
 
 ```java
 var tasks = project.tasks();
-long i = tasks.append(TODO);
-tasks.get(i).complete();
-tasks.execute(draft -> draft.forEach(Task::complete));
+tasks.execute(draft -> {
+    long i = draft.append(TODO);
+    draft.get(i).complete();
+});
 ```
 
 `VectorComponent` grows by `append`, which returns the position assigned by
@@ -448,12 +469,21 @@ Opening a child creates nothing. Until its position exists, the child's
 cursor reads as absent and refuses writes. A stored nil occupies a position.
 
 Arbitrary insertion and removal can cost O(n) and change which task a
-retained child edits. An iterator captures the initial size and visits
-live positions. Iterate
-`tasks.snapshot()` for a consistent read. Use a transaction for several
-edits that must commit together, including an append and initial edits to
-its child. If the sequence is still absent, transact on its parent.
+retained child edits.
 Use a keyed collection when identity must survive reordering.
+
+An iterator captures the initial size and visits live positions. Use
+`tasks.execute(draft -> draft.forEach(Task::complete))` to complete all
+tasks atomically. Iterate `tasks.snapshot()` for a consistent view of the
+tasks. To count completed tasks from their stored states alone, read the
+initialised vector once.
+
+```java
+long completed = 0;
+for (AString state : tasks.value()) {
+    if (DONE.equals(state)) completed++;
+}
+```
 
 To restrict edits, extend `AVectorComponent` or `AListComponent`. Both
 inherit `ASequenceComponent<V,S,C>`, where `V` is the stored element type,
