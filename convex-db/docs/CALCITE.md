@@ -54,7 +54,9 @@ SQL "SELECT name FROM t WHERE id = 1"
 | `ConvexSort` | `ORDER BY ... LIMIT N OFFSET M` | Type-specific comparators from `SqlTypeName` at plan time |
 | `ConvexAggregate` | `GROUP BY ... COUNT/SUM/AVG/MIN/MAX` | CVM-native arithmetic via `RT.plus()`, `RT.min()`, etc.; `FILTER (WHERE ...)` on each aggregate, which is also how Calcite plans `MAX(CASE WHEN ... END)`; the one value of a scalar subquery, SQLSTATE 21000 for more |
 | `ConvexIndexJoin` | `JOIN ... ON a = b` | Probes a primary or secondary index for each driving row and checks the full join condition. See [indexed joins](LATTICE-DB-ARCHITECTURE.md#indexed-joins). |
-| `ConvexMergeJoin` | `JOIN ... ON a = b` | Merge join for conditions with at least one equality (INNER, LEFT, RIGHT, FULL OUTER, SEMI, ANTI); sorts both inputs on the join keys, cheaply when already in key order, then merges in O(n+m); other conditions filter matched rows; a NULL in a key compared by `=` matches nothing |
+| `ConvexHashJoin` | `JOIN ... ON a = b` | Builds a query-local hash table on one input and probes it with the other. Look for `build` in the plan. |
+| `ConvexOrderedMergeJoin` | `JOIN ... ON a = b` | Reads both indexes in compatible order without sorting. Look for `leftAccess` and `rightAccess`. |
+| `ConvexMergeJoin` | `JOIN ... ON a = b` | Sorts both inputs by the SQL type of each key column before merging. |
 | `ConvexJoin` | `JOIN ... ON` | Nested-loop join for any condition (INNER, LEFT, RIGHT, FULL OUTER, SEMI, ANTI); SEMI and ANTI are what Calcite plans for `IN` and `EXISTS` subqueries and for a join whose right side only filters |
 
 ### Boundary
@@ -81,6 +83,8 @@ SQL "SELECT name FROM t WHERE id = 1"
 - `ConvexAggregateRule` — LogicalAggregate → ConvexAggregate
 - `ConvexJoinRule` — LogicalJoin → ConvexJoin
 - `ConvexMergeJoinRule` offers a merge join for a LogicalJoin with an equality
+- `HASH_JOIN` costs both hash build directions for equality joins
+- Ordered merge rules match two scans with compatible [ordered traversals](LATTICE-DB-ARCHITECTURE.md#hash-and-ordered-merge-joins), including column projections
 - `INDEX_JOINS` offers indexed nested loops when a table exposes a suitable lookup
 - `ConvexToEnumerableConverterRule` — ConvexConvention → EnumerableConvention
 
@@ -138,6 +142,9 @@ convex-db/src/main/java/convex/db/
 │   │   ├── ConvexSort.java               # ORDER BY / LIMIT / OFFSET
 │   │   ├── ConvexAggregate.java          # GROUP BY / aggregates
 │   │   ├── ConvexIndexJoin.java          # JOIN on equality (index probes)
+│   │   ├── ConvexHashJoin.java           # JOIN on equality (hash)
+│   │   ├── ConvexOrderedMergeJoin.java   # JOIN over ordered snapshots
+│   │   ├── EquiJoinCursor.java           # Match handling for hash and merge joins
 │   │   ├── ConvexMergeJoin.java          # JOIN on equality (merge)
 │   │   ├── ConvexJoin.java               # JOIN on any condition (nested loop)
 │   │   ├── ConvexToEnumerableConverter.java  # Convention boundary

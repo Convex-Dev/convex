@@ -3,9 +3,11 @@ package convex.db.lattice;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -739,6 +741,28 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			return null;
 		}
 
+		@Override public OrderedRows orderedRows(List<Ordering> order, List<Integer> projection) {
+			if (order.isEmpty()) {
+				var all = new Window(0, countRows(), false, 1, 0, 0);
+				return new TreeRange(null, all).ordered(primaryPath(), projection, 1);
+			}
+			var request = new Scan(Map.of(), Set.of(), List.of(), order, Long.MAX_VALUE);
+			var run = window(null, request, true, -1);
+			if (run != null) return new TreeRange(null, run).ordered(primaryPath(), projection, 1);
+			// A secondary key and its primary suffix can cover even a full row.
+			var all = projection == null ? java.util.stream.IntStream.range(0, fixed.definition.types.length)
+					.boxed().toList() : projection;
+			OrderedRows best = null;
+			for (var index : indexes.values()) {
+				run = window(index, request, true, -1);
+				if (run == null) continue;
+				var range = new TreeRange(index, run);
+				if (range.coveringColumns(all) != null) return range.ordered(index.spec.name, all, 1);
+				if (best == null) best = range.ordered(index.spec.name, projection, levels(run.end));
+			}
+			return best;
+		}
+
 		private final class TreeRange implements Range {
 			private final Secondary index;
 			private final Window run;
@@ -750,38 +774,45 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 
 			@Override public long count() { return run.end - run.start; }
 
+			OrderedRows ordered(String name, List<Integer> projection, double cost) {
+				return new OrderedRows(new AccessPath(name, count(), count() * cost), () -> iterator(0, projection));
+			}
+
 			@Override public void visit(long offset, List<Integer> projection, Predicate<AVector<ACell>> visitor) {
+				var rows = iterator(offset, projection);
+				while (rows.hasNext()) if (!visitor.test(rows.next())) break;
+			}
+
+			private Iterator<AVector<ACell>> iterator(long offset, List<Integer> projection) {
 				if (offset < 0) throw new IllegalArgumentException("Negative offset");
-				if (offset >= count()) return;
+				if (offset >= count()) return java.util.Collections.emptyIterator();
 				long start = run.reverse ? run.end - offset : run.start + offset;
-				if (index == null) {
-					var entries = primary().listIterator(start);
-					for (long i = offset; i < count(); i++) {
-						var row = (run.reverse ? entries.previous() : entries.next()).getValue();
-						if (!visitor.test(project(row, projection))) break;
-					}
-					return;
-				}
-				var columns = coveringColumns(projection);
+				var columns = index == null ? null : coveringColumns(projection);
 				var rows = columns == null ? primary() : null;
-				var entries = secondary(index.spec.name).listIterator(start);
-				for (long i = offset; i < count(); i++) {
-					var key = (run.reverse ? entries.previous() : entries.next()).getKey();
-					ACell pk = key.get(key.count() - 1);
-					AVector<ACell> row;
-					if (columns == null) {
-						row = project(rows.get(pk), projection);
-					} else {
+				var primaryEntries = index == null ? rows.listIterator(start) : null;
+				var entries = index == null ? null : secondary(index.spec.name).listIterator(start);
+				return new Iterator<>() {
+					long remaining = count() - offset;
+					@Override public boolean hasNext() { return remaining > 0; }
+					@Override public AVector<ACell> next() {
+						if (!hasNext()) throw new NoSuchElementException();
+						remaining--;
+						if (primaryEntries != null) {
+							var row = (run.reverse ? primaryEntries.previous() : primaryEntries.next()).getValue();
+							return project(row, projection);
+						}
+						var key = (run.reverse ? entries.previous() : entries.next()).getKey();
+						ACell pk = key.get(key.count() - 1);
+						if (columns == null) return project(rows.get(pk), projection);
 						var cells = new ACell[columns.length];
 						for (int j = 0; j < cells.length; j++) {
 							int part = columns[j];
 							cells[j] = part >= 0 ? key.get(part) : fixed.definition.keys.size() == 1
 									? pk : ((AVector<?>) pk).get(-1 - part);
 						}
-						row = Vectors.create(cells);
+						return Vectors.wrap(cells);
 					}
-					if (!visitor.test(row)) break;
-				}
+				};
 			}
 
 			// Negative positions address components of the primary-key suffix.
@@ -808,7 +839,7 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 				if (projection == null) return row;
 				var cells = new ACell[projection.size()];
 				for (int i = 0; i < cells.length; i++) cells[i] = row.get(projection.get(i));
-				return Vectors.create(cells);
+				return Vectors.wrap(cells);
 			}
 		}
 	}

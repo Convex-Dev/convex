@@ -45,7 +45,7 @@ class IndexPlanningTest {
 	/** Expose only the ordered API so every request for a row is observable. */
 	private static final class Measured implements TableView.Scannable, DatabaseView {
 		final BTreeTable table = BTreeTable.forSql(new Root<>(), Items.INSTANCE);
-		int scans, visits, probes;
+		int scans, visits, probes, orderedVisits;
 		long offset;
 		List<Integer> columns;
 		@Override public String[] getTableNames() { return new String[] {"ITEMS"}; }
@@ -57,6 +57,12 @@ class IndexPlanningTest {
 			return table.view().anyRow(row -> { probes++; return predicate.test(row); });
 		}
 		@Override public List<AccessPath> accessPaths(Scan request) { return table.view().accessPaths(request); }
+		@Override public OrderedRows orderedRows(List<Ordering> order, List<Integer> projection) {
+			var rows = table.view().orderedRows(order, projection);
+			if (rows == null) return null;
+			return new OrderedRows(rows.path(), () -> com.google.common.collect.Iterators.transform(rows.rows().iterator(),
+					row -> { orderedVisits++; return row; }));
+		}
 		@Override public boolean tryScan(String name, Scan request, Predicate<AVector<ACell>> visitor) {
 			return table.view().tryScan(name, request, row -> { visits++; return visitor.test(row); });
 		}
@@ -71,6 +77,26 @@ class IndexPlanningTest {
 					range.visit(skip, projection, row -> { visits++; return visitor.test(row); });
 				}
 			};
+		}
+	}
+
+	@Test void orderedJoinConsumesOnlyTheRequestedPageAndLookahead() throws Exception {
+		var db = new Measured();
+		for (int i = 0; i < 1000; i++) db.table.insert(Vectors.of(i, "red", i));
+		String sql = "SELECT a.id, b.id FROM items a JOIN items b ON a.id=b.id LIMIT 3";
+		try (var c = ConvexDriver.connectView("SHOP", db); var s = c.createStatement()) {
+			String explain = plan(c, sql);
+			assertTrue(explain.contains("ConvexOrderedMergeJoin"), explain);
+			assertEquals(0, db.orderedVisits);
+			try (var rows = s.executeQuery(sql)) {
+				for (int i = 0; i < 3; i++) {
+					assertTrue(rows.next());
+					assertEquals(rows.getLong(1), rows.getLong(2));
+				}
+				assertFalse(rows.next());
+			}
+			assertEquals(0, db.scans);
+			assertTrue(db.orderedVisits >= 6 && db.orderedVisits <= 8, "Read " + db.orderedVisits + " rows");
 		}
 	}
 

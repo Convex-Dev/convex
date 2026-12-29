@@ -139,8 +139,19 @@ public interface TableView {
 		void visit(long offset, List<Integer> projection, Predicate<AVector<ACell>> visitor);
 	}
 
+	/** Cost and repeatable, lazy traversal of rows in one snapshot. */
+	record OrderedRows(AccessPath path, Iterable<AVector<ACell>> rows) {}
+
 	/** Optional ordered or bounded access, independent of storage and Calcite. */
 	interface Scannable extends TableView {
+		/**
+		 * Optional pull-based scan for joins. Return every visible row once in
+		 * the required order, or null if unavailable. Empty order allows any
+		 * order. Projection follows Range.visit. Planning reads only the path,
+		 * so defer row access until iteration and do not sort to satisfy this.
+		 */
+		default OrderedRows orderedRows(List<Ordering> order, List<Integer> projection) { return null; }
+
 		/** Every alternative must be able to deliver the requested order. */
 		List<AccessPath> accessPaths(Scan request);
 

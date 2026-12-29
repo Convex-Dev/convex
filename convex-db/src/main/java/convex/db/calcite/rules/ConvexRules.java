@@ -22,10 +22,12 @@ import org.apache.calcite.sql.type.SqlTypeName;
 import convex.db.calcite.convention.ConvexConvention;
 import convex.db.calcite.rel.ConvexAggregate;
 import convex.db.calcite.rel.ConvexFilter;
+import convex.db.calcite.rel.ConvexHashJoin;
 import convex.db.calcite.rel.ConvexIndexScan;
 import convex.db.calcite.rel.ConvexIndexJoin;
 import convex.db.calcite.rel.ConvexJoin;
 import convex.db.calcite.rel.ConvexMergeJoin;
+import convex.db.calcite.rel.ConvexOrderedMergeJoin;
 import convex.db.calcite.rel.ConvexProject;
 import convex.db.calcite.rel.ConvexRangeScan;
 import convex.db.calcite.rel.ConvexSort;
@@ -93,6 +95,39 @@ public class ConvexRules {
 	/** Rule to convert LogicalJoin to ConvexMergeJoin (equi-joins only). */
 	public static final ConvexMergeJoinRule MERGE_JOIN = ConvexMergeJoinRule.INSTANCE;
 
+	/** Cost both build directions. Only the smaller hash table normally wins. */
+	@SuppressWarnings("deprecation")
+	public static final RelOptRule HASH_JOIN = new RelOptRule(
+			RelOptRule.operand(ConvexJoin.class, RelOptRule.any()), "ConvexHashJoinRule") {
+		@Override public void onMatch(RelOptRuleCall call) {
+			ConvexJoin join = call.rel(0);
+			if (join.analyzeCondition().leftKeys.isEmpty() || !join.getVariablesSet().isEmpty()) return;
+			var traits = join.getTraitSet().replace(org.apache.calcite.rel.RelCollations.EMPTY);
+			for (boolean buildLeft : List.of(false, true)) {
+				call.transformTo(new ConvexHashJoin(join.getCluster(), traits, join.getLeft(), join.getRight(),
+						join.getCondition(), join.getVariablesSet(), join.getJoinType(), buildLeft));
+			}
+		}
+	};
+
+	@SuppressWarnings("deprecation")
+	private static RelOptRule orderedMerge(boolean projectLeft, boolean projectRight) {
+		var left = RelOptRule.operand(ConvexTableScan.class, RelOptRule.none());
+		var right = RelOptRule.operand(ConvexTableScan.class, RelOptRule.none());
+		if (projectLeft) left = RelOptRule.operand(ConvexProject.class, left);
+		if (projectRight) right = RelOptRule.operand(ConvexProject.class, right);
+		return new RelOptRule(RelOptRule.operand(ConvexJoin.class, left, right),
+				"ConvexOrderedMerge" + (projectLeft ? "Left" : "") + (projectRight ? "Right" : "")) {
+			@Override public void onMatch(RelOptRuleCall call) {
+				int i = 1;
+				ConvexProject lp = projectLeft ? call.rel(i++) : null;
+				ConvexTableScan l = call.rel(i++);
+				ConvexProject rp = projectRight ? call.rel(i++) : null;
+				ConvexOrderedMergeJoin.offer(call, l, lp, call.rel(i), rp);
+			}
+		};
+	}
+
 	// Calcite trims unused fields on either side, and can insert a null
 	// filter below the projection. Keep the driving input free for Volcano.
 	@SuppressWarnings("deprecation")
@@ -132,7 +167,9 @@ public class ConvexRules {
 
 	private static final List<RelOptRule> RULES = Stream.concat(Stream.of(FILTER, INDEX_SCAN, PROJECT, SORT,
 			orderedScan(false, false), orderedScan(false, true), orderedScan(true, false),
-			orderedScan(true, true), AGGREGATE, JOIN, MERGE_JOIN, TO_ENUMERABLE), INDEX_JOINS.stream()).toList();
+			orderedScan(true, true), AGGREGATE, JOIN, MERGE_JOIN, HASH_JOIN,
+			orderedMerge(false, false), orderedMerge(true, false), orderedMerge(false, true), orderedMerge(true, true),
+			TO_ENUMERABLE), INDEX_JOINS.stream()).toList();
 
 	/** Alias for rules() - returns query rules. */
 	public static List<RelOptRule> queryRules() {

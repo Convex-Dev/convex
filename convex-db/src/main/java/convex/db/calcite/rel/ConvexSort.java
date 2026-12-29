@@ -72,8 +72,17 @@ public class ConvexSort extends Sort implements ConvexRel {
 		}
 		ConvexEnumerable input = inputRel.execute(ctx);
 
-		// Collect all rows
 		List<ACell[]> rows = new ArrayList<>();
+		// LIMIT without a remaining sort can stop a streaming join early.
+		if (collation.getFieldCollations().isEmpty()) {
+			if (take == 0) return ConvexEnumerable.empty();
+			for (var row : input) {
+				if (skip > 0) { skip--; continue; }
+				rows.add(row);
+				if (rows.size() == take) break;
+			}
+			return ExactScan.project(ConvexEnumerable.of(rows), projection);
+		}
 		for (ACell[] row : input) {
 			rows.add(row);
 		}

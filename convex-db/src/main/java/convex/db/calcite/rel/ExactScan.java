@@ -11,6 +11,8 @@ import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexUtil;
 
+import com.google.common.collect.Iterators;
+
 import convex.core.data.ACell;
 import convex.db.calcite.convention.ConvexEnumerable;
 import convex.db.calcite.convention.ConvexRel;
@@ -63,12 +65,10 @@ record ExactScan(TableView.Scannable view, TableView.Scan request) {
 
 	static ConvexEnumerable project(ConvexEnumerable rows, List<Integer> columns) {
 		if (columns == null) return rows;
-		var results = new ArrayList<ACell[]>();
-		for (var row : rows) {
+		return () -> Iterators.transform(rows.iterator(), row -> {
 			var projected = new ACell[columns.size()];
 			for (int i = 0; i < columns.size(); i++) projected[i] = row[columns.get(i)];
-			results.add(projected);
-		}
-		return ConvexEnumerable.of(results);
+			return projected;
+		});
 	}
 }

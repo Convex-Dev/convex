@@ -200,6 +200,33 @@ the right side. Full outer joins and broad scans retain the existing
 alternatives. A prepared query can replan or scan the same snapshot if
 the provider can no longer supply its index.
 
+### Hash and ordered merge joins
+
+When a query joins much of both tables, use `EXPLAIN PLAN FOR` to see
+which alternative Calcite chooses. The hash and merge operators support
+inner, outer, semi and anti joins with one or more equality keys. They
+check the full SQL condition, including additional predicates and the
+difference between `=` and `IS NOT DISTINCT FROM` for nulls.
+
+* `ConvexHashJoin` compares the cost of building on each input. The
+  selected side must fit in memory. The temporary Java hash table keeps
+  duplicate rows and belongs to one execution. It has no disk spill or
+  persistent state.
+* `ConvexOrderedMergeJoin` reads two compatible scans in key order. It
+  buffers the current group of equal keys on the right. A simple `LIMIT`
+  can stop the traversal early. Other operators and the JDBC result
+  boundary can still materialise rows.
+* `ConvexMergeJoin` can sort inputs when a compatible order is unavailable.
+
+An ordered provider can implement `TableView.Scannable.orderedRows` to
+return the cost and a repeatable iterable over the execution snapshot.
+Planning inspects the cost without opening an iterator. An empty order
+allows any traversal, including streaming a hash join input. Otherwise
+the provider must meet the entire order, including null placement, or
+return null. The B-tree provider can reverse a matching index and can
+supply a projection from a secondary key and its primary key suffix.
+No index or iterator is pinned by a prepared statement.
+
 ### Exact index ranges
 
 An ordered provider can optionally implement `Scannable.exactRange`.
