@@ -126,6 +126,33 @@ public class IndexPropertyTest {
 		assertNull(record.getEntry(CVMBigInteger.wrap(BigInteger.ONE.shiftLeft(64))));
 	}
 
+	/** Check each packed prefix against a scan in byte order, including absent keys. */
+	@Property
+	public void packedPrefixes(@From(VectorGen.class) AVector<@From(ValueGen.class) ACell> source, int position) {
+		Index<Blob,ACell> data=Index.none();
+		int count=Math.min(source.size(),256);
+		for (int i=0;i<count;i++) {
+			data=data.assoc(Blob.wrap(new byte[] {(byte)(i/16),(byte)(i/4),(byte)i}),source.get(i));
+		}
+		int p=Math.floorMod(position,count+1);
+		var index=SegmentedIndex.create(data,1,1,1);
+		Blob[] keys={Blob.forByte((byte)(p/16)),Blob.forByte((byte)(p/4)),Blob.forByte((byte)p)};
+		for (int n=0;n<=3;n++) {
+			var expected=new ArrayList<ACell>();
+			for (int i=0;i<count;i++) {
+				if (n>=1 && i/16!=p/16) continue;
+				if (n>=2 && i/4!=p/4) continue;
+				if (n==3 && i!=p) continue;
+				expected.add(source.get(i));
+			}
+			var prefix=Arrays.copyOf(keys,n);
+			assertIterableEquals(expected,index.getMatchesForKeys(prefix));
+			var visited=new ArrayList<ACell>();
+			index.forEachMatchKeys(Vectors.create(prefix),visited::add);
+			assertEquals(expected,visited);
+		}
+	}
+
 	/** Group positions by parity. A scan of the source is independent of the nested maps. */
 	@Property
 	public void prefixes(@From(VectorGen.class) AVector<@From(ValueGen.class) ACell> source, int position) {

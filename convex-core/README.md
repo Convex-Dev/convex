@@ -88,7 +88,26 @@ function accepts a default as a second argument and its index takes one key.
 selects one country and `[country city]` selects one city within it.
 `getSubIndex(country)` returns the index on `[city surname]` for that
 country or Java `null` for a missing segment. Prefix lookups preserve
-repeated values, and a nil key component matches nil like any other key.
+repeated values. A nil component can select a nil key where the underlying
+index supports one.
+
+`SegmentedIndex` gives a read-only view of an existing `Index` whose keys
+concatenate fixed-width byte strings. For example, given 72-byte keys
+containing two hashes and an eight-byte position, use
+
+```java
+var view = SegmentedIndex.create(data, 32, 32, 8);
+view.forEachMatch(firstHash, visitor);
+var group = view.getMatchesForKeys(Vectors.of(firstHash, secondHash));
+var exact = view.getMatchesForKeys(Vectors.of(firstHash, secondHash, positionBlob));
+```
+
+Matches follow byte order. Only keys of the configured total length participate.
+Nil and wrong-width components yield no matches. Each width must be positive
+and the total must fit the [255-byte Index key limit](https://docs.convex.world/docs/cad/encoding).
+For longer logical keys, an outer `ISegmentedIndex` can store child indexes
+as values and return a view of the selected child from `getSubIndex`.
+Each physical index has its own byte limit.
 
 Each structure keeps its own key semantics, including [Index key aliases](https://docs.convex.world/docs/cad/encoding).
 A missing key yields no matches. A stored nil yields one Java `null`.
