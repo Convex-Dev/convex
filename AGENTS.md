@@ -25,8 +25,6 @@ releases.
   Pushes, QA promotion and releases need separate authorisation.
 - Pushes go in occasional batches: don't push each commit, and don't ask about
   pushing. `origin` is the only remote.
-- `develop` has no branch protection or required checks, by choice; don't propose
-  adding them.
 - Several sessions share this checkout, and local `develop` holds their commits:
   stage only the paths you changed, leave others' uncommitted files alone, and
   check no other Maven build is running before a `clean` build. Build or compare

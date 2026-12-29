@@ -156,12 +156,9 @@ db.tables().deleteByKey("users", 1);
 
 ## Building and Testing
 
-Run from the repository root — see the `build-convex` skill.
+Run from the repository root; [BUILD.md](../../../BUILD.md) covers other builds.
 
 ```bash
-# Build (-am also builds convex-core, which this depends on)
-./mvnw -B -T1C install -pl convex-db -am
-
-# Run tests
+# Compile and test (-am also builds convex-core, which this depends on)
 ./mvnw -B -T1C test -pl convex-db -am
 ```

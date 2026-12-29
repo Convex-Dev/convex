@@ -10,7 +10,7 @@ needs no credentials, no remote host, and can be thrown away and recreated
 freely. Prefer it over a remote network for anything that is not specifically
 about remote behaviour.
 
-Requires a built `convex.jar` — see the `build-convex` skill.
+Requires a built `convex.jar` — see [BUILD.md](../../../BUILD.md).
 
 ## Start a Temporary Network
 
