@@ -96,6 +96,11 @@ takes the collection as its key. For example, the index for `:name` matches
 or invalid key yields no matches. Invoking the function in the CVM retains
 its usual defaults and errors, as in [CAD005](https://docs.convex.world/docs/cad/cvmex).
 
+Calling a set in Convex Lisp follows `get`. The result is `true` for a
+member. For a missing member, `(#{1} 2)` returns `false` and
+`(#{1} 2 :missing)` returns `:missing`. The optional second argument is
+a fallback value. The set index still takes one key.
+
 ### Visiting map differences
 
 `AMap.visitDifferences` compares two hash maps or two indexes. Supply a third

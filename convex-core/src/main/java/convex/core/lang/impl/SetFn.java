@@ -20,12 +20,6 @@ public class SetFn<T extends ACell> extends ADataFn<CVMBool> {
 		return new SetFn<T>(m);
 	}
 
-	/** Set invocation tests membership and accepts no default argument. */
-	@Override
-	public boolean hasArity(int n) {
-		return n==1;
-	}
-
 	@Override
 	@SuppressWarnings("unchecked")
 	public Iterable<CVMBool> getMatches(ACell key) {
@@ -40,14 +34,11 @@ public class SetFn<T extends ACell> extends ADataFn<CVMBool> {
 
 	@Override
 	public Context invoke(Context context, ACell[] args) {
-		int n = args.length;
-		if (n == 1) {
-			ACell key = args[0];
-			CVMBool result = CVMBool.create(set.contains(key));
-			return context.withResult(result);
-		} else {
-			return context.withArityError("Expected arity 1 for set lookup but got: " + n + " in set: " + set);
-		}
+		return switch (args.length) {
+			case 1 -> context.withResult(set.get(args[0]));
+			case 2 -> context.withResult(set.get(args[0],args[1]));
+			default -> context.withArityError("Expected arity 1 or 2 for set lookup but got: " + args.length);
+		};
 	}
 
 	@Override

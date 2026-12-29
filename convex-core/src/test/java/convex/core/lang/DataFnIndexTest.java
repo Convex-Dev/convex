@@ -1,10 +1,8 @@
 package convex.core.lang;
 
-import static convex.test.Assertions.assertArityError;
 import static convex.test.Assertions.assertBoundsError;
 import static convex.test.Assertions.assertCastError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -88,9 +86,11 @@ class DataFnIndexTest extends ACVMTest {
 		var set=Sets.of(FIELD);
 		check(set,FIELD,set.getMatches(FIELD));
 		var fn=check(set,CVMLong.ZERO,List.of());
-		assertFalse(fn.hasArity(2));
+		assertTrue(fn.hasArity(2));
 		assertEquals(CVMBool.FALSE,fn.invoke(context(),new ACell[] {CVMLong.ZERO}).getResult());
-		assertArityError(fn.invoke(context(),new ACell[] {FIELD,CVMLong.ZERO}));
+		ACell[] args={CVMLong.ZERO,FIELD};
+		assertEquals(FIELD,fn.invoke(context(),args).getResult());
+		assertThrows(IllegalArgumentException.class,()->fn.getMatchesForKeys(args));
 	}
 
 	@Test

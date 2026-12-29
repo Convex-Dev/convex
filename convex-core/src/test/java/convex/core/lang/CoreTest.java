@@ -1711,6 +1711,17 @@ public abstract class CoreTest extends ACVMTest {
 	}
 
 	@Test
+	public void testSetInvocationDefault() {
+		assertEquals(eval("(get #{1} 2 :missing)"),eval("(#{1} 2 :missing)"));
+		assertEquals(CVMBool.TRUE,eval("(#{nil false} nil :missing)"));
+		assertEquals(CVMBool.TRUE,eval("(#{nil false} false nil)"));
+		assertNull(eval("(#{} 1 nil)"));
+		assertEquals(CVMLong.ONE,eval("(apply #{2} [3 1])"));
+		assertArityError(step("(#{})"));
+		assertArityError(step("(#{1} 1 2 3)"));
+	}
+
+	@Test
 	public void testSet() {
 		assertEquals(Sets.of(1L, 2L, 3L), eval("(set [3 2 1 2])"));
 		assertEquals(Sets.of(1L, 2L, 3L), eval("(set #{1 2 3})"));
