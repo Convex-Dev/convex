@@ -98,7 +98,7 @@ external services.
 
 Before opening a PR, please make sure:
 
-- [ ] The full build passes locally: `./mvnw -B clean install`.
+- [ ] The full build passes locally: `./mvnw -B clean verify`.
 - [ ] New behaviour is covered by tests, and all tests pass headless.
 - [ ] The branch targets `develop`.
 - [ ] User-visible changes are noted in the `[Unreleased]` section of

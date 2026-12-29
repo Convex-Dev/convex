@@ -21,9 +21,10 @@ replace `./mvnw` with `.\mvnw.cmd` and keep the remaining arguments unchanged.
 ./mvnw -B -T1C test
 ```
 
-Use `./mvnw -B clean verify` for a clean everyday build. `install` also copies the
-artifacts into `~/.m2`, where other local projects resolve them, so keep it for
-releases and for a sibling project that needs the fresh snapshot. Ordinary
+Use `./mvnw -B clean verify` for a clean everyday build. `install` also assembles
+`convex-integration/target/convex.jar` and copies the artifacts into `~/.m2`, where
+other local projects resolve them, so keep it for releases, for running the jar and
+for a sibling project that needs the fresh snapshot. Ordinary
 builds do not generate source/Javadoc jars or load Maven Central publishing;
 `-Prelease` enables those release-only artifacts and services.
 
@@ -40,12 +41,15 @@ explicitly to reproduce QA or release testing. Neither `clean`, `verify`,
 # Extended core tests
 ./mvnw -B -T1C test -pl convex-core -am '-Dconvex.test.extended=true'
 
-# Clean extended build of all modules, including convex.jar
-./mvnw -B '-Dconvex.test.extended=true' clean install
+# Clean extended build of all modules
+./mvnw -B '-Dconvex.test.extended=true' clean verify
 ```
 
 In Eclipse, add `-Dconvex.test.extended=true` to the JUnit launch's VM arguments
 for the extended run. Omit it for everyday testing.
+
+Maven stops a module's tests after 600 seconds and fails the build. Pass
+`-Dsurefire.timeout=<seconds>` for a longer run.
 
 | Coverage | Everyday | Extended adds |
 |---|---|---|

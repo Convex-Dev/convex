@@ -51,6 +51,10 @@
 			--add-opens=java.base/java.util=ALL-UNNAMED
 			-Dslf4j.internal.verbosity=ERROR
 		</argLine>
+		<!-- Seconds before a module's tests are stopped, so a hung test fails the build.
+		     Override on the command line, e.g. -Dsurefire.timeout=1200. -->
+		<surefire.timeout>600</surefire.timeout>
+		<failsafe.timeout>600</failsafe.timeout>
 	</properties>
 
 	<dependencyManagement>
