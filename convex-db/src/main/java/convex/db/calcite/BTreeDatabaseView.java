@@ -117,18 +117,22 @@ public final class BTreeDatabaseView implements DatabaseView, DatabaseWriter, In
 				for (var change : changes.rows()) {
 					var before = change.before();
 					var after = change.after();
-					if (before != null && !before.equals(original.selectByKey(before.get(0)))) {
+					var oldKey = before == null ? null : draft.primaryKey(before);
+					var newKey = after == null ? null : draft.primaryKey(after);
+					if (before != null && !before.equals(original.selectByKey(oldKey))) {
 						throw new MergeConflictException("Row changed during statement");
 					}
-					if (after != null && after.get(0) == null) throw new NullKey();
+					if (after != null && newKey == null) throw new NullKey();
 					if (before == null) {
 						draft.insert(after);
 					} else if (after == null) {
-						draft.deleteByKey(before.get(0));
-					} else if (before.get(0).equals(after.get(0))) {
+						draft.deleteByKey(oldKey);
+					} else if (oldKey.equals(newKey)) {
 						draft.put(after);
 					} else {
-						draft.deleteByKey(before.get(0));
+						// A move cannot reuse a key vacated earlier in this statement.
+						if (original.selectByKey(newKey) != null) throw new DuplicateKeyException(after, newKey);
+						draft.deleteByKey(oldKey);
 						draft.insert(after);
 					}
 				}

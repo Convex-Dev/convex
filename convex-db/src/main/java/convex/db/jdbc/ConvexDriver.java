@@ -32,6 +32,8 @@ import convex.db.calcite.rules.ConvexEnumerableAggregateRule;
 import convex.db.lattice.RowLWW;
 import convex.db.lattice.DatabaseView;
 import convex.db.lattice.SQLDatabase;
+import convex.db.lattice.DatabaseComponent;
+import convex.db.calcite.TableDdl;
 import convex.etch.EtchStore;
 import convex.lattice.LatticeHost;
 import convex.node.NodeServer;
@@ -204,18 +206,28 @@ public class ConvexDriver extends Driver {
 
 	/**
 	 * Opens a custom database for reads and DML. The application owns the active
-	 * draft and its publication. JDBC transactions and DDL are unavailable.
+	 * draft and its publication unless it supplies a forkable view and writer
+	 * on the same object. DDL requires separate grants.
 	 */
 	public static Connection connectView(String name, DatabaseView view, DatabaseWriter writer) throws SQLException {
-		Connection conn = new ConvexDriver().open(new ConvexSchema(view, writer, name), IdentifierPolicy.UPPER, false, null);
-		if (conn == null) throw new SQLException("Failed to create connection");
-		return conn;
+		return connectView(name, view, writer, null, null);
 	}
 
 	/** Opens a custom schema with independent, optional grants for row writes and index DDL. */
 	public static Connection connectView(String name, DatabaseView view, DatabaseWriter writer, IndexDdl indexes) throws SQLException {
-		var schema = new ConvexSchema(view, writer, indexes, name);
-		Connection conn = new ConvexDriver().open(schema, IdentifierPolicy.UPPER, writer == null && indexes == null, null);
+		return connectView(name, view, writer, indexes, null);
+	}
+
+	/** Grant the component's full SQL capabilities, respecting read-only storage. */
+	public static Connection connect(String name, DatabaseComponent db) throws SQLException {
+		return connectView(name, db, db, db, db);
+	}
+
+	/** Independent grants for statements, index DDL and table DDL. */
+	public static Connection connectView(String name, DatabaseView view, DatabaseWriter writer, IndexDdl indexes,
+			TableDdl tables) throws SQLException {
+		var schema = new ConvexSchema(view, writer, indexes, tables, name);
+		Connection conn = new ConvexDriver().open(schema, IdentifierPolicy.UPPER, schema.isReadOnly(), null);
 		if (conn == null) throw new SQLException("Failed to create connection");
 		return conn;
 	}

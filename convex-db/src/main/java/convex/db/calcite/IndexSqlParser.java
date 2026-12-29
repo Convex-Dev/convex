@@ -11,12 +11,14 @@ import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlNodeList;
 import org.apache.calcite.sql.SqlSpecialOperator;
 import org.apache.calcite.sql.SqlWriter;
+import org.apache.calcite.sql.ddl.SqlColumnDeclaration;
+import org.apache.calcite.sql.ddl.SqlDdlNodes;
 import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.parser.ddl.ParseException;
 import org.apache.calcite.sql.parser.ddl.SqlDdlParserImpl;
 import org.apache.calcite.util.SourceStringReader;
 
-/** Adds the two index productions missing from Calcite's server grammar.
+/** Adds index statements and inline primary keys to Calcite's server grammar.
  * Use its lexer and identifier productions for quoting, comments and casing. */
 final class IndexSqlParser extends SqlDdlParserImpl {
 	IndexSqlParser(Reader input) {
@@ -25,21 +27,54 @@ final class IndexSqlParser extends SqlDdlParserImpl {
 	}
 
 	@Override public SqlNode parseSqlStmtEof() throws Exception {
-		if (!indexStatement()) return super.parseSqlStmtEof();
-		var index = index();
+		if (!indexStatement() && !tableWithColumns()) return super.parseSqlStmtEof();
+		var statement = statement();
 		take(SEMICOLON);
 		expect(EOF);
-		return index;
+		return statement;
 	}
 
 	@Override public SqlNodeList parseSqlStmtList() throws ParseException {
 		var nodes = new ArrayList<SqlNode>();
 		while (getToken(1).kind != EOF) {
-			nodes.add(indexStatement() ? index() : SqlStmt());
+			nodes.add(statement());
 			if (!take(SEMICOLON)) break;
 		}
 		expect(EOF);
 		return new SqlNodeList(nodes, nodes.isEmpty() ? SqlParserPos.ZERO : SqlParserPos.sum(nodes));
+	}
+
+	private SqlNode statement() throws ParseException {
+		if (indexStatement()) return index();
+		if (!tableWithColumns()) return SqlStmt();
+		getNextToken(); // CREATE
+		getNextToken(); // TABLE
+		boolean conditional = IfNotExistsOpt();
+		var name = CompoundIdentifier();
+		expect(LPAREN);
+		var elements = new ArrayList<SqlNode>();
+		do {
+			// Calcite parses types, nullability and table-level constraints.
+			// Lower a column's PRIMARY KEY suffix to the same constraint node.
+			TableElement(elements);
+			if (elements.getLast() instanceof SqlColumnDeclaration column && take(PRIMARY)) {
+				expect(KEY);
+				var pos = column.name.getParserPosition();
+				elements.add(SqlDdlNodes.primary(pos, null, new SqlNodeList(List.of(column.name), pos)));
+			}
+		} while (take(COMMA));
+		expect(RPAREN);
+		var query = take(AS) ? OrderedQueryOrExpr(ExprContext.ACCEPT_QUERY) : null;
+		var pos = name.getParserPosition();
+		return SqlDdlNodes.createTable(pos, false, conditional, name, new SqlNodeList(elements, pos), query);
+	}
+
+	// Leave LIKE, untyped CREATE TABLE AS and other DDL to Calcite.
+	private boolean tableWithColumns() {
+		if (getToken(1).kind != CREATE || getToken(2).kind != TABLE) return false;
+		int i = getToken(3).kind == IF ? 7 : 4;
+		while (getToken(i).kind == DOT) i += 2;
+		return getToken(i).kind == LPAREN;
 	}
 
 	private boolean indexStatement() {

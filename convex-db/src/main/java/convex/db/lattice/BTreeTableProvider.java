@@ -6,8 +6,11 @@ import java.util.List;
 import java.util.Set;
 
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
+import convex.core.data.Maps;
+import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.AInteger;
 import convex.db.calcite.BTreeDatabaseView;
@@ -16,11 +19,19 @@ import convex.db.calcite.DatabaseWriter.StatementChanges;
 import convex.db.calcite.IndexDdl;
 import convex.lattice.cursor.AForkableCursor;
 
-/** Standard catalogue provider. Column zero is the ordered, non-null primary key. */
+/** Standard catalogue provider with an ordered, non-null primary key. */
 public enum BTreeTableProvider implements TableProvider<AVector<ACell>,BTreeTable> {
 	INSTANCE;
 
-	@Override public String type() { return "btree-v1"; }
+	static final String LEGACY_TYPE = "btree-v1";
+	private static final AString COLUMNS = Strings.create("columns");
+	private static final AString PRIMARY = Strings.create("primary");
+	@Override public String type() { return "btree-v2"; }
+
+	/** Store key ordinals in declared order. Original vector definitions remain readable. */
+	public static ACell definition(String[] names, TableView.ColumnType[] types, List<Integer> primaryKey) {
+		return Maps.of(COLUMNS, definition(names, types), PRIMARY, Vectors.of(primaryKey.toArray()));
+	}
 
 	/** Encode the logical columns without capturing a Java comparator or binding. */
 	public static AVector<ACell> definition(String[] names, TableView.ColumnType[] types) {
@@ -39,7 +50,7 @@ public enum BTreeTableProvider implements TableProvider<AVector<ACell>,BTreeTabl
 	private record Type(String typeName, int precision, int scale) implements TableView.ColumnType {}
 
 	// Cell equality gives the same logical binding after a reopen.
-	private record Schema(AVector<?> columns) implements TableView.Binding {
+	private record Schema(AVector<?> columns, List<Integer> primaryKey) implements TableView.Binding {
 		@Override public String[] columnNames() {
 			String[] names = new String[columns.size()];
 			for (int i = 0; i < names.length; i++) {
@@ -57,16 +68,20 @@ public enum BTreeTableProvider implements TableProvider<AVector<ACell>,BTreeTabl
 			}
 			return types;
 		}
-		@Override public List<Integer> primaryKey() { return List.of(0); }
 	}
 
 	@Override public BTreeTable open(AForkableCursor<ACell> definition, AForkableCursor<AVector<ACell>> state) {
-		if (!(definition.get() instanceof AVector<?> columns) || columns.isEmpty()) {
+		ACell data = definition.get();
+		List<Integer> keys = List.of(0);
+		if (data instanceof AHashMap<?, ?> map) {
+			data = map.get(COLUMNS);
+			if (!(map.get(PRIMARY) instanceof AVector<?> primary)) throw new IllegalArgumentException("Missing primary key");
+			keys = primary.stream().map(i -> Math.toIntExact(((AInteger) i).longValue())).toList();
+		}
+		if (!(data instanceof AVector<?> columns) || columns.isEmpty()) {
 			throw new IllegalArgumentException("Expected a B-tree table definition");
 		}
-		var schema = new Schema(columns);
-		var primary = (AVector<?>) columns.get(0);
-		return new BTreeTable(state, schema, BTreeTable.sqlOrder(primary.get(1).toString()));
+		return BTreeTable.forSql(state, new Schema(columns, keys));
 	}
 
 	@Override public BTreeTable.View view(BTreeTable table) { return table.view(); }

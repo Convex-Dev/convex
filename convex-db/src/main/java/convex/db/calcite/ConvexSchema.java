@@ -18,7 +18,7 @@ import convex.db.lattice.TableView;
 
 /**
  * Calcite schema over a {@link DatabaseView}. A standard {@link SQLDatabase}
- * also supplies transactions, DML and DDL. A custom mount can grant DML explicitly.
+ * also supplies transactions, DML and DDL. A custom mount grants each capability separately.
  */
 public class ConvexSchema extends AbstractSchema {
 
@@ -26,6 +26,7 @@ public class ConvexSchema extends AbstractSchema {
 	private final DatabaseView view;
 	private final DatabaseWriter writer;
 	private final IndexDdl indexDdl;
+	private final TableDdl tableDdl;
 	private final String name;
 
 	/**
@@ -39,6 +40,7 @@ public class ConvexSchema extends AbstractSchema {
 		this.view = database.tables();
 		this.writer = null;
 		this.indexDdl = null;
+		this.tableDdl = null;
 		this.name = Objects.requireNonNull(name);
 	}
 
@@ -54,11 +56,53 @@ public class ConvexSchema extends AbstractSchema {
 
 	/** Grants statement writes and index DDL independently. A null capability withholds that grant. */
 	public ConvexSchema(DatabaseView view, DatabaseWriter writer, IndexDdl indexDdl, String name) {
+		this(view, writer, indexDdl, null, name);
+	}
+
+	/** A table DDL grant is independent of both writes and index DDL. */
+	public ConvexSchema(DatabaseView view, DatabaseWriter writer, IndexDdl indexDdl, TableDdl tableDdl, String name) {
 		this.database = null;
 		this.view = Objects.requireNonNull(view);
-		this.writer = writer;
-		this.indexDdl = indexDdl;
+		boolean readOnly = view instanceof DatabaseView.Forkable db && db.isReadOnly();
+		this.writer = readOnly ? null : writer;
+		this.indexDdl = readOnly ? null : indexDdl;
+		this.tableDdl = readOnly ? null : tableDdl;
 		this.name = Objects.requireNonNull(name);
+	}
+
+	TableDdl tableDdl() { return tableDdl; }
+
+	/** True if this mount grants no SQL writes of any kind. */
+	public boolean isReadOnly() {
+		return database != null ? database.isReadOnly() : writer == null && indexDdl == null && tableDdl == null;
+	}
+
+	/** Only grants belonging to this same database can follow it onto its fork. */
+	public boolean supportsTransactions() {
+		return database != null || (view instanceof DatabaseView.Forkable
+				&& (writer == null || writer == view) && (indexDdl == null || indexDdl == view)
+				&& (tableDdl == null || tableDdl == view));
+	}
+
+	/** Strip write grants without changing the live read source. */
+	public ConvexSchema readOnly() {
+		return database != null ? new ConvexSchema(database.readOnly(), name) : new ConvexSchema(view, name);
+	}
+
+	/** Open a JDBC transaction on this mount with exactly the existing grants. */
+	public ConvexSchema transaction(boolean readOnly) {
+		if (database != null) return new ConvexSchema(database.fork(), name);
+		if (!supportsTransactions()) throw new UnsupportedOperationException("Mount cannot fork its grants");
+		if (readOnly || isReadOnly()) return new ConvexSchema(view.forQuery(), name);
+		var draft = ((DatabaseView.Forkable) view).fork();
+		return new ConvexSchema(draft, writer == null ? null : (DatabaseWriter) draft,
+				indexDdl == null ? null : (IndexDdl) draft, tableDdl == null ? null : (TableDdl) draft, name);
+	}
+
+	/** Publish the current transaction into its immediate parent. */
+	public void commitTransaction() {
+		if (database != null) database.sync();
+		else if (!isReadOnly()) ((DatabaseView.Forkable) view).sync();
 	}
 
 	IndexDdl indexDdl() throws SQLException {
@@ -100,7 +144,7 @@ public class ConvexSchema extends AbstractSchema {
 		return writer.apply(table, binding, changes);
 	}
 
-	/** Changes to the catalogue require a writable standard database. */
+	/** Require access to the standard database's writable catalogue. */
 	public void requireWritable() {
 		if (database == null || database.isReadOnly()) {
 			throw new RuntimeException(new java.sql.SQLException("Database binding is read-only", "25006"));

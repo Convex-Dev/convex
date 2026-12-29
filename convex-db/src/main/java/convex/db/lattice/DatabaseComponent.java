@@ -24,6 +24,7 @@ import convex.core.lang.RT;
 import convex.db.calcite.DatabaseWriter;
 import convex.db.calcite.IndexDdl;
 import convex.db.calcite.StalePlanException;
+import convex.db.calcite.TableDdl;
 import convex.lattice.AMapComponent;
 import convex.lattice.MergeConflictException;
 import convex.lattice.TransactionalComponent;
@@ -45,7 +46,7 @@ import convex.lattice.cursor.Transactions;
  */
 public final class DatabaseComponent extends AMapComponent<AString, AVector<ACell>, AHashMap<AString, AVector<ACell>>>
 		implements TransactionalComponent<AHashMap<AString, AVector<ACell>>, DatabaseComponent>,
-		DatabaseWriter.Transactional, IndexDdl {
+		DatabaseView.Forkable, DatabaseWriter.Transactional, IndexDdl, TableDdl {
 
 	private final Map<String, TableProvider<?, ?>> providers;
 
@@ -59,6 +60,7 @@ public final class DatabaseComponent extends AMapComponent<AString, AVector<ACel
 		super(cursor);
 		var types = new HashMap<String, TableProvider<?, ?>>();
 		types.put(BTreeTableProvider.INSTANCE.type(), BTreeTableProvider.INSTANCE);
+		types.put(BTreeTableProvider.LEGACY_TYPE, BTreeTableProvider.INSTANCE);
 		for (var provider : additional) {
 			if (provider.type().isBlank() || types.put(provider.type(), provider) != null) {
 				throw new IllegalArgumentException("Invalid or duplicate table type " + provider.type());
@@ -88,6 +90,7 @@ public final class DatabaseComponent extends AMapComponent<AString, AVector<ACel
 	@Override public DatabaseComponent fork() { return rebind(storage.fork()); }
 	@Override public DatabaseComponent snapshot() { return rebind(storage.snapshot()); }
 	@Override public DatabaseComponent forQuery() { return snapshot(); }
+	@Override public boolean isReadOnly() { return storage.isReadOnly(); }
 
 	/** Observe committed changes as fixed database snapshots with this binding's providers. */
 	@Override public Watcher<DatabaseComponent> getWatcher() { return Watcher.create(storage, this::rebind); }
@@ -123,7 +126,7 @@ public final class DatabaseComponent extends AMapComponent<AString, AVector<ACel
 		TableView view() { return provider.view(table); }
 		Set<String> indexNames() { return provider.indexNames(table); }
 		long apply(String name, StatementChanges changes) throws SQLException { return provider.apply(table, name, changes); }
-		boolean createIndex(String name, List<Column> columns, boolean unique) throws SQLException {
+		boolean createIndex(String name, List<IndexDdl.Column> columns, boolean unique) throws SQLException {
 			return provider.createIndex(table, name, columns, unique);
 		}
 		boolean dropIndex(String name) throws SQLException { return provider.dropIndex(table, name); }
@@ -144,7 +147,12 @@ public final class DatabaseComponent extends AMapComponent<AString, AVector<ACel
 
 	/** Create a standard B-tree table. Column zero must have a supported SQL order. */
 	public boolean createTable(String name, String[] names, TableView.ColumnType[] types) {
-		return createTable(name, BTreeTableProvider.INSTANCE, BTreeTableProvider.definition(names, types));
+		return createTable(name, names, types, List.of(0));
+	}
+
+	/** Create a B-tree table with non-null primary columns in the specified order. */
+	public boolean createTable(String name, String[] names, TableView.ColumnType[] types, List<Integer> primaryKey) {
+		return createTable(name, BTreeTableProvider.INSTANCE, BTreeTableProvider.definition(names, types, primaryKey));
 	}
 
 	/** Install a new empty table if absent, checking its definition on the private draft. */
@@ -239,7 +247,40 @@ public final class DatabaseComponent extends AMapComponent<AString, AVector<ACel
 		});
 	}
 
-	@Override public void createIndex(String table, TableView.Binding binding, String name, List<Column> columns,
+	@Override public void createTable(String name, List<TableDdl.Column> columns, List<Integer> primaryKey,
+			boolean ifNotExists) throws SQLException {
+		statement(db -> {
+			if (db.containsKey(Strings.create(name))) {
+				if (ifNotExists) return 0;
+				throw new SQLException("Table already exists: " + name, "42P07");
+			}
+			var keys = primaryKey.isEmpty() ? List.of(0) : primaryKey;
+			for (int i = 0; i < columns.size(); i++) {
+				if (!columns.get(i).nullable() && !keys.contains(i)) {
+					throw new SQLFeatureNotSupportedException("NOT NULL outside the primary key", "0A000");
+				}
+			}
+			var names = columns.stream().map(TableDdl.Column::name).toArray(String[]::new);
+			var types = columns.stream().map(TableDdl.Column::type).toArray(TableView.ColumnType[]::new);
+			db.createTable(name, names, types, keys);
+			return 0;
+		});
+	}
+
+	@Override public void dropTable(String name, TableView.Binding binding, boolean ifExists) throws SQLException {
+		statement(db -> {
+			var table = db.getTableView(name);
+			if (table == null) {
+				if (ifExists) return 0;
+				throw new SQLException("Unknown table " + name, "42P01");
+			}
+			if (!table.getBinding().equals(binding)) throw new StalePlanException(name);
+			db.dropTable(name);
+			return 0;
+		});
+	}
+
+	@Override public void createIndex(String table, TableView.Binding binding, String name, List<IndexDdl.Column> columns,
 			boolean unique, boolean ifNotExists) throws SQLException {
 		statement(db -> {
 			var target = db.target(table, Objects.requireNonNull(binding));

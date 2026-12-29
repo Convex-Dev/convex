@@ -46,7 +46,7 @@ public interface TableView {
 	/** Visible row count for planning, or a negative value if unknown. */
 	default long getRowCount() { return -1; }
 
-	/** Optional point lookup for a declared single-column primary key. */
+	/** Optional point lookup by scalar key or vector in declared composite key order. */
 	interface Keyed extends TableView {
 		/** The visible row with this logical key, or null if absent. */
 		AVector<ACell> selectByKey(ACell key);

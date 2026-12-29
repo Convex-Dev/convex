@@ -17,7 +17,12 @@ public class DuplicateKeyException extends IllegalStateException {
 	 * @param row The row whose key is taken, its key first
 	 */
 	public DuplicateKeyException(AVector<ACell> row) {
-		super("Key (" + row.get(0) + ") already exists");
+		this(row, row.get(0));
+	}
+
+	/** The offending key may be a scalar or a vector in declared key order. */
+	public DuplicateKeyException(AVector<ACell> row, ACell key) {
+		super("Key (" + key + ") already exists");
 		this.row = row;
 	}
 
@@ -27,7 +32,7 @@ public class DuplicateKeyException extends IllegalStateException {
 		this.row = row;
 	}
 
-	/** The row whose key is taken, its key first. */
+	/** The row whose key is taken, in table column order. */
 	public AVector<ACell> getRow() {
 		return row;
 	}

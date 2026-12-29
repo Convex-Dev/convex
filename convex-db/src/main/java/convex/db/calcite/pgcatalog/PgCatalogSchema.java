@@ -38,7 +38,7 @@ public class PgCatalogSchema extends AbstractSchema {
 
 	record Relation(int oid, String name, TableView table) {
 		boolean hasIndex() {
-			return table instanceof TableView.Keyed && table.getBinding().primaryKey().size() == 1;
+			return table instanceof TableView.Keyed && !table.getBinding().primaryKey().isEmpty();
 		}
 	}
 

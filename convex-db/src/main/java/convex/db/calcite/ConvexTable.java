@@ -199,7 +199,7 @@ public class ConvexTable extends AbstractQueryableTable
 	public long executeStatement(DataContext context, TableView.Binding definition, Operation operation,
 			int[] targetColumns, Function1<DataContext, ? extends Iterable<?>> input) {
 		try {
-			ConvexMeta.checkWriteTarget(context, schema.getDatabase());
+			ConvexMeta.checkWriteTarget(context, schema);
 			return schema.write(tableName, definition, target -> {
 				target.getConvexTable(tableName).boundTable(definition);
 				// The target uses its draft. Other standard mounts each get one read snapshot.

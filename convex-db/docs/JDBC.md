@@ -41,8 +41,9 @@ try (var c = ConvexDriver.connectView("CUSTOM", labels);
 ```
 
 Unquoted identifiers fold to upper case on this connection. SQL writes are
-refused with SQLSTATE `25006`. The application owns the component's transaction
-scope. Starting a JDBC transaction on the view is unsupported (`0A000`).
+refused with SQLSTATE `25006`. A `DatabaseView.Forkable` can supply a fixed
+snapshot for a manual JDBC transaction. Other views leave the transaction
+scope to the application and reject manual mode with `0A000`.
 
 For a join, mount the same view on an existing Convex JDBC connection.
 Here `main` is a standard `SQLDatabase` containing an `ORDERS` table.
@@ -116,10 +117,9 @@ table adapter for both planning and execution. For example, a table can expose
 Calcite's `InitializerExpressionFactory` through `unwrap` to define a stored
 generated column. Include any change to those rules in the binding identity.
 
-The application starts, commits or discards its own transaction. JDBC does
-none of these on the application's behalf, including on connection close.
-The writer grants no DDL privileges. A JDBC transaction on a custom view
-remains unsupported.
+The writer grants no DDL privileges. The application owns its transaction
+unless the mount opts into [JDBC transactions](#table-ddl-and-catalogue-transactions).
+Closing the connection never publishes an application's enclosing fork.
 
 When the same object supplies the view and a `DatabaseWriter.Transactional`
 grant, Calcite calls `executeStatement` so the writer can evaluate the SQL
@@ -162,6 +162,47 @@ current draft.
 
 [DatabaseWriterTest](../src/test/java/convex/db/calcite/DatabaseWriterTest.java)
 demonstrates both failures and an explicit retry with a composite-key table.
+
+### Table DDL and catalogue transactions
+
+Use `ConvexDriver.connect(name, db)` for full access to a writable
+[`DatabaseComponent`](LATTICE-DB-ARCHITECTURE.md#pluggable-table-catalogue).
+This example publishes the table, index and first row together.
+
+```java
+var db = DatabaseComponent.create();
+try (var c = ConvexDriver.connect("SHOP", db); var s = c.createStatement()) {
+    c.setAutoCommit(false);
+    s.execute("CREATE TABLE items (label VARCHAR(32), itemid INTEGER, nodeid INTEGER, "
+            + "PRIMARY KEY (nodeid, itemid))");
+    s.execute("CREATE INDEX by_label ON items (label)");
+    s.executeUpdate("INSERT INTO items VALUES ('red', 1, 42)");
+    c.commit();
+}
+```
+
+The default B-tree provider supports `CREATE TABLE [IF NOT EXISTS]` and
+`DROP TABLE [IF EXISTS]`. Declare a key on a column (`id INTEGER PRIMARY KEY`)
+or list columns in key order as above. Omitting it selects the first column.
+Key columns must be non-null and have an SQL order supported by the provider
+(integer, character, boolean, binary, date or timestamp). The provider
+rejects non-key `NOT NULL`, column expressions and other table constraints
+with `0A000`. Use `CREATE UNIQUE INDEX` for additional uniqueness constraints.
+Standard CAD 039 tables retain their first-column key.
+
+For narrower access, use `connectView(name, view, writer, indexes, tables)`
+or `new ConvexSchema(view, writer, indexes, tables, name)`. A null argument
+withholds that grant. [TableDdl](../src/main/java/convex/db/calcite/TableDdl.java)
+receives resolved names, typed columns, key ordinals and existence flags.
+The provider owns authorization and atomic catalogue changes.
+
+Manual mode requires a `DatabaseView.Forkable` that also supplies every
+granted write capability on the same object. The fork retains those grants.
+Commit publishes only into its immediate parent. If the parent is an
+application draft, the application still controls publication and persistence.
+Rollback and close discard pending changes. If both the catalogue draft
+and its parent changed, commit can fail with `40001`. Roll back and retry
+the whole decision against the fresh snapshot.
 
 ### Index DDL on custom schemas
 
@@ -463,7 +504,8 @@ For a single writer with multiple readers, keep one writer connection and
 give each reader its own [read-only connection](#read-only-access). Use a
 manual transaction on a reader when several queries must see the same snapshot.
 
-Connections start in auto-commit mode. The standard database reports
+Connections start in auto-commit mode. The standard database and the
+[forkable catalogue](#table-ddl-and-catalogue-transactions) report
 `Connection.TRANSACTION_REPEATABLE_READ` as its fixed JDBC isolation level.
 Each query execution takes one snapshot of each standard database mount
 on first access. Table scans, primary key lookups and virtual catalogue
@@ -474,13 +516,13 @@ of `forQuery()`. Separate views have independent snapshots unless the
 application binds them to a common snapshot or draft.
 
 Within a manual transaction, reads of that database see its starting snapshot
-plus the transaction's own edits, including DDL. Concurrent writers can make
+plus the transaction's own edits, including DDL. On the standard database, concurrent writers can make
 decisions from the same snapshot and merge their changes at commit. This can
 produce write skew. Requests for any other JDBC level, including
 `TRANSACTION_SERIALIZABLE`, fail with SQLSTATE `0A000`.
 
-An application-owned view reports `TRANSACTION_NONE` because the application
-controls its transaction. Select a standard database before entering manual
+Mounts without JDBC transaction support report `TRANSACTION_NONE`.
+Select a standard database or a forkable mount before entering manual
 mode. Switching the default schema changes name resolution, but commit and
 rollback renew the transaction on the original database until auto-commit
 is restored. Reads from other mounts are independent. Writes outside the
@@ -503,7 +545,7 @@ policy still governs outer transaction commits and replica reconciliation.
 
 JDBC transactions use the lattice fork/sync model:
 
-- `setAutoCommit(false)` → forks the `SQLDatabase` for a private snapshot
+- `setAutoCommit(false)` → opens a private fork or a read-only snapshot
 - `commit()` → syncs the fork back, merging with the database's rule
 - `rollback()` → discards the fork
 

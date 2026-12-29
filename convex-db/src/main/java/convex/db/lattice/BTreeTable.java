@@ -75,10 +75,10 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			return VectorComparator.of(orders);
 		}
 
-		private AVector<ACell> key(AVector<ACell> row) {
+		private AVector<ACell> key(AVector<ACell> row, ACell primaryKey) {
 			ACell[] parts = new ACell[columns.size() + 1];
 			for (int i = 0; i < columns.size(); i++) parts[i] = row.get(columns.get(i).ordinal);
-			parts[columns.size()] = row.get(0);
+			parts[columns.size()] = primaryKey;
 			return Vectors.create(parts);
 		}
 
@@ -108,6 +108,7 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 	private record Secondary(Index spec, AString name, VectorComparator order, List<Order> sqlOrder) {}
 
 	private record Definition(TableView.Binding binding, TableView.ColumnType[] types,
+			List<Integer> keys, List<Order> sqlPrimary,
 			Comparator<ACell> primary, Map<String, Secondary> indexes, AVector<ACell> empty) {}
 
 	private final Definition definition;
@@ -118,17 +119,41 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 	private volatile Catalogue compiled;
 
 	/**
-	 * Binds a table without reading or creating it. The first column is the
-	 * non-null primary key. Supply a stable comparator for each indexed column.
+	 * Binds a table without reading or creating it. The primary comparator
+	 * accepts a scalar for one column or a vector in declared key order.
 	 * SQL-equal values must compare equal. A broader order is allowed for
 	 * candidate selection because SQL checks the full predicate.
 	 */
 	public BTreeTable(AForkableCursor<AVector<ACell>> cursor, TableView.Binding binding,
 			Comparator<ACell> primaryOrder, Index... indexes) {
+		this(cursor, binding, primaryOrder, List.of(), indexes);
+	}
+
+	/** Use SQL order for each primary column, enabling ordered and prefix scans. */
+	@SuppressWarnings({"unchecked", "rawtypes"})
+	public static BTreeTable forSql(AForkableCursor<AVector<ACell>> cursor, TableView.Binding binding) {
+		var types = binding.columnTypes();
+		var keys = binding.primaryKey();
+		if (keys.isEmpty()) throw new IllegalArgumentException("Missing primary key");
+		Comparator<ACell>[] orders = new Comparator[keys.size()];
+		for (int i = 0; i < orders.length; i++) {
+			int key = keys.get(i);
+			if (key < 0 || key >= types.length) throw new IllegalArgumentException("Invalid key column " + key);
+			orders[i] = sqlOrder(types[key].typeName());
+		}
+		// Keep the actual VectorComparator so OrderedTrees can seek prefixes.
+		var comparator = orders.length == 1 ? orders[0] : (Comparator<ACell>) (Comparator<?>) VectorComparator.of(orders);
+		return new BTreeTable(cursor, binding, comparator, keys.stream().map(i -> new Order(i, false)).toList());
+	}
+
+	private BTreeTable(AForkableCursor<AVector<ACell>> cursor, TableView.Binding binding,
+			Comparator<ACell> primaryOrder, List<Order> sqlPrimary, Index... indexes) {
 		super(cursor);
 		var types = binding.columnTypes();
-		if (types.length == 0 || types.length != binding.columnNames().length || !binding.primaryKey().equals(List.of(0))) {
-			throw new IllegalArgumentException("Expected matching columns and types with primary key [0]");
+		var keys = List.copyOf(binding.primaryKey());
+		if (types.length != binding.columnNames().length || keys.isEmpty() || new HashSet<>(keys).size() != keys.size()
+				|| keys.stream().anyMatch(i -> i < 0 || i >= types.length)) {
+			throw new IllegalArgumentException("Expected typed columns and a valid primary key");
 		}
 		var entries = new LinkedHashMap<String, Secondary>();
 		AHashMap<AString, AVector<ACell>> roots = Maps.empty();
@@ -141,7 +166,7 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			if (entries.put(index.name, secondary) != null) throw new IllegalArgumentException("Duplicate index " + name);
 			roots = roots.assoc(name, Vectors.empty());
 		}
-		definition = new Definition(binding, types.clone(), Objects.requireNonNull(primaryOrder),
+		definition = new Definition(binding, types.clone(), keys, sqlPrimary, Objects.requireNonNull(primaryOrder),
 				entries, Vectors.create(Vectors.empty(), roots));
 	}
 
@@ -257,7 +282,7 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			var tree = BTree.<AVector<ACell>, ACell>empty(compiled.order);
 			for (var entry : draft.primary().tree()) {
 				var row = entry.getValue();
-				var composite = spec.key(row);
+				var composite = spec.key(row, entry.getKey());
 				if (spec.requiresUniqueKey(row)) spec.checkUnique(tree, composite, row);
 				tree = tree.assoc(composite, null);
 			}
@@ -294,23 +319,35 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		return write(row, false);
 	}
 
+	/** Extract a scalar or vector primary key. A null component makes the whole key invalid. */
+	public ACell primaryKey(AVector<ACell> row) {
+		var keys = definition.keys;
+		if (keys.size() == 1) return row.get(keys.getFirst());
+		var parts = new ACell[keys.size()];
+		for (int i = 0; i < parts.length; i++) {
+			parts[i] = row.get(keys.get(i));
+			if (parts[i] == null) return null;
+		}
+		return Vectors.create(parts);
+	}
+
 	private AVector<ACell> write(AVector<ACell> row, boolean newOnly) {
-		if (row == null || row.count() != definition.types.length || row.get(0) == null) {
+		ACell key = row == null || row.count() != definition.types.length ? null : primaryKey(row);
+		if (key == null) {
 			throw new InvalidRowException("Expected " + definition.types.length + " columns and a non-null primary key");
 		}
-		ACell key = row.get(0);
 		return transact(draft -> {
 			var previous = draft.primary().put(key, row);
 			if (previous != null) {
 				// A comparator alias must not silently replace a different logical key.
-				if (newOnly || !key.equals(previous.get(0))) throw new DuplicateKeyException(row);
+				if (newOnly || !key.equals(primaryKey(previous))) throw new DuplicateKeyException(row, key);
 			}
 			for (var index : draft.indexes(draft.value()).values()) {
 				var spec = index.spec;
 				if (previous != null && !spec.changed(previous, row)) continue;
 				var tree = draft.secondary(index);
-				if (previous != null) tree.remove(spec.key(previous));
-				var composite = spec.key(row);
+				if (previous != null) tree.remove(spec.key(previous, key));
+				var composite = spec.key(row, key);
 				if (spec.requiresUniqueKey(row)) spec.checkUnique(tree.tree(), composite, row);
 				tree.put(composite, null);
 			}
@@ -320,15 +357,20 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 
 	/** Removes the row with this logical primary key, returning false for a miss. */
 	public boolean deleteByKey(ACell key) {
-		if (key == null) return false;
+		if (!validKey(key)) return false;
 		return transact(draft -> {
 			var rows = draft.primary();
 			var row = rows.get(key);
-			if (row == null || !key.equals(row.get(0))) return false;
+			if (row == null || !key.equals(primaryKey(row))) return false;
 			rows.remove(key);
-			for (var index : draft.indexes(draft.value()).values()) draft.secondary(index).remove(index.spec.key(row));
+			for (var index : draft.indexes(draft.value()).values()) draft.secondary(index).remove(index.spec.key(row, key));
 			return true;
 		});
+	}
+
+	private boolean validKey(ACell key) {
+		if (definition.keys.size() == 1) return key != null;
+		return key instanceof AVector<?> parts && parts.count() == definition.keys.size() && !parts.contains(null);
 	}
 
 	/** Captures all indexes at the same instant. */
@@ -373,9 +415,9 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		}
 
 		@Override public AVector<ACell> selectByKey(ACell key) {
-			if (key == null) return null;
+			if (!fixed.validKey(key)) return null;
 			var row = primary().get(key);
-			return row != null && key.equals(row.get(0)) ? row : null;
+			return row != null && key.equals(fixed.primaryKey(row)) ? row : null;
 		}
 
 		/** Visits a run of matching rows in index order, breaking ties by primary key. */
@@ -415,13 +457,49 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			return Math.max(1, Math.ceil(Math.log(Math.max(1, rows)) / Math.log(16)));
 		}
 
+		private String primaryPath() {
+			String name = "PRIMARY";
+			while (indexes.containsKey(name)) name += "#";
+			return name;
+		}
+
+		private int primaryPrefixLength(Map<Integer, ACell> values, Set<Integer> parameters) {
+			int length = 0;
+			for (int column : fixed.definition.keys) {
+				if (!usable(column, values) && !parameters.contains(column)) break;
+				length++;
+			}
+			return length;
+		}
+
+		private AVector<ACell> primaryPrefix(Map<Integer, ACell> values, int length) {
+			ACell[] parts = new ACell[length];
+			for (int i = 0; i < length; i++) parts[i] = values.get(fixed.definition.keys.get(i));
+			return Vectors.create(parts);
+		}
+
+		@SuppressWarnings("unchecked")
+		private AOrderedTree<AVector<ACell>, AVector<ACell>> compositePrimary() {
+			// Only a multi-column SQL key uses this representation.
+			return (AOrderedTree<AVector<ACell>, AVector<ACell>>) (AOrderedTree<?, ?>) primary();
+		}
+
 		@Override public List<AccessPath> accessPaths(Map<Integer, ACell> literals, Set<Integer> parameters) {
 			long count = getRowCount();
 			double depth = levels(count);
-			if (usable(0, literals) || parameters.contains(0)) {
-				return List.of(new AccessPath("PRIMARY", 1, depth));
+			int pk = primaryPrefixLength(literals, parameters);
+			if (pk == fixed.definition.keys.size()) {
+				return List.of(new AccessPath(primaryPath(), 1, depth));
 			}
 			var paths = new ArrayList<AccessPath>();
+			if (pk > 0 && !fixed.definition.sqlPrimary.isEmpty()) {
+				int known = primaryPrefixLength(literals, Set.of());
+				var key = primaryPrefix(literals, known);
+				var tree = compositePrimary();
+				double rows = key.contains(null) ? 0 : OrderedTrees.seekAfterPrefix(tree, key) - OrderedTrees.seekPrefix(tree, key);
+				rows *= Math.pow(0.15, pk - known);
+				paths.add(new AccessPath(primaryPath(), rows, 2 * depth + rows));
+			}
 			for (var index : indexes.values()) {
 				var spec = index.spec;
 				int length = 0, known = 0;
@@ -457,9 +535,16 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		}
 
 		@Override public boolean tryCandidates(String name, Map<Integer, ACell> equalities, Consumer<AVector<ACell>> action) {
-			if (usable(0, equalities)) {
-				var row = selectByKey(equalities.get(0));
+			int pk = primaryPrefixLength(equalities, Set.of());
+			if (pk == fixed.definition.keys.size()) {
+				var key = pk == 1 ? equalities.get(fixed.definition.keys.getFirst()) : primaryPrefix(equalities, pk);
+				var row = selectByKey(key);
 				if (row != null) action.accept(row);
+				return true;
+			}
+			if (pk > 0 && !fixed.definition.sqlPrimary.isEmpty() && (name == null || name.equals(primaryPath()))) {
+				var key = primaryPrefix(equalities, pk);
+				if (!key.contains(null)) OrderedTrees.forEachPrefix(compositePrimary(), key, (k, row) -> action.accept(row));
 				return true;
 			}
 			Index best = null;
@@ -506,16 +591,29 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			return length;
 		}
 
-		private record Window(AOrderedTree<AVector<ACell>, ACell> tree, long start, long end,
-				boolean reverse, double selectivity) {}
+		private record Window(long start, long end, boolean reverse, double selectivity) {}
+
+		// A null secondary denotes the primary tree. Single-column primary
+		// keys stay scalar, including when reopening an original catalogue.
+		private long seek(Secondary index, AVector<ACell> key, boolean after) {
+			if (index == null && fixed.definition.keys.size() == 1) {
+				var tree = primary();
+				if (key.isEmpty()) return after ? tree.count() : 0;
+				long position = tree.seek(key.get(0));
+				if (after && position < tree.count() && tree.comparator().compare(tree.entryAt(position).getKey(), key.get(0)) == 0) position++;
+				return position;
+			}
+			AOrderedTree<AVector<ACell>, ?> tree = index == null ? compositePrimary() : secondary(index.spec.name);
+			return after ? OrderedTrees.seekAfterPrefix(tree, key) : OrderedTrees.seekPrefix(tree, key);
+		}
 
 		private Window window(Secondary index, Scan request) {
 			// An arbitrary Java comparator can group SQL-distinct keys or
 			// reverse their order. Only declared SQL orders justify bounds.
-			var order = index.sqlOrder;
+			var order = index == null ? fixed.definition.sqlPrimary : index.sqlOrder;
 			if (order.isEmpty()) return null;
 			var values = request.equalities();
-			int known = usablePrefix(index.spec, values);
+			int known = index == null ? primaryPrefixLength(values, Set.of()) : usablePrefix(index.spec, values);
 			int length = known;
 			while (length < order.size()) {
 				int column = order.get(length).ordinal;
@@ -528,7 +626,7 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 				if (usable(sort.column(), values) || request.parameters().contains(sort.column())) continue;
 				if (next == order.size()) return null;
 				var field = order.get(next++);
-				if (field.ordinal != sort.column() || sort.nullsFirst() != sort.descending()) return null;
+				if (field.ordinal != sort.column() || (index != null && sort.nullsFirst() != sort.descending())) return null;
 				boolean backwards = field.descending != sort.descending();
 				if (reverse != null && reverse != backwards) return null;
 				reverse = backwards;
@@ -539,8 +637,8 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			if (!bounded && request.order().isEmpty()) return null;
 			if (!bounded && reverse == null && length == 0) return null;
 
-			var tree = secondary(index.spec.name);
-			var key = prefix(index.spec, known, values);
+			var key = index == null ? primaryPrefix(values, known) : prefix(index.spec, known, values);
+			if (index == null && key.contains(null)) return new Window(0, 0, false, 0);
 			// Each endpoint already includes the equality prefix. Only seek
 			// the prefix itself on a side with no concrete range constraint.
 			long start = -1, end = -1;
@@ -554,25 +652,29 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 					}
 					var endpoint = key.append(bound.value());
 					boolean lower = bound.lower() != range.descending;
-					long position = lower == bound.inclusive() ? OrderedTrees.seekPrefix(tree, endpoint)
-							: OrderedTrees.seekAfterPrefix(tree, endpoint);
+					long position = seek(index, endpoint, lower != bound.inclusive());
 					if (lower) start = Math.max(start, position);
 					else if (end < 0 || position < end) end = position;
 				}
 				// Comparisons exclude null. Ascending SQL indexes sort it last.
-				if (known == length) {
-					if (range.descending && start < 0) start = OrderedTrees.seekAfterPrefix(tree, key.append(null));
-					if (!range.descending && end < 0) end = OrderedTrees.seekPrefix(tree, key.append(null));
+				if (index != null && known == length) {
+					if (range.descending && start < 0) start = seek(index, key.append(null), true);
+					if (!range.descending && end < 0) end = seek(index, key.append(null), false);
 				}
 			}
-			if (start < 0) start = OrderedTrees.seekPrefix(tree, key);
-			if (end < 0) end = OrderedTrees.seekAfterPrefix(tree, key);
-			return new Window(tree, start, Math.max(start, end), Boolean.TRUE.equals(reverse), selectivity);
+			if (start < 0) start = seek(index, key, false);
+			if (end < 0) end = seek(index, key, true);
+			return new Window(start, Math.max(start, end), Boolean.TRUE.equals(reverse), selectivity);
 		}
 
 		@Override public List<AccessPath> accessPaths(Scan request) {
 			var result = new ArrayList<AccessPath>();
 			double depth = levels(getRowCount());
+			var primary = window(null, request);
+			if (primary != null) {
+				double rows = Math.min(request.requestedRows(), (primary.end - primary.start) * primary.selectivity);
+				result.add(new AccessPath(primaryPath(), rows, 2 * depth + rows));
+			}
 			for (var index : indexes.values()) {
 				var run = window(index, request);
 				if (run == null) continue;
@@ -584,11 +686,19 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 
 		@Override public boolean tryScan(String name, Scan request, Predicate<AVector<ACell>> visitor) {
 			var index = indexes.get(name);
-			if (index == null) return false;
+			if (index == null && !name.equals(primaryPath())) return false;
 			var run = window(index, request);
 			if (run == null) return false;
-			var entries = run.tree.listIterator(run.reverse ? run.end : run.start);
 			var rows = primary();
+			long start = run.reverse ? run.end : run.start;
+			if (index == null) {
+				var entries = rows.listIterator(start);
+				for (long i = run.start; i < run.end; i++) {
+					if (!visitor.test((run.reverse ? entries.previous() : entries.next()).getValue())) break;
+				}
+				return true;
+			}
+			var entries = secondary(name).listIterator(start);
 			for (long i = run.start; i < run.end; i++) {
 				var key = (run.reverse ? entries.previous() : entries.next()).getKey();
 				if (!visitor.test(rows.get(key.get(key.count() - 1)))) break;

@@ -110,13 +110,15 @@ pstmt.executeUpdate();
 
 For an application-owned database with a shared snapshot across tables,
 see [Pluggable table catalogue](docs/LATTICE-DB-ARCHITECTURE.md#pluggable-table-catalogue).
-It provides a B-tree default and accepts additional table formats.
+It provides a B-tree default with composite primary keys, accepts additional
+table formats and supports [JDBC catalogue transactions](docs/JDBC.md#table-ddl-and-catalogue-transactions).
 
 ### Supported SQL
 
 Convex DB supports standard SQL via Apache Calcite:
 
-- **DDL**: `CREATE TABLE`, `DROP TABLE` on standard tables. Custom schemas can grant
+- **DDL**: `CREATE TABLE`, `DROP TABLE` on standard tables and custom schemas with
+  a table DDL grant. Custom schemas can grant
   [`CREATE [UNIQUE] INDEX` and `DROP INDEX`](docs/JDBC.md#index-ddl-on-custom-schemas) independently of row writes.
 - **DML**: `INSERT`, `UPDATE`, `DELETE`
 - **Queries**: `SELECT`, `WHERE`, `ORDER BY`, `LIMIT`, `OFFSET`

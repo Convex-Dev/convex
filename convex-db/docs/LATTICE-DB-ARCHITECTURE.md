@@ -76,8 +76,9 @@ state format, merge policy and transaction scope.
   schema and format version as specified by [CAD 039](https://docs.convex.world/docs/cad/convex_sql).
 * `forEachRow` visits visible rows as vectors of cells. A table can omit
   the row count and point lookup. Implement `TableView.Keyed` to offer direct
-  lookup by logical key. The current optimizer uses it for equality on a
-  complete single-column key at position zero.
+  lookup by logical key. The direct single-column optimization handles
+  position zero. A B-tree also exposes `TableView.Indexed` for keys in
+  arbitrary column order, including equality prefixes and bounded scans.
 * `TableView.Indexed` can supply candidates for equality conditions on
   any columns, including `IS NULL`. Calcite tests the full predicate against
   each candidate. Return false without visiting any rows to request a scan.
@@ -188,14 +189,19 @@ try (var c = ConvexDriver.connectView("SHOP", db, db, db);
 }
 ```
 
-Create and drop tables with the component's Java API. The B-tree default
-uses the first column as a non-null primary key and derives its order from
-the declared type. The three mount arguments after the name grant reads,
-statement writes and index DDL respectively. Use `connectView("SHOP", db)`
-for reads alone. A SELECT pins the entire catalogue once. Each SQL statement
-that edits rows evaluates its input on a snapshot of its own database draft.
-For a transaction across several statements, mount a `db.fork()` for all
-three grants, then call `sync()` on success or discard the fork on failure.
+The example grants reads, statement writes and index DDL. Use
+`connectView("SHOP", db)` for reads alone or `ConvexDriver.connect("SHOP", db)`
+to include [SQL table DDL](JDBC.md#table-ddl-and-catalogue-transactions).
+New B-tree tables default to a non-null first-column key. Supply zero-based
+ordinals in key order with `db.createTable(name, columns, types, List.of(2, 1))`
+or declare a SQL primary key. The `btree-v2` definition records this order.
+Existing `btree-v1` tables retain their first-column key and remain writable.
+
+A SELECT pins the entire catalogue once. Each SQL statement that edits
+rows evaluates its input on a snapshot of its own database draft.
+For several statements, use JDBC manual mode or mount a `db.fork()` and
+call `sync()` on success or discard the fork on failure. A JDBC commit
+inside an application fork updates only that fork.
 Concurrent changes on both sides cause a conflict. Retry the whole decision
 on a fresh fork. Persist the enclosing value after publication.
 
@@ -250,7 +256,7 @@ publication. Checkpoint the enclosing host to retain its published root.
 ## Experimental B-tree table
 
 `BTreeTable` is a custom lattice component for applications that supply their
-own immutable `TableView.Binding`. It supports a first-column primary key
+own immutable `TableView.Binding`. It supports a single or composite primary key
 and any number of named secondary indexes, each with one or more columns.
 Its CAD3 vector holds the primary root, a map from names to secondary
 roots and an optional catalogue of SQL-defined indexes. Reopen trusted
@@ -289,7 +295,14 @@ try (var connection = ConvexDriver.connectView("APP", database, database);
 ```
 
 Supply cells of the declared types. The table checks row width and requires
-a non-null first column. `insert` rejects occupied keys. `put` replaces a row
+non-null values in all primary columns. A single-column key is a scalar.
+For a composite key, use a vector in declared order, e.g. `Vectors.of(nodeid, itemid)`.
+The Java comparator receives the complete key. Use `BTreeTable.forSql(cursor, binding)`
+to derive the column orders and enable prefix and ordered range scans on the
+primary tree. For example, equality on `nodeid` and a range on `itemid` can
+use the primary tree directly without a secondary index.
+
+`insert` rejects occupied keys. `put` replaces a row
 only for the same logical primary key. `deleteByKey` removes it. Each write
 updates the affected indexes atomically with the row. Unique indexes reject
 comparator-equivalent keys unless a component is null. Use null-aware orders
