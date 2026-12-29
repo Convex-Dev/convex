@@ -23,8 +23,20 @@ public final class OrderedTrees {
 		return lowerBound(requireOrder(tree,prefix),tree,prefix);
 	}
 
+	/**
+	 * Position just past the matching run, equal to seekPrefix on a miss.
+	 * Subtract seekPrefix to count matches without visiting the entries.
+	 */
+	public static long seekAfterPrefix(AOrderedTree<? extends AVector<?>,?> tree,ASequence<?> prefix) {
+		return upperBound(requireOrder(tree,prefix),tree,prefix);
+	}
+
 	private static long lowerBound(VectorComparator order,AOrderedTree<? extends AVector<?>,?> tree,ASequence<?> prefix) {
 		return prefix.count()==0 ? 0 : tree.partitionPoint(key->order.comparePrefix(key,prefix)<0);
+	}
+
+	private static long upperBound(VectorComparator order,AOrderedTree<? extends AVector<?>,?> tree,ASequence<?> prefix) {
+		return prefix.count()==0 ? tree.count() : tree.partitionPoint(key->order.comparePrefix(key,prefix)<=0);
 	}
 
 	/**
@@ -55,7 +67,7 @@ public final class OrderedTrees {
 			return;
 		}
 		long start=lowerBound(order,tree,prefix);
-		long end=tree.partitionPoint(key->order.comparePrefix(key,prefix)<=0);
+		long end=upperBound(order,tree,prefix);
 		tree.visit(start,end,visitor);
 	}
 }

@@ -4,6 +4,7 @@ import java.util.List;
 
 import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptRule;
+import org.apache.calcite.plan.RelOptRuleCall;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.convert.ConverterRule;
@@ -20,10 +21,12 @@ import org.apache.calcite.sql.type.SqlTypeName;
 import convex.db.calcite.convention.ConvexConvention;
 import convex.db.calcite.rel.ConvexAggregate;
 import convex.db.calcite.rel.ConvexFilter;
+import convex.db.calcite.rel.ConvexIndexScan;
 import convex.db.calcite.rel.ConvexJoin;
 import convex.db.calcite.rel.ConvexMergeJoin;
 import convex.db.calcite.rel.ConvexProject;
 import convex.db.calcite.rel.ConvexSort;
+import convex.db.calcite.rel.ConvexTableScan;
 
 /**
  * Planner rules to convert logical operators to CONVEX convention.
@@ -37,6 +40,20 @@ public class ConvexRules {
 
 	/** Rule to convert LogicalFilter to ConvexFilter. */
 	public static final ConvexFilterRule FILTER = ConvexFilterRule.INSTANCE;
+
+	/** Offer each provider lookup alongside the existing filter and scan. */
+	@SuppressWarnings("deprecation")
+	public static final RelOptRule INDEX_SCAN = new RelOptRule(
+			RelOptRule.operand(ConvexFilter.class,
+					RelOptRule.operand(ConvexTableScan.class, RelOptRule.none())), "ConvexIndexScanRule") {
+		@Override public void onMatch(RelOptRuleCall call) {
+			ConvexFilter filter = call.rel(0);
+			ConvexTableScan scan = call.rel(1);
+			for (var path : filter.accessPaths(scan)) {
+				call.transformTo(new ConvexIndexScan(scan, filter, path));
+			}
+		}
+	};
 
 	/** Rule to convert LogicalProject to ConvexProject. */
 	public static final ConvexProjectRule PROJECT = ConvexProjectRule.INSTANCE;
@@ -61,7 +78,7 @@ public class ConvexRules {
 	 * TABLE_SCAN is not needed here — TranslatableTable.toRel() creates
 	 * ConvexTableScan directly. */
 	public static List<RelOptRule> rules() {
-		return List.of(FILTER, PROJECT, SORT, AGGREGATE, JOIN, MERGE_JOIN, TO_ENUMERABLE);
+		return List.of(FILTER, INDEX_SCAN, PROJECT, SORT, AGGREGATE, JOIN, MERGE_JOIN, TO_ENUMERABLE);
 	}
 
 	/** Alias for rules() - returns query rules. */

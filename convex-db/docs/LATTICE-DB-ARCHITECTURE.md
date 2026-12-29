@@ -103,6 +103,31 @@ database fork publishes only to that fork. The local claim covers writes
 through the same boundary. A conflicting edit through a parent or reentrant
 writer can still cause `SQLDatabase.Conflict` at publication.
 
+## Planning indexed reads
+
+For a filter over a table scan, Calcite can compare the scan with a
+`ConvexIndexScan` for each alternative offered by the table.
+Implement `TableView.Indexed.accessPaths(literals, parameters)` to participate.
+Both inputs use zero-based column ordinals. A literal null means `IS NULL`.
+The parameter set identifies columns with equality constraints whose values
+are unknown at planning time. Return one `TableView.AccessPath` per alternative
+with a provider-local name, estimated candidate count and total work measured
+in rows scanned. Include the work to fetch the matching rows. The default
+returns no estimates and keeps the existing execution-time lookup.
+
+```sql
+EXPLAIN PLAN FOR SELECT id FROM items WHERE label = 'Red' AND price = 7
+```
+
+Look for `ConvexIndexScan` with `access`, `candidates` and `cost`. The name is
+a hint to `tryCandidates(name, equalities, action)` on the executing snapshot.
+Recheck availability and the bound values before visiting. Return false to
+request a scan when the hint no longer applies. The default delegates to
+the existing unnamed method. A regular filter over a scan can still use
+an index added after preparation. Neither result ordering nor uniqueness
+is inferred from an estimate, so dropping an index cannot invalidate a
+sort or change the meaning of a prepared query.
+
 ## Experimental B-tree table
 
 `BTreeTable` is a custom lattice component for applications that supply their
@@ -168,10 +193,13 @@ the same schema catalogue. Java-defined indexes stay under application control.
 The B-tree provider supports SQL index orders for integer, timestamp, date,
 character, boolean and binary columns. Ascending keys sort nulls last and
 descending keys sort them first. A failed unique build leaves every root
-unchanged. The execution path prefers primary equality,
-then the longest usable leading sequence of equality or `IS NULL` conditions.
-It falls back to a scan for unsupported comparisons. SQL rechecks the full
-predicate, so the example updates only the uppercase label.
+unchanged. For a known secondary prefix the table estimates candidate count
+by subtracting two tree positions. A complete non-null unique key costs
+one probe and at most one primary lookup. Unbound equalities use a heuristic
+until execution. A large run can be cheaper to scan in primary order than
+to fetch one row at a time. Without a hint the table prefers primary equality
+and then the longest usable secondary prefix. SQL rechecks the full predicate,
+so the example updates only the uppercase label.
 
 ## Clock
 

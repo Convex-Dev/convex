@@ -46,12 +46,16 @@ class OrderedTreesTest {
 		BTree<AVector<ACell>,CVMLong> tree=BTree.empty(ORDER);
 		assertNull(OrderedTrees.firstEntryWithPrefix(tree,Vectors.empty()));
 		assertEquals(0,OrderedTrees.seekPrefix(tree,Vectors.of("Ada")));
+		assertEquals(0,OrderedTrees.seekAfterPrefix(tree,Vectors.empty()));
 		tree=tree.assoc(Vectors.of("Ada",1),CVMLong.ONE).assoc(Vectors.of("ADA",2),null)
 			.assoc(Vectors.of("Ben"),CVMLong.TWO).assoc(Vectors.of("Ben",3),CVMLong.ONE);
 		assertEquals(tree.entryAt(0),OrderedTrees.firstEntryWithPrefix(tree,Vectors.empty()));
 		assertEquals(tree.entryAt(0),OrderedTrees.firstEntryWithPrefix(tree,Lists.of("ada")));
 		assertEquals(tree.entryAt(2),OrderedTrees.firstEntryWithPrefix(tree,Vectors.of("BEN")));
 		assertEquals(2,OrderedTrees.seekPrefix(tree,Lists.of("Amy")));
+		assertEquals(2,OrderedTrees.seekAfterPrefix(tree,Lists.of("Amy")));
+		assertEquals(2,OrderedTrees.seekAfterPrefix(tree,Lists.of("ada")));
+		assertEquals(tree.count(),OrderedTrees.seekAfterPrefix(tree,Vectors.empty()));
 		assertNull(OrderedTrees.firstEntryWithPrefix(tree,Lists.of("Amy")));
 		assertEquals(tree.count(),OrderedTrees.seekPrefix(tree,Vectors.of("Zoe")));
 		assertNull(OrderedTrees.firstEntryWithPrefix(tree,Vectors.of("Zoe")));
@@ -97,6 +101,7 @@ class OrderedTreesTest {
 			var found=values(reopened,prefix);
 			assertTrue(comparisons.get()<100,"Bound searches should skip unrelated subtrees");
 			assertEquals(group<0 || group>=10 ? 0 : 512,found.size());
+			assertEquals(start+found.size(),OrderedTrees.seekAfterPrefix(reopened,prefix));
 			for (int i=0;i<found.size();i++) assertEquals(CVMLong.create(511-i),found.get(i));
 		}
 		// Exercise the transition to the next leaf at every level.

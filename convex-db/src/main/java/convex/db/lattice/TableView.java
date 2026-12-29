@@ -2,6 +2,7 @@ package convex.db.lattice;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import convex.core.data.ACell;
@@ -58,5 +59,35 @@ public interface TableView {
 	 */
 	interface Indexed extends TableView {
 		boolean tryCandidates(Map<Integer, ACell> equalities, Consumer<AVector<ACell>> action);
+
+		/**
+		 * Optional alternatives for a conjunction of column equalities. Literal
+		 * nulls mean IS NULL. Parameters are column ordinals whose values are
+		 * unknown until execution. Estimates must be cheap and side-effect free.
+		 */
+		default List<AccessPath> accessPaths(Map<Integer, ACell> literals, Set<Integer> parameters) {
+			return List.of();
+		}
+
+		/**
+		 * Try a planned path on this execution's view. Recheck availability and
+		 * applicability, including parameter types. Returning false before
+		 * visiting any rows requests a full scan. The name is only a hint.
+		 */
+		default boolean tryCandidates(String name, Map<Integer, ACell> equalities, Consumer<AVector<ACell>> action) {
+			return tryCandidates(equalities, action);
+		}
+	}
+
+	/**
+	 * A provider-local name, expected candidate rows and total work in units
+	 * of one row scanned. Estimates convey neither uniqueness nor a guaranteed
+	 * result order. A prepared plan can run after the index has disappeared.
+	 */
+	record AccessPath(String name, double rows, double cost) {
+		public AccessPath {
+			if (name == null || name.isBlank() || !Double.isFinite(rows) || rows < 0
+					|| !Double.isFinite(cost) || cost < 0) throw new IllegalArgumentException("Invalid access path");
+		}
 	}
 }

@@ -3,8 +3,10 @@ package convex.db.calcite.rel;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import org.apache.calcite.DataContext;
@@ -16,6 +18,7 @@ import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Filter;
 import org.apache.calcite.rel.metadata.RelMetadataQuery;
+import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexDynamicParam;
 import org.apache.calcite.rex.RexInputRef;
@@ -61,20 +64,25 @@ public class ConvexFilter extends Filter implements ConvexRel {
 
 	@Override
 	public RelOptCost computeSelfCost(RelOptPlanner planner, RelMetadataQuery mq) {
-		if (canPushdownPrimaryKey()) {
-			// An equality on the entire primary key returns at most one row
-			return planner.getCostFactory().makeCost(1, 1, 0);
-		}
 		double rowCount = mq.getRowCount(this);
 		return planner.getCostFactory().makeCost(rowCount, rowCount, 0);
 	}
 
-	/**
-	 * Returns true if this filter can be resolved via primary key index lookup.
-	 */
-	private boolean canPushdownPrimaryKey() {
-		return getInput() instanceof ConvexTableScan scan && scan.hasFirstColumnKey()
-				&& hasPrimaryKeyEquality(condition);
+	/** Alternatives for Calcite. Bind parameter values only at execution. */
+	public List<TableView.AccessPath> accessPaths(ConvexTableScan scan) {
+		var parameters = new HashSet<Integer>();
+		var literals = equalities(condition, null, parameters);
+		if (literals.isEmpty() && parameters.isEmpty()) return List.of();
+		var table = scan.getTable().unwrap(ConvexTable.class);
+		if (table == null) return List.of();
+		var view = table.boundTable(scan.getBinding());
+		if (view instanceof TableView.Indexed indexed) {
+			return indexed.accessPaths(Collections.unmodifiableMap(literals), Set.copyOf(parameters));
+		}
+		if (view instanceof TableView.Keyed && scan.hasFirstColumnKey() && hasPrimaryKeyEquality(condition)) {
+			return List.of(new TableView.AccessPath("PRIMARY", 1, 1));
+		}
+		return List.of();
 	}
 
 	/**
@@ -116,7 +124,7 @@ public class ConvexFilter extends Filter implements ConvexRel {
 
 	private ConvexEnumerable tryIndexLookup(DataContext ctx) {
 		if (!(getInput() instanceof ConvexTableScan scan)) return null;
-		var constraints = equalities(condition, ctx);
+		var constraints = equalities(condition, ctx, null);
 		if (constraints.isEmpty()) return null;
 
 		ConvexTable convexTable = scan.getTable().unwrap(ConvexTable.class);
@@ -125,8 +133,13 @@ public class ConvexFilter extends Filter implements ConvexRel {
 
 		// The lookup reads the scan's table, so only under the binding the scan was planned against
 		TableView view = convexTable.boundTable(scan.getBinding());
+		return filterTable(ctx, view, condition, getRowType(), constraints, null);
+	}
+
+	static ConvexEnumerable filterTable(DataContext ctx, TableView view, RexNode condition, RelDataType rowType,
+			Map<Integer, ACell> constraints, String path) {
 		if (!(view instanceof TableView.Indexed) && view instanceof TableView.Keyed keyed
-				&& scan.hasFirstColumnKey() && hasPrimaryKeyEquality(condition) && constraints.get(0) != null) {
+				&& view.getBinding().primaryKey().equals(List.of(0)) && hasPrimaryKeyEquality(condition) && constraints.get(0) != null) {
 			var row = keyed.selectByKey(constraints.get(0));
 			if (row == null) return ConvexEnumerable.empty();
 			return ConvexEnumerable.of(Collections.singletonList(row.toCellArray()));
@@ -136,17 +149,20 @@ public class ConvexFilter extends Filter implements ConvexRel {
 		List<ACell[]> result = new ArrayList<>();
 		Consumer<AVector<ACell>> filter = row -> {
 			var cells = row.toCellArray();
-			if (CVMBool.TRUE.equals(ConvexExpressionEvaluator.evaluate(condition, cells, getRowType(), ctx))) {
+			if (CVMBool.TRUE.equals(ConvexExpressionEvaluator.evaluate(condition, cells, rowType, ctx))) {
 				result.add(cells);
 			}
 		};
-		if (!(view instanceof TableView.Indexed indexed && indexed.tryCandidates(constraints, filter))) {
-			view.forEachRow(filter);
+		if (!constraints.isEmpty() && view instanceof TableView.Indexed indexed) {
+			boolean visited = path == null ? indexed.tryCandidates(constraints, filter)
+					: indexed.tryCandidates(path, constraints, filter);
+			if (visited) return ConvexEnumerable.of(result);
 		}
+		view.forEachRow(filter);
 		return ConvexEnumerable.of(result);
 	}
 
-	private static Map<Integer, ACell> equalities(RexNode condition, DataContext ctx) {
+	static Map<Integer, ACell> equalities(RexNode condition, DataContext ctx, Set<Integer> parameters) {
 		Map<Integer, ACell> result = new HashMap<>();
 		for (var term : RelOptUtil.conjunctions(condition)) {
 			if (!(term instanceof RexCall call)) continue;
@@ -156,11 +172,14 @@ public class ConvexFilter extends Filter implements ConvexRel {
 			} else if (call.getKind() == SqlKind.EQUALS && operands.size() == 2) {
 				for (int i = 0; i < 2; i++) {
 					if (!(operands.get(i) instanceof RexInputRef ref)) continue;
-					ACell value = resolveValue(operands.get(1 - i), ctx);
+					var operand = operands.get(1 - i);
+					if (parameters != null && operand instanceof RexDynamicParam) parameters.add(ref.getIndex());
+					ACell value = resolveValue(operand, ctx);
 					if (value != null) result.put(ref.getIndex(), value);
 				}
 			}
 		}
+		if (parameters != null) parameters.removeAll(result.keySet());
 		return result;
 	}
 

@@ -227,6 +227,7 @@ byName.put(Vectors.of("ADA", 37), null);
 var tree = byName.tree();
 var prefix = Vectors.of("ada");
 long position = OrderedTrees.seekPrefix(tree, prefix); // 0
+long matches = OrderedTrees.seekAfterPrefix(tree, prefix) - position; // 2
 var first = OrderedTrees.firstEntryWithPrefix(tree, prefix); // [["ADA" 37] nil]
 OrderedTrees.forEachPrefix(tree, prefix,
     (key, value) -> System.out.println(key.get(1))); // 37, then 12
@@ -237,6 +238,8 @@ Use `seekPrefix` for the zero-based insertion position, which can equal
 position. Use `firstEntryWithPrefix` for the first matching key and value,
 or `null` on a miss. Both take logarithmic time in a BTree and skip the
 search for the end of the range. Positions refer to the captured snapshot.
+To count matches, subtract the starting position from `seekAfterPrefix`.
+The two searches take logarithmic time without enumerating the entries.
 
 An exact lookup treats the whole vector as one key. A shorter key sorts
 before its extensions. A prefix visit includes the shorter key if present,

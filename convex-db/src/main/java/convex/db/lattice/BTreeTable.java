@@ -391,7 +391,60 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			};
 		}
 
+		private static AVector<ACell> prefix(Index spec, int length, Map<Integer, ACell> values) {
+			ACell[] parts = new ACell[length];
+			for (int i = 0; i < length; i++) parts[i] = values.get(spec.columns.get(i).ordinal);
+			return Vectors.create(parts);
+		}
+
+		// Approximate one tree descent using the fanout. A secondary lookup
+		// also fetches each candidate from the primary tree.
+		private static double levels(long rows) {
+			return Math.max(1, Math.ceil(Math.log(Math.max(1, rows)) / Math.log(16)));
+		}
+
+		@Override public List<AccessPath> accessPaths(Map<Integer, ACell> literals, Set<Integer> parameters) {
+			long count = getRowCount();
+			double depth = levels(count);
+			if (usable(0, literals) || parameters.contains(0)) {
+				return List.of(new AccessPath("PRIMARY", 1, depth));
+			}
+			var paths = new ArrayList<AccessPath>();
+			for (var index : indexes.values()) {
+				var spec = index.spec;
+				int length = 0, known = 0;
+				boolean nonNull = true;
+				for (var column : spec.columns) {
+					if (usable(column.ordinal, literals)) {
+						if (length == known) known++;
+						if (literals.get(column.ordinal) == null) nonNull = false;
+					} else if (!parameters.contains(column.ordinal)) break;
+					length++;
+				}
+				if (length == 0) continue;
+				boolean point = spec.unique && nonNull && length == spec.columns.size();
+				double rows = count;
+				if (point) {
+					rows = 1;
+				} else {
+					if (known > 0) {
+						var tree = secondary(spec.name);
+						var key = prefix(spec, known, literals);
+						rows = OrderedTrees.seekAfterPrefix(tree, key) - OrderedTrees.seekPrefix(tree, key);
+					}
+					// Calcite's default equality selectivity for the unknown suffix.
+					if (length > known) rows *= Math.pow(0.15, length - known);
+				}
+				paths.add(new AccessPath(spec.name, rows, depth * ((point ? 1 : 2) + rows)));
+			}
+			return paths;
+		}
+
 		@Override public boolean tryCandidates(Map<Integer, ACell> equalities, Consumer<AVector<ACell>> action) {
+			return tryCandidates(null, equalities, action);
+		}
+
+		@Override public boolean tryCandidates(String name, Map<Integer, ACell> equalities, Consumer<AVector<ACell>> action) {
 			if (usable(0, equalities)) {
 				var row = selectByKey(equalities.get(0));
 				if (row != null) action.accept(row);
@@ -399,20 +452,46 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			}
 			Index best = null;
 			int length = 0;
-			for (var index : indexes.values()) {
-				var columns = index.spec.columns;
-				int n = 0;
-				while (n < columns.size() && usable(columns.get(n).ordinal, equalities)) n++;
-				if (n > length) {
-					best = index.spec;
-					length = n;
+			if (name != null) {
+				var selected = indexes.get(name);
+				if (selected == null) return false;
+				best = selected.spec;
+				length = usablePrefix(best, equalities);
+			} else {
+				// An unhinted plan may predate the index.
+				for (var index : indexes.values()) {
+					int n = usablePrefix(index.spec, equalities);
+					if (n > length) {
+						best = index.spec;
+						length = n;
+					}
 				}
 			}
-			if (best == null) return false;
-			ACell[] parts = new ACell[length];
-			for (int i = 0; i < length; i++) parts[i] = equalities.get(best.columns.get(i).ordinal);
-			forEachMatch(best.name, Vectors.create(parts), action);
+			if (length == 0) return false;
+			var key = prefix(best, length, equalities);
+			var index = secondary(best.name);
+			var rows = primary();
+			if (best.unique && length == best.columns.size() && !key.contains(null)) {
+				var first = OrderedTrees.firstEntryWithPrefix(index, key);
+				if (first != null) action.accept(rows.get(first.getKey().get(length)));
+				return true;
+			}
+			long start = OrderedTrees.seekPrefix(index, key);
+			long end = OrderedTrees.seekAfterPrefix(index, key);
+			// A bound parameter may cover most of the table. A sequential scan
+			// then saves a primary lookup for each matching secondary entry.
+			if (levels(rows.count()) * (end - start) > rows.count()) return false;
+			index.forEach(start, end, (k, ignored) -> action.accept(rows.get(k.get(k.count() - 1))));
 			return true;
+		}
+
+		private int usablePrefix(Index index, Map<Integer, ACell> equalities) {
+			int length = 0;
+			for (var column : index.columns) {
+				if (!usable(column.ordinal, equalities)) break;
+				length++;
+			}
+			return length;
 		}
 	}
 }
