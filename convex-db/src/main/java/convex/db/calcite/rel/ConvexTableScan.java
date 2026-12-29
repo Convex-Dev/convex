@@ -57,14 +57,9 @@ public class ConvexTableScan extends TableScan implements ConvexRel {
 		return planner.getCostFactory().makeCost(rowCount, rowCount, 0);
 	}
 
-	private TableView view(DataContext ctx) {
+	TableView view(DataContext ctx) {
 		ConvexTable convexTable = table.unwrap(ConvexTable.class);
 		return convexTable == null ? null : convexTable.executingTable(ctx).boundTable(binding);
-	}
-
-	long countRows(DataContext ctx) {
-		var current = view(ctx);
-		return current == null ? 0 : current.countRows();
 	}
 
 	@Override

@@ -50,6 +50,39 @@ class CatalogueJdbcTest {
 		assertEquals(state, failure.getSQLState(), failure.toString());
 	}
 
+	@Test void pinnedConnectionRetainsRowsIndexesAndSchemaAcrossCommits() throws Exception {
+		var db = DatabaseComponent.create();
+		try (var live = ConvexDriver.connect("SHOP", db); var s = live.createStatement()) {
+			s.execute(CREATE);
+			s.execute("CREATE INDEX by_label ON items (label)");
+			s.execute("INSERT INTO items VALUES ('a', 11, 1), ('b', 22, 2), ('c', 33, 3)");
+			var saved = db.snapshot();
+			try (var pinned = ConvexDriver.connectSnapshot("SHOP", db); var read = pinned.createStatement();
+					var page = pinned.prepareStatement("SELECT itemid,nodeid,label FROM items ORDER BY label LIMIT 1 OFFSET ?")) {
+				assertTrue(pinned.isReadOnly());
+				assertEquals(3, count(read));
+				s.execute("DROP INDEX by_label");
+				s.execute("DELETE FROM items WHERE nodeid = 2");
+				assertEquals(2, count(s));
+				assertEquals(3, count(read));
+				page.setInt(1, 1);
+				try (var r = page.executeQuery()) {
+					assertTrue(r.next());
+					assertEquals(22, r.getInt(1));
+					assertEquals(2, r.getInt(2));
+					assertEquals("b", r.getString(3));
+					assertFalse(r.next());
+				}
+				assertThrows(SQLException.class, () -> read.executeUpdate("DELETE FROM items"));
+				s.execute("DROP TABLE items");
+				assertEquals(3, count(read));
+			}
+			try (var historical = ConvexDriver.connectSnapshot("SHOP", saved); var read = historical.createStatement()) {
+				assertEquals(3, count(read));
+			}
+		}
+	}
+
 	@Test void compositeKeysMoveAndReopenWithSecondaryEntries() throws Exception {
 		var db = DatabaseComponent.create();
 		try (var c = ConvexDriver.connect("SHOP", db); var s = c.createStatement()) {

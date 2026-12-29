@@ -113,6 +113,12 @@ see [Pluggable table catalogue](docs/LATTICE-DB-ARCHITECTURE.md#pluggable-table-
 It provides a B-tree default with composite primary keys, accepts additional
 table formats and supports [JDBC catalogue transactions](docs/JDBC.md#table-ddl-and-catalogue-transactions).
 
+Use `ConvexDriver.connectSnapshot("SHOP", db)` for a read-only connection
+that sees the same catalogue across queries. Pass a retained `db.snapshot()`
+to query an earlier revision. SQL-defined B-tree indexes can also answer
+[counts, extrema, existence checks and deep pages](docs/LATTICE-DB-ARCHITECTURE.md#exact-index-ranges)
+directly from the snapshot.
+
 ### Supported SQL
 
 Convex DB supports standard SQL via Apache Calcite:

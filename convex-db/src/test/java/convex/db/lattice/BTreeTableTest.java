@@ -95,11 +95,41 @@ class BTreeTableTest {
 						var actual = new ArrayList<Long>();
 						assertTrue(view.tryScan("ordered", request, row -> actual.add(((AInteger) row.get(2)).longValue())));
 						assertEquals(prices, actual);
+						var exact = view.exactRange(request, -1);
+						assertEquals(prices.size(), exact.count());
+						for (int skip : List.of(0, 17, prices.size(), prices.size() + 1)) {
+							actual.clear();
+							exact.visit(skip, List.of(2), row -> actual.add(((AInteger) row.get(0)).longValue()));
+							assertEquals(prices.stream().skip(skip).toList(), actual);
+						}
+						assertNull(table.view().exactRange(request, -1));
 						assertFalse(table.view().tryScan("ordered", request, row -> fail("Dropped index")));
 					}
 				}
 			}
 		}
+	}
+
+	@Test void coveringProjectionNeverProbesThePrimaryTree() {
+		var comparisons = new java.util.concurrent.atomic.AtomicInteger();
+		var table = new BTreeTable(new Root<>(), Items.INSTANCE, (a, b) -> {
+			comparisons.incrementAndGet();
+			return IDS.compare(a, b);
+		});
+		for (int i = 0; i < 100; i++) table.insert(Vectors.of(i, "red", 100 - i));
+		table.createIndex("prices", false, List.of(new BTreeTable.Order(2, false)));
+		var request = new TableView.Scan(Map.of(), Set.of(), List.of(),
+				List.of(new TableView.Ordering(2, false, false)), 1);
+		var range = table.view().exactRange(request, -1);
+		comparisons.set(0);
+		var rows = new ArrayList<AVector<ACell>>();
+		range.visit(97, List.of(2, 0, 2), rows::add);
+		assertEquals(List.of(Vectors.of(98, 2, 98), Vectors.of(99, 1, 99), Vectors.of(100, 0, 100)), rows);
+		assertEquals(0, comparisons.get());
+		rows.clear();
+		range.visit(97, List.of(1, 0), row -> { rows.add(row); return false; });
+		assertEquals(List.of(Vectors.of("red", 2)), rows);
+		assertTrue(comparisons.get() > 0);
 	}
 
 	@Test void duplicatesMoveAndDeleteInOneSnapshot() {

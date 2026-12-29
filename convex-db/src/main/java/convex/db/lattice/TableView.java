@@ -57,6 +57,15 @@ public interface TableView {
 		return count[0];
 	}
 
+	/** Whether any visible row matches. Providers can stop the scan at the first match. */
+	default boolean anyRow(Predicate<AVector<ACell>> predicate) {
+		boolean[] found = {false};
+		forEachRow(row -> {
+			if (!found[0]) found[0] = predicate.test(row);
+		});
+		return found[0];
+	}
+
 	/** Optional point lookup by scalar key or vector in declared composite key order. */
 	interface Keyed extends TableView {
 		/** The visible row with this logical key, or null if absent. */
@@ -117,6 +126,19 @@ public interface TableView {
 	record Scan(Map<Integer, ACell> equalities, Set<Integer> parameters, List<Bound> bounds,
 			List<Ordering> order, long requestedRows) {}
 
+	/** Exact matches in one snapshot, in the requested order. */
+	interface Range {
+		/** Exact number before pagination, independent of the costing hint. */
+		long count();
+
+		/**
+		 * Visit from a zero-based match offset until the visitor returns false.
+		 * Project the given column ordinals in order, including repeats. A null
+		 * projection requests complete rows.
+		 */
+		void visit(long offset, List<Integer> projection, Predicate<AVector<ACell>> visitor);
+	}
+
 	/** Optional ordered or bounded access, independent of storage and Calcite. */
 	interface Scannable extends TableView {
 		/** Every alternative must be able to deliver the requested order. */
@@ -129,5 +151,13 @@ public interface TableView {
 		 * if this snapshot cannot provide the planned path and order.
 		 */
 		boolean tryScan(String name, Scan request, Predicate<AVector<ACell>> visitor);
+
+		/**
+		 * Optional exact match range for a fully bound request. All equalities,
+		 * bounds and ordering must hold, with no residual filtering. A non-negative
+		 * nonNullColumn additionally excludes nulls in that column (for MIN/MAX).
+		 * Return null if the snapshot cannot guarantee this.
+		 */
+		default Range exactRange(Scan request, int nonNullColumn) { return null; }
 	}
 }

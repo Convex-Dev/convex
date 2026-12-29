@@ -40,6 +40,106 @@ class IndexPlanningTest {
 		}
 	}
 
+	/** Expose only the ordered API so every request for a row is observable. */
+	private static final class Measured implements TableView.Scannable, DatabaseView {
+		final BTreeTable table = BTreeTable.forSql(new Root<>(), Items.INSTANCE);
+		int scans, visits, probes;
+		long offset;
+		List<Integer> columns;
+		@Override public String[] getTableNames() { return new String[] {"ITEMS"}; }
+		@Override public TableView getTableView(String name) { return "ITEMS".equals(name) ? this : null; }
+		@Override public Binding getBinding() { return Items.INSTANCE; }
+		@Override public long getRowCount() { return table.view().getRowCount(); }
+		@Override public void forEachRow(Consumer<AVector<ACell>> action) { scans++; table.view().forEachRow(action); }
+		@Override public boolean anyRow(Predicate<AVector<ACell>> predicate) {
+			return table.view().anyRow(row -> { probes++; return predicate.test(row); });
+		}
+		@Override public List<AccessPath> accessPaths(Scan request) { return table.view().accessPaths(request); }
+		@Override public boolean tryScan(String name, Scan request, Predicate<AVector<ACell>> visitor) {
+			return table.view().tryScan(name, request, row -> { visits++; return visitor.test(row); });
+		}
+		@Override public Range exactRange(Scan request, int nonNull) {
+			var range = table.view().exactRange(request, nonNull);
+			if (range == null) return null;
+			return new Range() {
+				@Override public long count() { return range.count(); }
+				@Override public void visit(long skip, List<Integer> projection, Predicate<AVector<ACell>> visitor) {
+					offset = skip;
+					columns = projection;
+					range.visit(skip, projection, row -> { visits++; return visitor.test(row); });
+				}
+			};
+		}
+	}
+
+	@Test void exactCountsEndpointsExistenceAndRankedPagesAvoidScanning() throws Exception {
+		var db = new Measured();
+		for (int i = 0; i < 1000; i++) db.table.insert(Vectors.of(i, "red", i));
+		db.table.insert(Vectors.of(1000, "red", null));
+		db.table.insert(Vectors.of(1001, "blue", null));
+		db.table.createIndex("prices", false, List.of(new BTreeTable.Order(1, false), new BTreeTable.Order(2, true)));
+		try (var c = ConvexDriver.connectView("SHOP", db); var s = c.createStatement();
+				var count = c.prepareStatement("SELECT COUNT(*) FROM items WHERE label = ? AND price >= ? AND price < ?");
+				var exists = c.prepareStatement("SELECT EXISTS (SELECT 1 FROM items WHERE label = ? AND price >= ?)")) {
+			count.setString(1, "red");
+			count.setInt(2, 40);
+			count.setInt(3, 940);
+			prices(count.executeQuery(), 900);
+			exists.setString(1, "red");
+			for (int low : List.of(100, 1000)) {
+				exists.setInt(2, low);
+				try (var r = exists.executeQuery()) {
+					assertTrue(r.next());
+					assertEquals(low == 100, r.getBoolean(1));
+				}
+			}
+			assertEquals(0, db.probes + db.visits + db.scans);
+			String summary = "SELECT MIN(price), MAX(price), COUNT(*) FROM items WHERE label = ";
+			try (var r = s.executeQuery(summary + "'red'")) {
+				assertTrue(r.next());
+				assertEquals(0, r.getInt(1));
+				assertEquals(999, r.getInt(2));
+				assertEquals(1001, r.getLong(3));
+			}
+			for (String label : List.of("blue", "missing")) {
+				try (var r = s.executeQuery(summary + "'" + label + "'")) {
+					assertTrue(r.next());
+					assertNull(r.getObject(1));
+					assertNull(r.getObject(2));
+					assertEquals(label.equals("blue") ? 1 : 0, r.getLong(3));
+				}
+			}
+			assertEquals(2, db.visits);
+			prices(s.executeQuery("SELECT price,id FROM items WHERE label='red' ORDER BY price LIMIT 2 OFFSET 997"), 997, 998);
+			assertEquals(997, db.offset);
+			assertEquals(List.of(2, 0), db.columns);
+			assertEquals(4, db.visits);
+			assertEquals(0, db.scans);
+			try (var r = s.executeQuery("SELECT NOT EXISTS (SELECT 1 FROM items WHERE price IS NOT NULL)")) {
+				assertTrue(r.next());
+				assertFalse(r.getBoolean(1));
+			}
+			assertEquals(1, db.probes);
+			prices(s.executeQuery("SELECT COUNT(*) FROM items WHERE label='red' AND id <> 5"), 1000);
+			prices(s.executeQuery("SELECT COUNT(*) FROM items WHERE label='red' AND price IS NULL"), 1);
+			prices(s.executeQuery("SELECT COUNT(*) FROM (SELECT id FROM items ORDER BY id LIMIT 3 OFFSET 999)"), 3);
+			prices(s.executeQuery("SELECT id FROM items WHERE EXISTS (SELECT 1 FROM items WHERE label='blue') "
+					+ "ORDER BY id DESC LIMIT 1"), 1001);
+			prices(s.executeQuery("SELECT id FROM items WHERE NOT EXISTS (SELECT 1 FROM items WHERE label='red')"));
+			try (var same = c.prepareStatement("SELECT COUNT(*) FROM items WHERE label=? AND label=?")) {
+				same.setString(1, "red");
+				same.setString(2, "blue");
+				prices(same.executeQuery(), 0);
+			}
+			int scans = db.scans;
+			db.table.dropIndex("prices");
+			prices(count.executeQuery(), 900);
+			assertTrue(db.scans > scans);
+			count.setNull(2, java.sql.Types.INTEGER);
+			prices(count.executeQuery(), 0);
+		}
+	}
+
 	private static class Provider implements TableView.Indexed, DatabaseView {
 		String selected;
 		int scans;

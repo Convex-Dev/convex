@@ -415,6 +415,11 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			primary().forEach((key, row) -> action.accept(row));
 		}
 
+		@Override public boolean anyRow(Predicate<AVector<ACell>> predicate) {
+			for (var entry : primary()) if (predicate.test(entry.getValue())) return true;
+			return false;
+		}
+
 		@Override public AVector<ACell> selectByKey(ACell key) {
 			if (!fixed.validKey(key)) return null;
 			var row = primary().get(key);
@@ -625,6 +630,10 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		}
 
 		private Window window(Secondary index, Scan request) {
+			return window(index, request, false, -1);
+		}
+
+		private Window window(Secondary index, Scan request, boolean exact, int nonNullColumn) {
 			// An arbitrary Java comparator can group SQL-distinct keys or
 			// reverse their order. Only declared SQL orders justify bounds.
 			var order = index == null ? fixed.definition.sqlPrimary : index.sqlOrder;
@@ -651,17 +660,30 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			var range = length < order.size() ? order.get(length) : null;
 			boolean bounded = range != null && request.bounds().stream().anyMatch(b ->
 					b.column() == range.ordinal && compatible(b.column(), b.value()));
-			if (!bounded && request.order().isEmpty()) return null;
-			if (!bounded && reverse == null && length == 0) return null;
+			if (exact) {
+				if (known != values.size() || !request.parameters().isEmpty()) return null;
+				for (var bound : request.bounds()) {
+					if (range == null || bound.column() != range.ordinal || bound.value() == null
+							|| !compatible(bound.column(), bound.value())) return null;
+				}
+				if (nonNullColumn >= 0 && !values.containsKey(nonNullColumn)
+						&& (range == null || nonNullColumn != range.ordinal)) return null;
+			} else {
+				if (!bounded && request.order().isEmpty()) return null;
+				if (!bounded && reverse == null && length == 0) return null;
+			}
 
 			var key = index == null ? primaryPrefix(values, known) : prefix(index.spec, known, values);
-			if (index == null && key.contains(null)) return new Window(0, 0, false, 0, 0, 0);
+			if ((index == null && key.contains(null)) || (nonNullColumn >= 0
+					&& values.containsKey(nonNullColumn) && values.get(nonNullColumn) == null)) {
+				return new Window(0, 0, false, 0, 0, 0);
+			}
 			// Each endpoint already includes the equality prefix. Only seek
 			// the prefix itself on a side with no concrete range constraint.
 			long start = -1, end = -1;
 			double selectivity = Math.pow(0.15, length - known);
 			int usedBounds = 0;
-			if (bounded) {
+			if (bounded || (nonNullColumn >= 0 && !values.containsKey(nonNullColumn))) {
 				for (var bound : request.bounds()) {
 					if (bound.column() != range.ordinal || !compatible(bound.column(), bound.value())) continue;
 					usedBounds++;
@@ -703,21 +725,91 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			if (index == null && !name.equals(primaryPath())) return false;
 			var run = window(index, request);
 			if (run == null) return false;
-			var rows = primary();
-			long start = run.reverse ? run.end : run.start;
-			if (index == null) {
-				var entries = rows.listIterator(start);
-				for (long i = run.start; i < run.end; i++) {
-					if (!visitor.test((run.reverse ? entries.previous() : entries.next()).getValue())) break;
-				}
-				return true;
-			}
-			var entries = secondary(name).listIterator(start);
-			for (long i = run.start; i < run.end; i++) {
-				var key = (run.reverse ? entries.previous() : entries.next()).getKey();
-				if (!visitor.test(rows.get(key.get(key.count() - 1)))) break;
-			}
+			new TreeRange(index, run).visit(0, null, visitor);
 			return true;
+		}
+
+		@Override public Range exactRange(Scan request, int nonNullColumn) {
+			var run = window(null, request, true, nonNullColumn);
+			if (run != null) return new TreeRange(null, run);
+			for (var index : indexes.values()) {
+				run = window(index, request, true, nonNullColumn);
+				if (run != null) return new TreeRange(index, run);
+			}
+			return null;
+		}
+
+		private final class TreeRange implements Range {
+			private final Secondary index;
+			private final Window run;
+
+			TreeRange(Secondary index, Window run) {
+				this.index = index;
+				this.run = run;
+			}
+
+			@Override public long count() { return run.end - run.start; }
+
+			@Override public void visit(long offset, List<Integer> projection, Predicate<AVector<ACell>> visitor) {
+				if (offset < 0) throw new IllegalArgumentException("Negative offset");
+				if (offset >= count()) return;
+				long start = run.reverse ? run.end - offset : run.start + offset;
+				if (index == null) {
+					var entries = primary().listIterator(start);
+					for (long i = offset; i < count(); i++) {
+						var row = (run.reverse ? entries.previous() : entries.next()).getValue();
+						if (!visitor.test(project(row, projection))) break;
+					}
+					return;
+				}
+				var columns = coveringColumns(projection);
+				var rows = columns == null ? primary() : null;
+				var entries = secondary(index.spec.name).listIterator(start);
+				for (long i = offset; i < count(); i++) {
+					var key = (run.reverse ? entries.previous() : entries.next()).getKey();
+					ACell pk = key.get(key.count() - 1);
+					AVector<ACell> row;
+					if (columns == null) {
+						row = project(rows.get(pk), projection);
+					} else {
+						var cells = new ACell[columns.length];
+						for (int j = 0; j < cells.length; j++) {
+							int part = columns[j];
+							cells[j] = part >= 0 ? key.get(part) : fixed.definition.keys.size() == 1
+									? pk : ((AVector<?>) pk).get(-1 - part);
+						}
+						row = Vectors.create(cells);
+					}
+					if (!visitor.test(row)) break;
+				}
+			}
+
+			// Negative positions address components of the primary-key suffix.
+			private int[] coveringColumns(List<Integer> projection) {
+				if (projection == null) return null;
+				var parts = new int[projection.size()];
+				for (int i = 0; i < parts.length; i++) {
+					int ordinal = projection.get(i);
+					int pk = fixed.definition.keys.indexOf(ordinal);
+					if (pk >= 0) {
+						parts[i] = -1 - pk;
+						continue;
+					}
+					var fields = index.spec.columns;
+					int j = 0;
+					while (j < fields.size() && fields.get(j).ordinal != ordinal) j++;
+					if (j == fields.size()) return null;
+					parts[i] = j;
+				}
+				return parts;
+			}
+
+			private static AVector<ACell> project(AVector<ACell> row, List<Integer> projection) {
+				if (projection == null) return row;
+				var cells = new ACell[projection.size()];
+				for (int i = 0; i < cells.length; i++) cells[i] = row.get(projection.get(i));
+				return Vectors.create(cells);
+			}
 		}
 	}
 }

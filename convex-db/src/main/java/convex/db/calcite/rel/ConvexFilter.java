@@ -136,10 +136,14 @@ public class ConvexFilter extends Filter implements ConvexRel {
 		return filterTable(ctx, view, condition, getRowType(), constraints, null);
 	}
 
+	static boolean isPrimaryLookup(TableView view, RexNode condition) {
+		return !(view instanceof TableView.Indexed) && view.getBinding().primaryKey().equals(List.of(0))
+				&& hasPrimaryKeyEquality(condition);
+	}
+
 	static ConvexEnumerable filterTable(DataContext ctx, TableView view, RexNode condition, RelDataType rowType,
 			Map<Integer, ACell> constraints, String path) {
-		if (!(view instanceof TableView.Indexed) && view instanceof TableView.Keyed keyed
-				&& view.getBinding().primaryKey().equals(List.of(0)) && hasPrimaryKeyEquality(condition) && constraints.get(0) != null) {
+		if (view instanceof TableView.Keyed keyed && isPrimaryLookup(view, condition) && constraints.get(0) != null) {
 			var row = keyed.selectByKey(constraints.get(0));
 			if (row == null) return ConvexEnumerable.empty();
 			return ConvexEnumerable.of(Collections.singletonList(row.toCellArray()));

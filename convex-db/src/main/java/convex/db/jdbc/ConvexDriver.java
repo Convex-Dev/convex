@@ -205,6 +205,14 @@ public class ConvexDriver extends Driver {
 	}
 
 	/**
+	 * Pin the current catalogue for the lifetime of a read-only connection.
+	 * A retained snapshot can also be supplied to query an earlier revision.
+	 */
+	public static Connection connectSnapshot(String name, DatabaseView.Forkable database) throws SQLException {
+		return connectView(name, database.forQuery());
+	}
+
+	/**
 	 * Opens a custom database for reads and DML. The application owns the active
 	 * draft and its publication unless it supplies a forkable view and writer
 	 * on the same object. DDL requires separate grants.

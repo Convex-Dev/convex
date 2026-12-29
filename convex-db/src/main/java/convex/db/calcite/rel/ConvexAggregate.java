@@ -30,6 +30,7 @@ import convex.db.calcite.convention.ConvexConvention;
 import convex.db.calcite.convention.ConvexEnumerable;
 import convex.db.calcite.convention.ConvexRel;
 import convex.db.calcite.eval.ConvexExpressionEvaluator;
+import convex.db.lattice.TableView;
 
 /**
  * Aggregate in CONVEX convention.
@@ -70,28 +71,55 @@ public class ConvexAggregate extends Aggregate implements ConvexRel {
 		return planner.getCostFactory().makeCost(rowCount, rowCount * getAggCallList().size(), 0);
 	}
 
-	private boolean isScalarCountStar() {
-		List<AggregateCall> aggCalls = getAggCallList();
-		if (!groupSet.isEmpty() || groupSets.size() != 1 || aggCalls.size() != 1) return false;
-		var call = aggCalls.getFirst();
-		return call.getAggregation().getKind() == SqlKind.COUNT && call.getArgList().isEmpty()
-				&& !call.hasFilter() && !call.isDistinct();
+	private ConvexEnumerable indexedAggregate(ConvexRel input, DataContext ctx) {
+		var calls = getAggCallList();
+		if (!groupSet.isEmpty() || groupSets.size() != 1 || calls.isEmpty()) return null;
+		for (var call : calls) {
+			if (call.hasFilter() || call.isDistinct()) return null;
+			var kind = call.getAggregation().getKind();
+			if (kind == SqlKind.COUNT && call.getArgList().isEmpty()) continue;
+			if ((kind != SqlKind.MIN && kind != SqlKind.MAX) || call.getArgList().size() != 1) return null;
+		}
+		var result = new ACell[calls.size()];
+		var table = input instanceof ConvexTableScan bare ? bare.view(ctx) : null;
+		var scan = table == null ? ExactScan.from(input, ctx) : ExactScan.bind(table, null, ctx);
+		var ranges = new HashMap<Integer, TableView.Range>();
+		for (int i = 0; i < calls.size(); i++) {
+			var call = calls.get(i);
+			var kind = call.getAggregation().getKind();
+			if (kind == SqlKind.COUNT) {
+				long count = 0;
+				if (table != null) {
+					count = table.countRows();
+				} else {
+					var range = scan == null ? null : scan.rows();
+					if (range != null) count = range.count();
+					else if (calls.size() == 1) {
+						for (var ignored : input.execute(ctx)) count++;
+					} else return null;
+				}
+				result[i] = CVMLong.create(count);
+			} else {
+				if (scan == null) return null;
+				int column = call.getArgList().getFirst();
+				var range = ranges.computeIfAbsent(column, scan::nonNull);
+				if (range == null) return null;
+				if (range.count() == 0) continue;
+				int slot = i;
+				range.visit(kind == SqlKind.MIN ? 0 : range.count() - 1, List.of(column), row -> {
+					result[slot] = row.get(0);
+					return false;
+				});
+			}
+		}
+		return ConvexEnumerable.of(List.<ACell[]>of(result));
 	}
 
 	@Override
 	public ConvexEnumerable execute(DataContext ctx) {
 		ConvexRel inputRel = (ConvexRel) getInput();
-		if (isScalarCountStar()) {
-			// Only a bare scan can use the snapshot count. For other plans
-			// count the actual output without retaining a group of all rows.
-			long count = 0;
-			if (inputRel instanceof ConvexTableScan scan) {
-				count = scan.countRows(ctx);
-			} else {
-				for (var ignored : inputRel.execute(ctx)) count++;
-			}
-			return ConvexEnumerable.of(List.<ACell[]>of(new ACell[] {CVMLong.create(count)}));
-		}
+		var indexed = indexedAggregate(inputRel, ctx);
+		if (indexed != null) return indexed;
 		ConvexEnumerable input = inputRel.execute(ctx);
 		RelDataType inputRowType = getInput().getRowType();
 

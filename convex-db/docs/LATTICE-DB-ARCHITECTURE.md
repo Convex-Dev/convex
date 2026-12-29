@@ -174,6 +174,39 @@ Stopping at that many candidates could leave the page short when the filter
 rejects some. If the path or order is unavailable
 on the execution snapshot, return false before the first visit.
 
+### Exact index ranges
+
+An ordered provider can optionally implement `Scannable.exactRange`.
+Return a `TableView.Range` only when the bound conditions, row visibility
+and requested order are guaranteed on this snapshot. Return null to decline.
+The range reports an exact count and visits projected rows from a match
+offset. Its count includes all matches regardless of the requested page size.
+When `nonNullColumn` is non-negative, exclude nulls in that column as well.
+
+For example, with the index on `(label, price DESC)` above and an `id`
+primary key, these queries can use the tree's cumulative counts and keys.
+
+```sql
+SELECT COUNT(*), MIN(price), MAX(price) FROM items
+WHERE label = 'red' AND price >= 40;
+
+SELECT EXISTS (SELECT 1 FROM items WHERE label = 'red' AND price < 50);
+
+SELECT id, price FROM items WHERE label = 'red'
+ORDER BY price DESC LIMIT 20 OFFSET 10000;
+```
+
+The B-tree derives counts from the two ends of a matching interval.
+`MIN` and `MAX` read the non-null endpoints. A page starts at its rank
+in either direction. When the requested columns are in the secondary key
+or the primary key suffix, the provider can return them without fetching
+the primary rows. A residual filter such as `id <> 45` requires checking
+candidates before counting or skipping matches.
+
+Standalone `EXISTS` and `NOT EXISTS` on a single table with simple comparisons
+can test range emptiness or use `TableView.anyRow`. The B-tree stops at the
+first qualifying row. Calcite handles correlated subqueries and joins.
+
 ## Pluggable table catalogue
 
 `DatabaseComponent` in `convex.db.lattice` is an experimental database
@@ -217,6 +250,29 @@ call `sync()` on success or discard the fork on failure. A JDBC commit
 inside an application fork updates only that fork.
 Concurrent changes on both sides cause a conflict. Retry the whole decision
 on a fresh fork. Persist the enclosing value after publication.
+
+### Read-only snapshot queries
+
+To keep a consistent view across several independent statements, pin a
+catalogue when opening a read-only connection. Prepared statements and
+joins on that connection keep the same table definitions, indexes and rows
+while the live database changes.
+
+```java
+var saved = db.snapshot();
+// The application can keep writing to db.
+try (var history = ConvexDriver.connectSnapshot("SHOP", saved);
+     var query = history.createStatement();
+     var rows = query.executeQuery("SELECT COUNT(*) FROM items")) {
+    rows.next();
+    long previousCount = rows.getLong(1);
+}
+```
+
+Pass `db` directly to pin the current revision at connection creation.
+The application retains any historical roots it needs and keeps their
+backing store open for the duration of the reads. For a standard CAD 039
+database use `ConvexDriver.connect(database.snapshot())`.
 
 To add a storage format, implement `TableProvider<S,T>` where `S` is the state
 cell and `T` is the native table handle. Pass the provider to

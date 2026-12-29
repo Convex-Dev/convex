@@ -38,6 +38,7 @@ import org.apache.calcite.sql.validate.SqlValidatorException;
 import org.apache.calcite.sql2rel.SqlRexConvertletTable;
 
 import convex.db.calcite.convention.ConvexRel;
+import convex.db.calcite.rel.ConvexExists;
 import convex.db.calcite.rel.ConvexIndexScan;
 import convex.db.calcite.rel.ConvexResultConverter;
 
@@ -147,7 +148,8 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 			// A selective probe already reads complete rows. Trimming would
 			// only introduce a second projection below the key predicate.
 			if (root.kind == SqlKind.SELECT && root.isRefTrivial() && root.collation.getFieldCollations().isEmpty()) {
-				direct = ConvexIndexScan.direct(root.rel);
+				direct = ConvexExists.direct(root.rel);
+				if (direct == null) direct = ConvexIndexScan.direct(root.rel);
 				if (direct != null) return root.withRel(direct);
 			}
 			return super.trimUnusedFields(root);

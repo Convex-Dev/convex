@@ -33,6 +33,7 @@ public final class ConvexIndexScan extends TableScan implements ConvexRel {
 	private final TableView.Binding binding;
 	private final RexNode condition;
 	private final TableView.AccessPath path;
+	private final boolean primaryLookup;
 
 	/** Bind a single selective probe. Estimates affect cost only, never
 	 * uniqueness or correctness. Execution still tests every candidate. */
@@ -65,7 +66,14 @@ public final class ConvexIndexScan extends TableScan implements ConvexRel {
 		this.binding = scan.getBinding();
 		this.condition = filter.getCondition();
 		this.path = path;
+		var columns = new java.util.HashSet<Integer>();
+		var literals = ConvexFilter.equalities(condition, null, columns);
+		columns.addAll(literals.keySet());
+		primaryLookup = !binding.primaryKey().isEmpty() && columns.containsAll(binding.primaryKey());
 	}
+
+	// A full primary key already fetches a single complete row in one descent.
+	boolean primaryLookup() { return primaryLookup; }
 
 	@Override public double estimateRowCount(RelMetadataQuery mq) {
 		return path.rows();
@@ -80,6 +88,11 @@ public final class ConvexIndexScan extends TableScan implements ConvexRel {
 	@Override public RelWriter explainTerms(RelWriter writer) {
 		return super.explainTerms(writer).item("access", path.name()).item("condition", condition)
 				.item("candidates", path.rows()).item("cost", path.cost());
+	}
+
+	ExactScan exact(DataContext ctx) {
+		var view = table.unwrap(ConvexTable.class).executingTable(ctx).boundTable(binding);
+		return ExactScan.bind(view, condition, ctx);
 	}
 
 	@Override public ConvexEnumerable execute(DataContext ctx) {

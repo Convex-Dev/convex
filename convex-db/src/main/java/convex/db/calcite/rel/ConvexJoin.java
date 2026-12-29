@@ -65,6 +65,18 @@ public class ConvexJoin extends Join implements ConvexRel {
 		ConvexRel rightRel = (ConvexRel) getRight();
 
 		ConvexEnumerable leftInput = leftRel.execute(ctx);
+		// An uncorrelated WHERE [NOT] EXISTS is a constant test for the
+		// whole left input. Ignore only projections of plain columns.
+		if ((joinType == JoinRelType.SEMI || joinType == JoinRelType.ANTI) && condition.isAlwaysTrue()) {
+			var source = rightRel instanceof ConvexProject project && project.columns() != null
+					? (ConvexRel) project.getInput() : rightRel;
+			var exact = ExactScan.from(source, ctx);
+			var range = exact == null ? null : exact.rows();
+			if (range != null) {
+				boolean admit = (range.count() != 0) == (joinType == JoinRelType.SEMI);
+				return admit ? leftInput : ConvexEnumerable.empty();
+			}
+		}
 		ConvexEnumerable rightInput = rightRel.execute(ctx);
 
 		// Collect inputs into lists for nested loop join

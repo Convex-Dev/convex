@@ -98,7 +98,7 @@ public final class ConvexRangeScan extends TableScan implements ConvexRel {
 
 	// At execution a comparison against a bound SQL null cannot satisfy
 	// the conjunction. Return null for an empty result without replanning.
-	private static TableView.Scan request(RexNode condition, RelCollation order, long requested, DataContext ctx) {
+	static TableView.Scan request(RexNode condition, RelCollation order, long requested, DataContext ctx) {
 		var parameters = new HashSet<Integer>();
 		var equalities = ConvexFilter.equalities(condition, ctx, ctx == null ? parameters : null);
 		var bounds = new ArrayList<TableView.Bound>();
@@ -146,7 +146,17 @@ public final class ConvexRangeScan extends TableScan implements ConvexRel {
 				ConvexExpressionEvaluator.evaluate(condition, row, getRowType(), ctx));
 	}
 
+	ExactScan exact(DataContext ctx) {
+		if (offset != null || fetch != null) return null;
+		var view = table.unwrap(ConvexTable.class).executingTable(ctx).boundTable(binding);
+		return ExactScan.bind(view, expanded, ctx);
+	}
+
 	@Override public ConvexEnumerable execute(DataContext ctx) {
+		return execute(ctx, null);
+	}
+
+	ConvexEnumerable execute(DataContext ctx, List<Integer> projection) {
 		var view = table.unwrap(ConvexTable.class).executingTable(ctx).boundTable(binding);
 		long skip = ConvexSort.limit(offset, ctx, 0);
 		long limit = ConvexSort.limit(fetch, ctx, Long.MAX_VALUE);
@@ -155,6 +165,10 @@ public final class ConvexRangeScan extends TableScan implements ConvexRel {
 		var request = request(expanded, order, requested(skip, limit), ctx);
 		if (request == null) return ConvexEnumerable.empty();
 		if (view instanceof TableView.Scannable provider) {
+			if ((skip > 0 || projection != null) && ExactScan.complete(expanded, request)) {
+				var range = provider.exactRange(request, -1);
+				if (range != null) return ExactScan.page(range, skip, limit, projection);
+			}
 			long[] remaining = {skip};
 			boolean available = provider.tryScan(path.name(), request, candidate -> {
 				var row = candidate.toCellArray();
@@ -163,7 +177,7 @@ public final class ConvexRangeScan extends TableScan implements ConvexRel {
 				else results.add(row);
 				return results.size() < limit;
 			});
-			if (available) return ConvexEnumerable.of(results);
+			if (available) return ExactScan.project(ConvexEnumerable.of(results), projection);
 		}
 		ConvexSchemaFactory.unavailablePath(ctx);
 		// A write, a late fetch or a second refusal cannot restart. Honour
@@ -172,6 +186,6 @@ public final class ConvexRangeScan extends TableScan implements ConvexRel {
 			var row = candidate.toCellArray();
 			if (matches(row, ctx)) results.add(row);
 		});
-		return ConvexSort.finish(results, order, getRowType(), skip, limit);
+		return ExactScan.project(ConvexSort.finish(results, order, getRowType(), skip, limit), projection);
 	}
 }

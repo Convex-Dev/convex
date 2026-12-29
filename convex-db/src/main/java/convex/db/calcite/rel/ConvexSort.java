@@ -25,6 +25,7 @@ import convex.db.calcite.convention.ConvexConvention;
 import convex.db.calcite.convention.ConvexEnumerable;
 import convex.db.calcite.convention.ConvexRel;
 import convex.db.calcite.eval.ConvexExpressionEvaluator;
+import convex.db.lattice.TableView;
 
 /**
  * Sort in CONVEX convention.
@@ -56,7 +57,19 @@ public class ConvexSort extends Sort implements ConvexRel {
 
 	@Override
 	public ConvexEnumerable execute(DataContext ctx) {
+		return execute(ctx, null);
+	}
+
+	ConvexEnumerable execute(DataContext ctx, List<Integer> projection) {
 		ConvexRel inputRel = (ConvexRel) getInput();
+		long skip = limit(offset, ctx, 0);
+		long take = limit(fetch, ctx, Long.MAX_VALUE);
+		// A large or parameterised offset can make Calcite choose a sort.
+		// An exact range can skip matching rows by rank on the executing view.
+		if (skip > 0 || take < Long.MAX_VALUE || projection != null) {
+			var page = indexedPage(inputRel, ctx, skip, take, projection);
+			if (page != null) return page;
+		}
 		ConvexEnumerable input = inputRel.execute(ctx);
 
 		// Collect all rows
@@ -65,7 +78,32 @@ public class ConvexSort extends Sort implements ConvexRel {
 			rows.add(row);
 		}
 
-		return finish(rows, collation, getInput().getRowType(), limit(offset, ctx, 0), limit(fetch, ctx, Long.MAX_VALUE));
+		return ExactScan.project(finish(rows, collation, getInput().getRowType(), skip, take), projection);
+	}
+
+	private ConvexEnumerable indexedPage(ConvexRel input, DataContext ctx, long skip, long take, List<Integer> projection) {
+		List<Integer> columns = null;
+		if (input instanceof ConvexProject project) {
+			columns = project.columns();
+			if (columns == null) return null;
+			input = (ConvexRel) project.getInput();
+		}
+		var scan = ExactScan.from(input, ctx);
+		if (scan == null) return null;
+		var order = new ArrayList<TableView.Ordering>();
+		for (var field : collation.getFieldCollations()) {
+			int i = field.getFieldIndex();
+			order.add(new TableView.Ordering(columns == null ? i : columns.get(i), field.getDirection().isDescending(),
+					field.nullDirection == RelFieldCollation.NullDirection.FIRST));
+		}
+		var request = scan.request();
+		var range = scan.view().exactRange(new TableView.Scan(request.equalities(), request.parameters(),
+				request.bounds(), List.copyOf(order), skip + Math.min(take, Long.MAX_VALUE - skip)), -1);
+		if (range == null) return null;
+		// Calcite can place a projection on either side of the sort.
+		if (projection == null) projection = columns;
+		else if (columns != null) projection = projection.stream().map(columns::get).toList();
+		return ExactScan.page(range, skip, take, projection);
 	}
 
 	static long limit(RexNode node, DataContext ctx, long defaultValue) {
