@@ -46,6 +46,15 @@ public final class RowMembership extends RelHomogeneousShuttle {
 
 	private RowMembership() {}
 
+	/** A right row blocks NOT IN unless at least one column definitely differs. */
+	static RexNode possibleMatch(RexBuilder rex, List<RexNode> comparisons) {
+		var terms = new ArrayList<RexNode>();
+		for (var same : comparisons) {
+			terms.add(same.getType().isNullable() ? rex.makeCall(SqlStdOperatorTable.IS_NOT_FALSE, same) : same);
+		}
+		return RexUtil.composeConjunction(rex, terms);
+	}
+
 	@Override
 	public RelNode visit(RelNode node) {
 		RelNode rel = super.visit(node).accept(new RexShuttle() {
@@ -57,6 +66,8 @@ public final class RowMembership extends RelHomogeneousShuttle {
 		});
 		return switch (rel) {
 			case Filter filter -> {
+				var anti = AntiJoins.rewrite(filter);
+				if (anti != null) yield anti;
 				var row = new Row(filter, filter.getInput().getRowType(), filter.getVariablesSet());
 				var condition = row.restate(List.of(filter.getCondition()), Logic.TRUE);
 				yield condition == null ? filter
@@ -121,11 +132,7 @@ public final class RowMembership extends RelHomogeneousShuttle {
 
 		/** The rows with no column known to differ from its key. */
 		private RelNode possible(RexSubQuery query) {
-			var terms = new ArrayList<RexNode>();
-			for (var same : comparisons(query)) {
-				terms.add(same.getType().isNullable() ? rex.makeCall(SqlStdOperatorTable.IS_NOT_FALSE, same) : same);
-			}
-			var condition = RexUtil.composeConjunction(rex, terms);
+			var condition = possibleMatch(rex, comparisons(query));
 			// Calcite loses a condition when two stacked filters use the outer row, so join an existing one.
 			if (query.rel instanceof LogicalProject project && project.getInput() instanceof LogicalFilter filter
 					&& project.getVariablesSet().isEmpty() && !project.containsOver()) {

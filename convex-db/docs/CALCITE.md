@@ -92,7 +92,21 @@ No `ConvexTableScanRule` needed — `TranslatableTable.toRel()` creates `ConvexT
 
 `ConvexEnumerableJoinRule` replaces Calcite's `ENUMERABLE_JOIN_RULE`, which still serves joins whose inputs run in the Enumerable convention and is often cheapest for `EXISTS`. It hashes `DECIMAL` keys as doubles and then compares the exact values, because `BigDecimal.equals` tells 5 from 5.00.
 
-`RowMembership` runs before Calcite's standard program. It restates `(a, b) IN (SELECT x, y ...)` over nullable columns as one correlated subquery, because Calcite's own rewrite treats any NULL key as unknown even when another column differs. Tests that only need exact matches, such as a plain `WHERE ... IN`, keep Calcite's join.
+`RowMembership` runs before Calcite's standard program. For a top-level filter such as
+`WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.id = o.itemid)`, `AntiJoins`
+can express the test as one anti-join. Calcite can then choose an index probe,
+hash join or merge join for an equality condition. An uncorrelated composite
+`NOT IN` filter can also use an anti-join. A candidate blocks the outer row
+unless at least one column definitely differs. With nullable columns this
+comparison can require a nested loop. Nullable scalar `NOT IN` keeps Calcite's
+counts and equality join.
+
+Where a query needs all three answers, such as a projected `(a, b) IN (SELECT x, y ...)`,
+`RowMembership` uses a correlated subquery to distinguish false from unknown.
+A plain `WHERE ... IN` needs only exact matches and keeps Calcite's join.
+For a `LIMIT` or `OFFSET` inside a correlation, `SubqueryJoins` preserves the
+per-row limit by running the subquery for each outer row. An outer query's own
+limit does not trigger this fallback.
 
 `SubqueryJoins` then turns correlated subqueries into joins, in place of Calcite's own step. Calcite 1.42 loses rows for some of them, such as two `EXISTS` tests on a nullable column. A query that Calcite cannot rewrite safely, such as one with a subquery that uses a row two levels out, runs its subqueries once for each outer row. Look for `EnumerableCorrelate` in the plan. `SemiJoinRules` limits Calcite's semi join rules to aggregates with a `GROUP BY`. Both classes say when to remove them.
 
@@ -159,6 +173,7 @@ convex-db/src/main/java/convex/db/
 │   │   ├── ConvexRules.java              # Query converter rules
 │   │   ├── ConvexEnumerableJoinRule.java # Calcite's hash join, with DECIMAL keys by value
 │   │   ├── ConvexToEnumerableConverterRule.java
+│   │   ├── AntiJoins.java                # Direct NOT EXISTS and NOT IN filters
 │   │   ├── RowMembership.java            # Multi-column IN over nullable columns
 │   │   ├── SemiJoinRules.java            # Guard on Calcite's semi join rules
 │   │   └── SubqueryJoins.java            # Correlated subqueries to joins

@@ -74,7 +74,7 @@ public class ConvexProject extends Project implements ConvexRel {
 		for (ACell[] row : input) {
 			ACell[] projected = new ACell[projects.size()];
 			for (int i = 0; i < projects.size(); i++) {
-				projected[i] = ConvexExpressionEvaluator.evaluate(projects.get(i), row, inputRowType);
+				projected[i] = ConvexExpressionEvaluator.evaluate(projects.get(i), row, inputRowType, ctx);
 			}
 			result.add(projected);
 		}

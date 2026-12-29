@@ -301,8 +301,11 @@ class IndexPlanningTest {
 			}
 			prices(s.executeQuery("SELECT o.oid FROM orders o WHERE EXISTS "
 					+ "(SELECT 1 FROM items i WHERE i.id=o.itemid AND i.tenant=o.tenant) ORDER BY o.oid"), 1, 2);
-			prices(s.executeQuery("SELECT o.oid FROM orders o WHERE NOT EXISTS "
-					+ "(SELECT 1 FROM items i WHERE i.id=o.itemid AND i.tenant=o.tenant) ORDER BY o.oid"), 3, 4);
+			String missing = "SELECT o.oid FROM orders o WHERE NOT EXISTS "
+					+ "(SELECT 1 FROM items i WHERE i.id=o.itemid AND i.tenant=o.tenant) ORDER BY o.oid";
+			String anti = plan(c, missing);
+			assertTrue(anti.contains("ConvexIndexJoin") && anti.contains("access=[PRIMARY]") && anti.contains("joinType=[ANTI]"), anti);
+			prices(s.executeQuery(missing), 3, 4);
 		}
 	}
 

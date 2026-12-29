@@ -16,6 +16,8 @@ import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.core.JoinRelType;
 import org.apache.calcite.rel.metadata.RelMetadataQuery;
 import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rex.RexInputRef;
+import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.validate.SqlValidatorUtil;
 
@@ -64,26 +66,19 @@ public class ConvexJoin extends Join implements ConvexRel {
 		ConvexRel leftRel = (ConvexRel) getLeft();
 		ConvexRel rightRel = (ConvexRel) getRight();
 
-		ConvexEnumerable leftInput = leftRel.execute(ctx);
 		// An uncorrelated WHERE [NOT] EXISTS is a constant test for the
-		// whole left input. Ignore only projections of plain columns.
+		// whole left input. Calcite may project a dummy literal.
 		if ((joinType == JoinRelType.SEMI || joinType == JoinRelType.ANTI) && condition.isAlwaysTrue()) {
-			var source = rightRel instanceof ConvexProject project && project.columns() != null
+			var source = rightRel instanceof ConvexProject project && project.getProjects().stream()
+					.allMatch(p -> p instanceof RexInputRef || p instanceof RexLiteral)
 					? (ConvexRel) project.getInput() : rightRel;
 			var exact = ExactScan.from(source, ctx);
 			var range = exact == null ? null : exact.rows();
-			if (range != null) {
-				boolean admit = (range.count() != 0) == (joinType == JoinRelType.SEMI);
-				return admit ? leftInput : ConvexEnumerable.empty();
-			}
+			boolean exists = range != null ? range.count() != 0 : source.execute(ctx).iterator().hasNext();
+			return exists == (joinType == JoinRelType.SEMI) ? leftRel.execute(ctx) : ConvexEnumerable.empty();
 		}
+		ConvexEnumerable leftInput = leftRel.execute(ctx);
 		ConvexEnumerable rightInput = rightRel.execute(ctx);
-
-		// Collect inputs into lists for nested loop join
-		List<ACell[]> leftRows = new ArrayList<>();
-		for (ACell[] row : leftInput) {
-			leftRows.add(row);
-		}
 
 		List<ACell[]> rightRows = new ArrayList<>();
 		for (ACell[] row : rightInput) {
@@ -100,13 +95,18 @@ public class ConvexJoin extends Join implements ConvexRel {
 
 		List<ACell[]> result = new ArrayList<>();
 
+		if (joinType == JoinRelType.SEMI || joinType == JoinRelType.ANTI) {
+			executeSemiJoin(leftInput, rightRows, leftWidth, rightWidth, combinedRowType, ctx, result);
+			return ConvexEnumerable.of(result);
+		}
+
+		List<ACell[]> leftRows = new ArrayList<>();
+		for (ACell[] row : leftInput) leftRows.add(row);
 		switch (joinType) {
-			case INNER -> executeInnerJoin(leftRows, rightRows, leftWidth, rightWidth, combinedRowType, result);
-			case LEFT -> executeLeftJoin(leftRows, rightRows, leftWidth, rightWidth, combinedRowType, result);
-			case RIGHT -> executeRightJoin(leftRows, rightRows, leftWidth, rightWidth, combinedRowType, result);
-			case FULL -> executeFullJoin(leftRows, rightRows, leftWidth, rightWidth, combinedRowType, result);
-			case SEMI -> executeSemiJoin(leftRows, rightRows, leftWidth, rightWidth, combinedRowType, false, result);
-			case ANTI -> executeSemiJoin(leftRows, rightRows, leftWidth, rightWidth, combinedRowType, true, result);
+			case INNER -> executeInnerJoin(leftRows, rightRows, leftWidth, rightWidth, combinedRowType, ctx, result);
+			case LEFT -> executeLeftJoin(leftRows, rightRows, leftWidth, rightWidth, combinedRowType, ctx, result);
+			case RIGHT -> executeRightJoin(leftRows, rightRows, leftWidth, rightWidth, combinedRowType, ctx, result);
+			case FULL -> executeFullJoin(leftRows, rightRows, leftWidth, rightWidth, combinedRowType, ctx, result);
 			default -> throw new UnsupportedOperationException("Join type not supported: " + joinType);
 		}
 
@@ -117,11 +117,11 @@ public class ConvexJoin extends Join implements ConvexRel {
 	 * INNER JOIN: only matching rows from both sides.
 	 */
 	private void executeInnerJoin(List<ACell[]> leftRows, List<ACell[]> rightRows,
-			int leftWidth, int rightWidth, RelDataType rowType, List<ACell[]> result) {
+			int leftWidth, int rightWidth, RelDataType rowType, DataContext ctx, List<ACell[]> result) {
 		for (ACell[] leftRow : leftRows) {
 			for (ACell[] rightRow : rightRows) {
 				ACell[] combined = combineRows(leftRow, rightRow, leftWidth, rightWidth);
-				if (matchesCondition(combined, rowType)) {
+				if (matchesCondition(combined, rowType, ctx)) {
 					result.add(combined);
 				}
 			}
@@ -132,12 +132,12 @@ public class ConvexJoin extends Join implements ConvexRel {
 	 * LEFT JOIN: all left rows, with matching right rows or nulls.
 	 */
 	private void executeLeftJoin(List<ACell[]> leftRows, List<ACell[]> rightRows,
-			int leftWidth, int rightWidth, RelDataType rowType, List<ACell[]> result) {
+			int leftWidth, int rightWidth, RelDataType rowType, DataContext ctx, List<ACell[]> result) {
 		for (ACell[] leftRow : leftRows) {
 			boolean matched = false;
 			for (ACell[] rightRow : rightRows) {
 				ACell[] combined = combineRows(leftRow, rightRow, leftWidth, rightWidth);
-				if (matchesCondition(combined, rowType)) {
+				if (matchesCondition(combined, rowType, ctx)) {
 					result.add(combined);
 					matched = true;
 				}
@@ -153,12 +153,12 @@ public class ConvexJoin extends Join implements ConvexRel {
 	 * RIGHT JOIN: all right rows, with matching left rows or nulls.
 	 */
 	private void executeRightJoin(List<ACell[]> leftRows, List<ACell[]> rightRows,
-			int leftWidth, int rightWidth, RelDataType rowType, List<ACell[]> result) {
+			int leftWidth, int rightWidth, RelDataType rowType, DataContext ctx, List<ACell[]> result) {
 		for (ACell[] rightRow : rightRows) {
 			boolean matched = false;
 			for (ACell[] leftRow : leftRows) {
 				ACell[] combined = combineRows(leftRow, rightRow, leftWidth, rightWidth);
-				if (matchesCondition(combined, rowType)) {
+				if (matchesCondition(combined, rowType, ctx)) {
 					result.add(combined);
 					matched = true;
 				}
@@ -174,7 +174,7 @@ public class ConvexJoin extends Join implements ConvexRel {
 	 * FULL OUTER JOIN: all rows from both sides.
 	 */
 	private void executeFullJoin(List<ACell[]> leftRows, List<ACell[]> rightRows,
-			int leftWidth, int rightWidth, RelDataType rowType, List<ACell[]> result) {
+			int leftWidth, int rightWidth, RelDataType rowType, DataContext ctx, List<ACell[]> result) {
 		boolean[] rightMatched = new boolean[rightRows.size()];
 
 		for (ACell[] leftRow : leftRows) {
@@ -182,7 +182,7 @@ public class ConvexJoin extends Join implements ConvexRel {
 			for (int i = 0; i < rightRows.size(); i++) {
 				ACell[] rightRow = rightRows.get(i);
 				ACell[] combined = combineRows(leftRow, rightRow, leftWidth, rightWidth);
-				if (matchesCondition(combined, rowType)) {
+				if (matchesCondition(combined, rowType, ctx)) {
 					result.add(combined);
 					leftMatched = true;
 					rightMatched[i] = true;
@@ -203,19 +203,23 @@ public class ConvexJoin extends Join implements ConvexRel {
 
 	/**
 	 * SEMI JOIN: the left rows that match at least one right row, each once, as the
-	 * left row alone. ANTI JOIN ({@code anti}): the left rows that match none.
+	 * left row alone. ANTI JOIN returns the left rows that match none.
 	 */
-	private void executeSemiJoin(List<ACell[]> leftRows, List<ACell[]> rightRows,
-			int leftWidth, int rightWidth, RelDataType rowType, boolean anti, List<ACell[]> result) {
+	private void executeSemiJoin(ConvexEnumerable leftRows, List<ACell[]> rightRows,
+			int leftWidth, int rightWidth, RelDataType rowType, DataContext ctx, List<ACell[]> result) {
+		// Only the left row escapes. Reuse one evaluation buffer across all candidate pairs.
+		ACell[] pair = new ACell[leftWidth + rightWidth];
 		for (ACell[] leftRow : leftRows) {
+			System.arraycopy(leftRow, 0, pair, 0, leftWidth);
 			boolean matched = false;
 			for (ACell[] rightRow : rightRows) {
-				if (matchesCondition(combineRows(leftRow, rightRow, leftWidth, rightWidth), rowType)) {
+				System.arraycopy(rightRow, 0, pair, leftWidth, rightWidth);
+				if (matchesCondition(pair, rowType, ctx)) {
 					matched = true;
 					break;
 				}
 			}
-			if (matched != anti) {
+			if (matched == (joinType == JoinRelType.SEMI)) {
 				result.add(Arrays.copyOf(leftRow, leftWidth));
 			}
 		}
@@ -241,11 +245,11 @@ public class ConvexJoin extends Join implements ConvexRel {
 	/**
 	 * Evaluates the join condition against a combined row.
 	 */
-	private boolean matchesCondition(ACell[] row, RelDataType rowType) {
+	private boolean matchesCondition(ACell[] row, RelDataType rowType, DataContext ctx) {
 		if (condition.isAlwaysTrue()) {
 			return true;
 		}
-		ACell result = ConvexExpressionEvaluator.evaluate(condition, row, rowType);
+		ACell result = ConvexExpressionEvaluator.evaluate(condition, row, rowType, ctx);
 		return result instanceof CVMBool b && b.booleanValue();
 	}
 }

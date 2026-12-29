@@ -443,6 +443,64 @@ class JoinSubqueryTest {
 		}
 	}
 
+	@Test
+	void testLimitedMembership() throws Exception {
+		var integer = ConvexColumnType.of(ConvexType.INTEGER);
+		for (String table : List.of("item", "pick")) {
+			db.tables().createTable(table, new String[]{"id", "x", "y"}, new ConvexColumnType[] {integer, integer, integer});
+		}
+		db.tables().insert("item", 1L, 1L, 1L);
+		db.tables().insert("item", 2L, 2L, 1L);
+		db.tables().insert("item", 3L, 3L, null);
+		db.tables().insert("item", 4L, null, 2L);
+		db.tables().insert("item", 5L, 2L, 2L);
+		db.tables().insert("pick", 1L, 1L, null);
+		db.tables().insert("pick", 2L, 2L, 1L);
+
+		String head = "SELECT id FROM item WHERE (x,y) NOT IN (SELECT x,y FROM pick ";
+		String first = head + "ORDER BY id LIMIT 1) ORDER BY id";
+		String explain = plan(first);
+		assertTrue(explain.contains("joinType=[anti]"), explain);
+		assertEquals("2,3,5", ids(first));
+		assertEquals("1,3,4,5", ids(head + "ORDER BY id LIMIT 1 OFFSET 1) ORDER BY id"));
+		assertEquals("1,2,3,4,5", ids(head + "LIMIT 0) ORDER BY id"));
+		assertEquals("3,4,5", ids(head + "WHERE pick.id<=item.id ORDER BY id DESC LIMIT 1) ORDER BY id"));
+		assertEquals("1,2,3,5", ids(head + "ORDER BY id LIMIT 1) OR id=1 ORDER BY id"));
+		try (var query = conn.prepareStatement("SELECT id FROM item WHERE (x,y) NOT IN "
+				+ "(SELECT x,y+? FROM pick) ORDER BY id")) {
+			assertEquals(List.of(3L, 5L), column(query, 0));
+			assertEquals(List.of(2L, 3L), column(query, 1));
+		}
+		try (var query = conn.prepareStatement("SELECT (x,y) IN (SELECT x,y FROM pick WHERE id>=? ORDER BY id LIMIT 1) "
+				+ "FROM item ORDER BY id")) {
+			assertEquals(Arrays.asList(null, false, false, null, false), column(query, 1));
+			assertEquals(List.of(false, true, false, false, false), column(query, 2));
+		}
+	}
+
+	@Test
+	void testNegativeExistenceFilters() throws Exception {
+		String customers = "SELECT c.id FROM customers c WHERE ";
+		String none = "NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id=c.id)";
+		String explain = plan(customers + none);
+		assertTrue(explain.contains("joinType=[anti]"), explain);
+		assertEquals("4", ids(customers + none + " ORDER BY c.id"));
+		assertEquals("1,2,3,4", ids(customers + "NOT EXISTS (SELECT 1 FROM orders WHERE id<0) ORDER BY c.id"));
+		assertEquals("", ids(customers + "NOT EXISTS (SELECT 1 FROM orders)"));
+		assertEquals("1,4", ids(customers + none + " OR c.id=1 ORDER BY c.id"));
+		try (var query = conn.prepareStatement(customers + "NOT EXISTS "
+				+ "(SELECT 1 FROM orders o WHERE o.customer_id + c.id < ?) ORDER BY c.id")) {
+			assertEquals(List.of(2L, 3L, 4L), column(query, 3));
+			assertEquals(List.of(4L), column(query, 5));
+		}
+		try (var query = conn.prepareStatement(customers + "c.id>1 AND NOT EXISTS "
+				+ "(SELECT 1 FROM orders o WHERE o.customer_id=c.id AND o.id>?) ORDER BY c.id")) {
+			assertEquals(List.of(4L), column(query, 102));
+			assertEquals(List.of(2L, 4L), column(query, 103));
+			assertEquals(List.of(2L, 3L, 4L), column(query, 104));
+		}
+	}
+
 	/** Queries whose rows Calcite loses when it turns subqueries into joins. */
 	@Test
 	void testCorrelatedSubqueriesKeepRows() throws Exception {

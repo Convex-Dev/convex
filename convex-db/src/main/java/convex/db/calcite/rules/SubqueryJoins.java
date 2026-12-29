@@ -16,6 +16,7 @@ import org.apache.calcite.rel.core.Filter;
 import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.core.RelFactories;
+import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.metadata.DefaultRelMetadataProvider;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexLiteral;
@@ -40,7 +41,7 @@ import org.apache.calcite.tools.RelBuilder;
 public final class SubqueryJoins {
 	public static final Program PROGRAM = Programs.sequence(
 			Programs.subQuery(DefaultRelMetadataProvider.INSTANCE),
-			(planner, rel, traits, materializations, lattices) -> unsafe(rel)
+			(planner, rel, traits, materializations, lattices) -> unsafe(rel, false)
 					? rel.accept(new FilterFirst())
 					: RelDecorrelator.decorrelateQuery(rel.accept(new AnyRow()), new NullSafeBuilder(rel.getCluster())));
 
@@ -97,8 +98,11 @@ public final class SubqueryJoins {
 		}
 	}
 
-	/** Whether the decorrelator could lose one of the conditions on an outer row. */
-	private static boolean unsafe(RelNode rel) {
+	/** Whether the decorrelator could lose a condition or produce an unusable plan. */
+	private static boolean unsafe(RelNode rel, boolean correlated) {
+		// Calcite rewrites a per-row LIMIT/OFFSET to ROW_NUMBER. Its logical
+		// window can inherit CONVEX without implementing ConvexRel.
+		if (correlated && rel instanceof Sort sort && (sort.fetch != null || sort.offset != null)) return true;
 		if (rel instanceof Correlate || rel instanceof Join) {
 			// A value from further out would be read from the side that is NULL when nothing matches.
 			var outer = RelOptUtil.getVariablesUsed(rel.getInput(1));
@@ -119,7 +123,8 @@ public final class SubqueryJoins {
 				}
 			}
 		}
-		for (var input : rel.getInputs()) if (unsafe(input)) return true;
+		if (rel instanceof Correlate join) return unsafe(join.getLeft(), correlated) || unsafe(join.getRight(), true);
+		for (var input : rel.getInputs()) if (unsafe(input, correlated)) return true;
 		return false;
 	}
 
