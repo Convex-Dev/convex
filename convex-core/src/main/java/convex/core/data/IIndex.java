@@ -25,7 +25,7 @@ public interface IIndex<K extends ACell,V extends ACell> {
 	 * @return Matching values, empty for a missing key
 	 * @throws IllegalArgumentException if the length differs from the arity
 	 */
-	Iterable<V> lookupKeys(K[] keys);
+	Iterable<V> getMatchesForKeys(K[] keys);
 
 	/**
 	 * Looks up a single key without constructing an array.
@@ -35,17 +35,17 @@ public interface IIndex<K extends ACell,V extends ACell> {
 	 * @return Matching values, empty for a missing key
 	 * @throws IllegalArgumentException if the arity is not one
 	 */
-	default Iterable<V> lookup(K key) {
+	default Iterable<V> getMatches(K key) {
 		throw new IllegalArgumentException("Expected " + getArity() + " key components");
 	}
 
-	/** Visits the matches of {@link #lookup(ACell)}. */
+	/** Visits the matches of {@link #getMatches(ACell)}. */
 	default void forEachMatch(K key, Consumer<? super V> visitor) {
-		lookup(key).forEach(visitor);
+		getMatches(key).forEach(visitor);
 	}
 
-	/** Visits the matches of {@link #lookupKeys(ACell[])}. */
+	/** Visits the matches of {@link #getMatchesForKeys(ACell[])}. */
 	default void forEachMatchKeys(K[] keys, Consumer<? super V> visitor) {
-		lookupKeys(keys).forEach(visitor);
+		getMatchesForKeys(keys).forEach(visitor);
 	}
 }

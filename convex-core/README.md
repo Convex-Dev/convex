@@ -62,13 +62,13 @@ scores.forEachMatch(Strings.create("Ada"), System.out::println);
 // A single key can also match several values.
 AMap<AString,AVector<CVMLong>> teams = Maps.create(Strings.create("blue"), Vectors.of(1L, 3L));
 ISingleIndex<AString,CVMLong> members = team -> teams.getOrDefault(team, Vectors.empty());
-for (CVMLong id : members.lookup(Strings.create("blue"))) {
+for (CVMLong id : members.getMatches(Strings.create("blue"))) {
     System.out.println(id);
 }
 ```
 
 Use `ISingleIndex` for one key component. Use `IIndex` directly for composite
-keys, implementing `getArity()` and `lookupKeys(keys)`. Both support array
+keys, implementing `getArity()` and `getMatchesForKeys(keys)`. Both support array
 lookups and synchronous visits with `forEachMatchKeys(keys, visitor)`.
 Pass exactly the declared number of components. You can reuse the array
 after the call, even when iteration is lazy.

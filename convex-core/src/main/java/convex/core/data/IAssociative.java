@@ -20,7 +20,7 @@ public interface IAssociative<K extends ACell,V extends ACell> extends ISingleIn
 	boolean containsKey(ACell key);
 
 	@Override
-	default Iterable<V> lookup(K key) {
+	default Iterable<V> getMatches(K key) {
 		return containsKey(key) ? Collections.singletonList(get(key)) : Collections.emptyList();
 	}
 

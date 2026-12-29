@@ -21,8 +21,8 @@ class IIndexTest {
 			IIndex<K,V> index, K[] keys, ACell... expected) {
 		assertEquals(1,index.getArity());
 		var matches=Arrays.asList(expected);
-		assertIterableEquals(matches,index.lookup(keys[0]));
-		assertIterableEquals(matches,index.lookupKeys(keys));
+		assertIterableEquals(matches,index.getMatches(keys[0]));
+		assertIterableEquals(matches,index.getMatchesForKeys(keys));
 		var visited=new ArrayList<ACell>();
 		index.forEachMatch(keys[0],visited::add);
 		assertEquals(matches,visited);
@@ -58,7 +58,7 @@ class IIndexTest {
 		ISingleIndex<CVMLong,ACell> index=key -> groups.getOrDefault(key,Vectors.empty());
 		checkSingle(index,new CVMLong[] {CVMLong.ONE},CVMLong.ONE,null,CVMLong.ONE);
 		checkSingle(index,new CVMLong[] {CVMLong.ZERO});
-		assertThrows(IllegalArgumentException.class,()->index.lookupKeys(new CVMLong[0]));
+		assertThrows(IllegalArgumentException.class,()->index.getMatchesForKeys(new CVMLong[0]));
 		assertThrows(IllegalArgumentException.class,()->index.forEachMatchKeys(new CVMLong[2],v -> {}));
 		var failure=new IllegalStateException();
 		assertSame(failure,assertThrows(IllegalStateException.class,
@@ -73,7 +73,7 @@ class IIndexTest {
 		IIndex<ACell,CVMLong> index=new IIndex<>() {
 			@Override public int getArity() { return 2; }
 
-			@Override public Iterable<CVMLong> lookupKeys(ACell[] keys) {
+			@Override public Iterable<CVMLong> getMatchesForKeys(ACell[] keys) {
 				if (keys.length!=getArity()) throw new IllegalArgumentException();
 				return groups.getOrDefault(Vectors.create(keys),Vectors.empty());
 			}
@@ -82,10 +82,10 @@ class IIndexTest {
 		var visited=new ArrayList<CVMLong>();
 		index.forEachMatchKeys(keys,visited::add);
 		assertIterableEquals(values,visited);
-		var matches=index.lookupKeys(keys);
+		var matches=index.getMatchesForKeys(keys);
 		keys[1]=CVMLong.ZERO;
 		assertIterableEquals(values,matches);
-		assertIterableEquals(Vectors.empty(),index.lookupKeys(keys));
-		assertThrows(IllegalArgumentException.class,()->index.lookup(keys[0]));
+		assertIterableEquals(Vectors.empty(),index.getMatchesForKeys(keys));
+		assertThrows(IllegalArgumentException.class,()->index.getMatches(keys[0]));
 	}
 }

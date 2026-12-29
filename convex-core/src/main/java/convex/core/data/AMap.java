@@ -251,7 +251,7 @@ public abstract class AMap<K extends ACell, V extends ACell> extends ADataStruct
 
 	// One entry lookup distinguishes a missing key from a stored nil.
 	@Override
-	public Iterable<V> lookup(K key) {
+	public Iterable<V> getMatches(K key) {
 		MapEntry<K,V> entry=getEntry(key);
 		return (entry==null) ? Collections.emptyList() : Collections.singletonList(entry.getValue());
 	}

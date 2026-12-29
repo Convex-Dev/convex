@@ -18,11 +18,11 @@ public interface ISingleIndex<K extends ACell,V extends ACell> extends IIndex<K,
 	}
 
 	@Override
-	Iterable<V> lookup(K key);
+	Iterable<V> getMatches(K key);
 
 	@Override
-	default Iterable<V> lookupKeys(K[] keys) {
-		return lookup(singleKey(keys));
+	default Iterable<V> getMatchesForKeys(K[] keys) {
+		return getMatches(singleKey(keys));
 	}
 
 	@Override
