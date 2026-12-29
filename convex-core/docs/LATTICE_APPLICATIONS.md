@@ -396,6 +396,60 @@ merges rows. The tree component supplies no incoming merge rule. Syncing a
 fork that changed on both sides raises a conflict. See the
 [composition and rollback tests](../src/test/java/convex/lattice/BTreeComponentTest.java).
 
+### Sequences of child components
+
+Use a sequence when a child's place is its zero-based position. A project
+extending `AMapComponent` with `ACell` values can expose tasks whose stored
+state is an `AString`. Each call to `get(i)` binds a fresh `Task` to the
+project's current editing view.
+
+```java
+public VectorComponent<AString,Task> tasks() {
+    return new VectorComponent<>(entry(TASKS), Task::new);
+}
+```
+
+Callers can edit a single task or complete the whole collection atomically.
+
+```java
+var tasks = project.tasks();
+long i = tasks.append(TODO);
+tasks.get(i).complete();
+tasks.execute(draft -> draft.forEach(Task::complete));
+```
+
+`VectorComponent` grows by `append`, which returns the position assigned by
+the atomic edit. `ListComponent` grows by `prepend`. Both expose `insert`,
+`remove`, `clear`, `getValue` and `setValue` for direct access to the stored
+elements. Growth can initialise missing storage under a lazy map entry.
+Opening a child creates nothing. Until its position exists, the child's
+cursor reads as absent and refuses writes. A stored nil occupies a position.
+
+Insertion and removal can change which task a retained child edits. An
+iterator captures the initial size and visits live positions. Iterate
+`tasks.snapshot()` for a consistent read. Use a transaction for several
+edits that must commit together, including an append and initial edits to
+its child. If the sequence is still absent, transact on its parent.
+Use a keyed collection when identity must survive reordering.
+
+To restrict edits, extend `AVectorComponent` or `AListComponent`. Both
+inherit `ASequenceComponent<V,S,C>`, where `V` is the stored element type,
+`S` the sequence and `C` the child component. A domain can expose only
+its own way of adding tasks.
+
+```java
+class Tasks extends AVectorComponent<AString,Task> {
+    Tasks(AForkableCursor<AVector<AString>> cursor) { super(cursor); }
+    @Override public Task get(long i) { return new Task(entry(i)); }
+    public long addTask() { return append(TODO); }
+}
+```
+
+For a mixed vector, extend `AVectorComponent<ACell,ALatticeComponent<?>>`
+and select the child type by position in `get`. The domain supplies any
+external paths and merge rules. Concurrent edits on both sides of a fork
+conflict by default. See the [sequence examples and tests](../src/test/java/convex/lattice/SequenceComponentTest.java).
+
 ### Migrating component access from 0.8.20
 
 Recompile applications and their adapters together. A caller compiled against
