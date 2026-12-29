@@ -16,12 +16,12 @@ import org.apache.calcite.jdbc.Driver;
 import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.runtime.Hook;
-import org.apache.calcite.schema.SchemaPlus;
 
 import convex.core.store.AStore;
 import convex.core.util.Shutdown;
 import convex.db.ConvexDB;
 import convex.db.calcite.ConvexSchema;
+import convex.db.calcite.CatalogRoot;
 import convex.db.calcite.IndexDdl;
 import convex.db.calcite.DatabaseWriter;
 import convex.db.calcite.ConvexPrepare;
@@ -33,6 +33,7 @@ import convex.db.calcite.rules.ConvexEnumerableAggregateRule;
 import convex.db.calcite.rules.ConvexEnumerableJoinRule;
 import convex.db.lattice.RowLWW;
 import convex.db.lattice.DatabaseView;
+import convex.db.lattice.SchemaCatalog;
 import convex.db.lattice.SQLDatabase;
 import convex.db.lattice.DatabaseComponent;
 import convex.db.calcite.TableDdl;
@@ -236,6 +237,17 @@ public class ConvexDriver extends Driver {
 		return connectView(name, db, db, db, db);
 	}
 
+	/** Open an entire schema catalogue, initially resolving unqualified names in PUBLIC. */
+	public static Connection connect(SchemaCatalog database) throws SQLException {
+		return connect("PUBLIC", database);
+	}
+
+	/** Select a default schema without narrowing the transaction to that schema. */
+	public static Connection connect(String name, SchemaCatalog database) throws SQLException {
+		return new ConvexDriver().open(null, IdentifierPolicy.UPPER, database.isReadOnly(), null,
+				new CatalogRoot(database), name);
+	}
+
 	/** Independent grants for statements, index DDL and table DDL. */
 	public static Connection connectView(String name, DatabaseView view, DatabaseWriter writer, IndexDdl indexes,
 			TableDdl tables) throws SQLException {
@@ -262,6 +274,11 @@ public class ConvexDriver extends Driver {
 
 	private Connection open(ConvexSchema schema, IdentifierPolicy identifiers, boolean readOnly, Runnable save)
 			throws SQLException {
+		return open(schema, identifiers, readOnly, save, null, schema.getName());
+	}
+
+	private Connection open(ConvexSchema schema, IdentifierPolicy identifiers, boolean readOnly, Runnable save,
+			CatalogRoot catalog, String name) throws SQLException {
 		// Calcite reads only the properties set here, from a URL with no parameters:
 		// its plugin properties name classes to load, so none comes from a caller
 		Properties props = new Properties();
@@ -278,7 +295,7 @@ public class ConvexDriver extends Driver {
 		Opening opening = new Opening(save, readOnly);
 		CONNECTING.set(opening);
 		try {
-			conn = super.connect(PREFIX, props);
+			conn = catalog == null ? super.connect(PREFIX, props) : ConvexMeta.openCatalog(this, props, catalog);
 		} finally {
 			CONNECTING.remove();
 		}
@@ -286,9 +303,7 @@ public class ConvexDriver extends Driver {
 
 		// Set up ConvexSchema
 		if (conn instanceof CalciteConnection calciteConn) {
-			String name = schema.getName();
-			SchemaPlus rootSchema = calciteConn.getRootSchema();
-			rootSchema.add(name, schema);
+			if (schema != null) calciteConn.getRootSchema().add(name, schema);
 			calciteConn.setSchema(name);
 		}
 		// Align Avatica's connection properties with ConvexMeta's initial live view.

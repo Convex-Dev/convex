@@ -184,6 +184,7 @@ public class ConvexRules {
 	private static boolean needsCalcite(RexNode expression) {
 		if (expression instanceof RexFieldAccess) return true;
 		if (!(expression instanceof RexCall call)) return false;
+		if (call.getOperator() == convex.db.calcite.CurrentSchema.OPERATOR) return true;
 		if (call.getType().getSqlTypeName() == SqlTypeName.DATE) return true;
 		for (RexNode operand : call.getOperands()) {
 			if (needsCalcite(operand)) return true;

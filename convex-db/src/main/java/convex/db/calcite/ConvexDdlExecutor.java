@@ -22,6 +22,9 @@ import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlUtil;
 import org.apache.calcite.sql.ddl.SqlColumnDeclaration;
 import org.apache.calcite.sql.ddl.SqlCreateTable;
+import org.apache.calcite.sql.ddl.SqlCreateSchema;
+import org.apache.calcite.sql.ddl.SqlDropSchema;
+import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.ddl.SqlDropObject;
 import org.apache.calcite.sql.parser.SqlAbstractParserImpl;
 import org.apache.calcite.sql.parser.SqlParserImplFactory;
@@ -57,6 +60,34 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 		};
 
 	protected ConvexDdlExecutor() {}
+
+	public void execute(SqlCreateSchema create, CalcitePrepare.Context context) {
+		if (create.getReplace()) throw unsupported("CREATE OR REPLACE SCHEMA");
+		schemaDdl(context, create.name, true, create.ifNotExists);
+	}
+
+	public void execute(SqlDropSchema drop, CalcitePrepare.Context context) {
+		if (((SqlLiteral) drop.operand(0)).booleanValue()) throw unsupported("DROP FOREIGN SCHEMA");
+		schemaDdl(context, drop.name, false, drop.ifExists);
+	}
+
+	private static void schemaDdl(CalcitePrepare.Context context, SqlIdentifier name, boolean create, boolean conditional) {
+		var root = context.getMutableRootSchema();
+		if (!(root.schema instanceof CatalogRoot catalog)) throw unsupported("Schema DDL requires a schema catalogue");
+		if (!name.isSimple()) throw unsupported("Nested schemas");
+		try {
+			if (catalog.isReadOnly()) throw new SQLException("Database is read-only", "25006");
+			String key = name.getSimple();
+			var existing = root.getSubSchema(key, true);
+			if (existing != null && (!(existing.schema instanceof ConvexSchema mount) || mount.catalog() != catalog.current())) {
+				throw new SQLException("Schema belongs to another mount: " + key, "42501");
+			}
+			if (create) catalog.current().createSchema(key, conditional);
+			else catalog.current().dropSchema(key, conditional);
+		} catch (SQLException e) {
+			throw new IllegalStateException(e);
+		}
+	}
 
 	/** Resolve logical names only. The mounted provider controls the catalogue and edits. */
 	public void execute(IndexSqlParser.Statement statement, CalcitePrepare.Context context) {
@@ -135,7 +166,10 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 
 		for (SqlNode node : create.columnList) {
 			if (node instanceof SqlColumnDeclaration col) {
-				if (ddl != null && col.expression != null) throw unsupported("Column expressions");
+				if (col.expression != null) throw unsupported("Column expressions");
+				if (ddl == null && !columns.isEmpty() && Boolean.FALSE.equals(col.dataType.getNullable())) {
+					throw unsupported("NOT NULL outside the primary key");
+				}
 				RelDataType relType = col.dataType.deriveType(validator, true);
 				var type = ConvexColumnType.fromRelDataType(relType);
 				columns.add(new TableDdl.Column(col.name.getSimple(), type, !Boolean.FALSE.equals(col.dataType.getNullable())));
@@ -145,7 +179,7 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 			} else if (node instanceof SqlKeyConstraint constraint && node.getKind() == SqlKind.PRIMARY_KEY) {
 				if (primary != null) throw new IllegalStateException(new SQLException("Multiple primary keys", "42P16"));
 				primary = constraint.operand(1);
-			} else if (ddl != null) {
+			} else {
 				throw unsupported("Table constraint " + node.getKind());
 			}
 		}

@@ -66,6 +66,13 @@ public final class PointQueryPlans {
 		mount = null;
 	}
 
+	// A catalogue resolves fresh adapters. The name and current root together
+	// identify the mount. Execution still checks the table binding on each read.
+	private boolean sameMount(ConvexSchema current) {
+		return mount == current || (mount != null && current.catalog() != null
+				&& mount.catalog() == current.catalog() && mount.getName().equals(current.getName()));
+	}
+
 	// The driver prepares JDBC queries with Object[].class. Do not share
 	// signatures with other element types or across different schema mounts.
 	@SuppressWarnings("unchecked")
@@ -80,7 +87,7 @@ public final class PointQueryPlans {
 		var template = new Key(parsed.template, maxRows);
 		CalciteSignature<T> plan;
 		synchronized (this) {
-			if (mount != current) {
+			if (!sameMount(current)) {
 				clear();
 				mount = current;
 			}
@@ -99,7 +106,7 @@ public final class PointQueryPlans {
 			plan = prepare.apply(template.sql);
 			if (plan.parameters.size() != 1 || plan.parameters.getFirst().parameterType != java.sql.Types.BIGINT) return null;
 			synchronized (this) {
-				if (mount == current) {
+				if (sameMount(current)) {
 					plans.put(template, plan);
 					if (plans.size() > CAPACITY) plans.pollFirstEntry();
 				}

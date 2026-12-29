@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.apache.calcite.DataContext;
 import org.apache.calcite.adapter.java.JavaTypeFactory;
 import org.apache.calcite.jdbc.CalciteConnection;
+import org.apache.calcite.jdbc.ConvexMeta;
 import org.apache.calcite.linq4j.QueryProvider;
 import org.apache.calcite.schema.Schema;
 import org.apache.calcite.schema.SchemaFactory;
@@ -15,6 +16,7 @@ import org.apache.calcite.schema.SchemaPlus;
 
 import convex.db.ConvexDB;
 import convex.db.lattice.DatabaseView;
+import convex.db.lattice.SchemaCatalog;
 import convex.db.lattice.SQLDatabase;
 
 /**
@@ -57,6 +59,7 @@ public class ConvexSchemaFactory implements SchemaFactory {
 	/** Shared by all scans in one query, even across separate enumerable branches. */
 	static final class QueryContext implements DelegatingContext {
 		private final DataContext source;
+		private final SchemaCatalog catalog;
 		private final Map<String, ConvexSchema> schemas = new ConcurrentHashMap<>();
 		// Aliases of one application view share a read. Separate providers
 		// may be value-equal while granting different access.
@@ -64,7 +67,12 @@ public class ConvexSchemaFactory implements SchemaFactory {
 		Map<String, Object> internal = Map.of();
 		boolean canReplan;
 
-		QueryContext(DataContext source) { this.source = source; }
+		QueryContext(DataContext source) { this(source, null); }
+		QueryContext(DataContext source, SchemaCatalog statement) {
+			this.source = source;
+			var directory = ConvexMeta.catalog(source);
+			catalog = statement != null ? statement : directory != null ? directory.current().snapshot() : null;
+		}
 		@Override public DataContext source() { return source; }
 		@Override public Object get(String name) {
 			return internal.containsKey(name) ? internal.get(name) : source.get(name);
@@ -72,6 +80,11 @@ public class ConvexSchemaFactory implements SchemaFactory {
 
 		ConvexSchema snapshot(String name) {
 			return schemas.computeIfAbsent(name, key -> {
+				if (catalog != null && !ConvexMeta.explicitMount(root(source), key)) {
+					var pinned = ConvexSchema.mount(catalog, key, true);
+					if (pinned == null) throw new StalePlanException(key);
+					return pinned;
+				}
 				ConvexSchema mount = executingSchema(source, key);
 				SQLDatabase db = mount.getDatabase();
 				if (db != null) return new ConvexSchema(db.snapshot(), key);
@@ -116,12 +129,19 @@ public class ConvexSchemaFactory implements SchemaFactory {
 		return context instanceof QueryContext query ? query.snapshot(schemaName) : executingSchema(context, schemaName);
 	}
 
-	private static ConvexSchema executingSchema(DataContext context, String schemaName) {
+	private static SchemaPlus root(DataContext context) {
 		// A prepared signature's root schema is a planning snapshot. The query
 		// provider is the executing connection, whose schema follows BEGIN/COMMIT.
-		SchemaPlus root = context.getQueryProvider() instanceof CalciteConnection connection
+		return context.getQueryProvider() instanceof CalciteConnection connection
 				? connection.getRootSchema() : context.getRootSchema();
+	}
+
+	private static ConvexSchema executingSchema(DataContext context, String schemaName) {
+		SchemaPlus root = root(context);
 		SchemaPlus schema=(root==null) ? null : root.getSubSchema(schemaName);
+		if (schema == null && ConvexMeta.catalog(context) != null) {
+			throw new StalePlanException(schemaName);
+		}
 		ConvexSchema convexSchema=(schema==null) ? null : schema.unwrap(ConvexSchema.class);
 		if (convexSchema==null) {
 			throw new IllegalStateException(

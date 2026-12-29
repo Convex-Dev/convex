@@ -125,7 +125,7 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 		RelOptCluster cluster = createCluster(planner, new RexBuilder(typeFactory));
 		return new ConvexPreparingStmt(this, context, catalogReader, typeFactory,
 				context.getRootSchema(), prefer, cluster, resultConvention,
-				createConvertletTable());
+				CurrentSchema.wrap(createConvertletTable()));
 	}
 
 	private static final class ConvexPreparingStmt extends CalcitePreparingStmt {

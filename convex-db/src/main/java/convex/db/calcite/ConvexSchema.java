@@ -12,6 +12,7 @@ import org.apache.calcite.schema.impl.AbstractSchema;
 
 import convex.db.calcite.pgcatalog.PgCatalogSchema;
 import convex.db.lattice.DatabaseView;
+import convex.db.lattice.SchemaCatalog;
 import convex.db.lattice.SQLDatabase;
 import convex.db.lattice.SQLSchema;
 import convex.db.lattice.TableView;
@@ -23,6 +24,7 @@ import convex.db.lattice.TableView;
 public class ConvexSchema extends AbstractSchema {
 
 	private final SQLDatabase database;
+	private final SchemaCatalog catalog;
 	private final DatabaseView view;
 	private final DatabaseWriter writer;
 	private final IndexDdl indexDdl;
@@ -37,6 +39,7 @@ public class ConvexSchema extends AbstractSchema {
 	 */
 	public ConvexSchema(SQLDatabase database, String name) {
 		this.database = database;
+		this.catalog = null;
 		this.view = database.tables();
 		this.writer = null;
 		this.indexDdl = null;
@@ -61,7 +64,13 @@ public class ConvexSchema extends AbstractSchema {
 
 	/** A table DDL grant is independent of both writes and index DDL. */
 	public ConvexSchema(DatabaseView view, DatabaseWriter writer, IndexDdl indexDdl, TableDdl tableDdl, String name) {
+		this(view, writer, indexDdl, tableDdl, name, null);
+	}
+
+	private ConvexSchema(DatabaseView view, DatabaseWriter writer, IndexDdl indexDdl, TableDdl tableDdl, String name,
+			SchemaCatalog catalog) {
 		this.database = null;
+		this.catalog = catalog;
 		this.view = Objects.requireNonNull(view);
 		boolean readOnly = view instanceof DatabaseView.Forkable db && db.isReadOnly();
 		this.writer = readOnly ? null : writer;
@@ -69,6 +78,15 @@ public class ConvexSchema extends AbstractSchema {
 		this.tableDdl = readOnly ? null : tableDdl;
 		this.name = Objects.requireNonNull(name);
 	}
+
+	static ConvexSchema mount(SchemaCatalog catalog, String name, boolean readOnly) {
+		var mount = catalog.mount(name);
+		if (mount == null) return null;
+		if (readOnly || catalog.isReadOnly()) return new ConvexSchema(mount.view(), null, null, null, name, catalog);
+		return new ConvexSchema(mount.view(), mount.writer(), mount.indexes(), mount.tables(), name, catalog);
+	}
+
+	public SchemaCatalog catalog() { return catalog; }
 
 	TableDdl tableDdl() { return tableDdl; }
 
@@ -136,6 +154,16 @@ public class ConvexSchema extends AbstractSchema {
 					draft -> evaluate.apply(new ConvexSchema(draft, name)));
 		}
 		if (writer == null) throw new SQLException("Database binding is read-only", "25006");
+		if (catalog != null) {
+			return catalog.statement(draft -> {
+				var target = draft.mount(name);
+				if (target == null) throw new StalePlanException(table);
+				if (target.writer() == null) throw new SQLException("Schema is read-only", "25006");
+				var read = mount(draft.snapshot(), name, true);
+				read.getConvexTable(table).boundTable(binding);
+				return target.writer().apply(table, binding, evaluate.apply(read));
+			});
+		}
 		if (writer == view && writer instanceof DatabaseWriter.Transactional transactional) {
 			return transactional.executeStatement(table, binding, draft -> evaluate.apply(new ConvexSchema(draft, name)));
 		}

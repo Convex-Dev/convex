@@ -203,7 +203,7 @@ public class ConvexTable extends AbstractQueryableTable
 			return schema.write(tableName, definition, target -> {
 				target.getConvexTable(tableName).boundTable(definition);
 				// The target uses its draft. Other standard mounts each get one read snapshot.
-				var local = new ConvexSchemaFactory.StatementContext(new ConvexSchemaFactory.QueryContext(context), target);
+				var local = new ConvexSchemaFactory.StatementContext(new ConvexSchemaFactory.QueryContext(context, target.catalog()), target);
 				return changes(operation, targetColumns, definition, input.apply(local));
 			});
 		} catch (SQLException e) {

@@ -260,6 +260,31 @@ Standalone `EXISTS` and `NOT EXISTS` on a single table with simple comparisons
 can test range emptiness or use `TableView.anyRow`. The B-tree stops at the
 first qualifying row. Calcite handles correlated subqueries and joins.
 
+## Schema catalogue
+
+[`MultiSchemaDatabase`](../src/main/java/convex/db/lattice/MultiSchemaDatabase.java)
+is a lattice component over a persistent hash map from schema names to
+`DatabaseComponent` values. Its root is a standard CAD3 value. Bind it to an
+application cursor with `new MultiSchemaDatabase(cursor, providers)`. The
+constructor leaves storage untouched. The standalone `create(providers)`
+factory supplies an initial `PUBLIC` schema. Reopen the root with the same
+table providers. The application controls retention and durability.
+
+`db.schema(name)` returns a live component or null. Within `db.execute(draft -> ...)`,
+use `draft.schema(name)` for every schema involved in the decision. A fork
+publishes to its immediate parent only. An application can also pass a fork
+to [JDBC](JDBC.md#multiple-schemas) and decide when to sync it.
+
+An alternative database can implement
+[`SchemaCatalog`](../src/main/java/convex/db/lattice/SchemaCatalog.java).
+Its snapshot must capture the namespace and every mounted view together.
+Each mount supplies a `DatabaseView` and independent optional grants for
+row writes, index DDL and table DDL. A writable implementation supplies
+fork and sync, performs statement writes on a private draft, and authorises
+changes against that draft. Each DDL provider must update its catalogue
+atomically. The default interface grants reads only. Applications already
+coordinating their own transaction can continue to mount a single view.
+
 ## Pluggable table catalogue
 
 `DatabaseComponent` in `convex.db.lattice` is an experimental database

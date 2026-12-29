@@ -3,12 +3,14 @@ package org.apache.calcite.jdbc;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import java.util.Properties;
 
 import org.apache.calcite.DataContext;
 import org.apache.calcite.avatica.AvaticaConnection;
 import org.apache.calcite.schema.SchemaPlus;
 
 import convex.db.calcite.ConvexSchema;
+import convex.db.calcite.CatalogRoot;
 import convex.db.calcite.PointQueryPlans;
 import convex.lattice.MergeConflictException;
 
@@ -40,6 +42,27 @@ public class ConvexMeta extends CalciteMetaImpl {
 
 	private final CalciteConnectionImpl calciteConnection;
 	private final PointQueryPlans pointQueries = new PointQueryPlans();
+	private CatalogRoot catalog;
+
+	/** Supply the connection's dynamic root through Calcite's package-private driver API. */
+	public static CalciteConnection openCatalog(Driver driver, Properties properties, CatalogRoot catalog) {
+		var root = CalciteSchema.createRootSchema(true, false, "", catalog);
+		var connection = (CalciteConnectionImpl) driver.connect(root, null, properties);
+		((ConvexMeta) connection.meta()).catalog = catalog;
+		connection.init();
+		return connection;
+	}
+
+	/** Only schemas from the directory share its snapshot. An explicit mount takes precedence in Calcite. */
+	public static boolean explicitMount(SchemaPlus root, String name) {
+		return CalciteSchema.from(root).subSchemaMap.containsKey(name, true);
+	}
+
+	public static CatalogRoot catalog(DataContext context) {
+		if (context.getQueryProvider() instanceof CalciteConnectionImpl connection
+				&& connection.meta() instanceof ConvexMeta meta) return meta.catalog;
+		return null;
+	}
 
 	/** Accept the parsed SELECT already checked at the JDBC boundary. */
 	public PointQueryPlans pointQueries() { return pointQueries; }
@@ -101,14 +124,15 @@ public class ConvexMeta extends CalciteMetaImpl {
 	/** Syncs fork to parent and saves, then starts a new fork if still in manual-commit mode. */
 	@Override
 	public void commit(ConnectionHandle ch) {
-		if (txSchema != null && !readOnly) publish();
-		if (originalSchema != null) beginTransaction(originalSchema);
+		if (inTransaction() && !readOnly) publish();
+		if (inTransaction()) beginTransaction(originalSchema);
 		save();
 	}
 
 	private void publish() {
 		try {
-			txSchema.commitTransaction();
+			if (catalog != null) catalog.current().sync();
+			else txSchema.commitTransaction();
 		} catch (MergeConflictException conflict) {
 			throw new RuntimeException(new java.sql.SQLTransactionRollbackException("Concurrent database edit", "40001", conflict));
 		}
@@ -138,7 +162,7 @@ public class ConvexMeta extends CalciteMetaImpl {
 	/** Discards fork, then starts a new fork if still in manual-commit mode. */
 	@Override
 	public void rollback(ConnectionHandle ch) {
-		if (originalSchema != null) beginTransaction(originalSchema);
+		if (inTransaction()) beginTransaction(originalSchema);
 	}
 
 	@Override
@@ -154,10 +178,12 @@ public class ConvexMeta extends CalciteMetaImpl {
 			throw new RuntimeException(new SQLException("Database binding is permanently read-only", "25006"));
 		}
 		if (requestedReadOnly != null && requestedReadOnly != readOnly) {
-			if (txSchema != null) {
+			if (inTransaction()) {
 				throw new RuntimeException(new SQLException("Cannot change read-only mode during a transaction", "25001"));
 			}
-			if (requestedReadOnly) {
+			if (catalog != null) {
+				catalog.setReadOnly(requestedReadOnly);
+			} else if (requestedReadOnly) {
 				ConvexSchema schema = selectedDatabase();
 				if (schema != null) {
 					String name = schema.getName();
@@ -172,7 +198,7 @@ public class ConvexMeta extends CalciteMetaImpl {
 		}
 		// Missing properties are null, not requests to reset the connection defaults.
 		Boolean requestedAutoCommit = connProps.isAutoCommit();
-		boolean autoCommit = txSchema == null;
+		boolean autoCommit = !inTransaction();
 		if (requestedAutoCommit != null && requestedAutoCommit != autoCommit) {
 			if (!requestedAutoCommit) {
 				beginTransaction(selectedDatabase());
@@ -203,19 +229,29 @@ public class ConvexMeta extends CalciteMetaImpl {
 	public static void checkWriteTarget(DataContext context, ConvexSchema target) {
 		if (context.getQueryProvider() instanceof CalciteConnectionImpl connection
 				&& connection.meta() instanceof ConvexMeta meta
-				&& meta.txSchema != null && meta.txSchema != target) {
+				&& meta.inTransaction() && (meta.catalog == null ? meta.txSchema != target
+						: target.catalog() != meta.catalog.current())) {
 			throw new RuntimeException(new SQLException("Write outside the active JDBC transaction", "25000"));
 		}
 	}
 
+	private boolean inTransaction() {
+		return catalog == null ? txSchema != null : catalog.inTransaction();
+	}
+
 	/** The active fork owns the transaction even when a query selects a different schema. */
 	private int transactionIsolation() {
-		return txSchema != null || selectedDatabase() != null
+		return catalog != null || txSchema != null || selectedDatabase() != null
 				? Connection.TRANSACTION_REPEATABLE_READ : Connection.TRANSACTION_NONE;
 	}
 
 	/** Only entry into manual mode selects a database. Commit and rollback renew the same one. */
 	private void beginTransaction(ConvexSchema owner) {
+		if (catalog != null) {
+			pointQueries.clear();
+			catalog.begin(readOnly);
+			return;
+		}
 		if (owner == null) throw new RuntimeException(new SQLFeatureNotSupportedException(
 				"JDBC transactions require a forkable database as the selected schema", "0A000"));
 		ConvexSchema draft = owner.transaction(readOnly);
@@ -227,6 +263,11 @@ public class ConvexMeta extends CalciteMetaImpl {
 
 	/** Restores the original schema and discards the fork. */
 	private void endTransaction() {
+		if (catalog != null) {
+			pointQueries.clear();
+			catalog.end();
+			return;
+		}
 		if (txSchema == null) return;
 		pointQueries.clear();
 

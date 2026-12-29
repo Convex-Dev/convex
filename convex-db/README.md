@@ -112,6 +112,8 @@ For an application-owned database with a shared snapshot across tables,
 see [Pluggable table catalogue](docs/LATTICE-DB-ARCHITECTURE.md#pluggable-table-catalogue).
 It provides a B-tree default with composite primary keys, accepts additional
 table formats and supports [JDBC catalogue transactions](docs/JDBC.md#table-ddl-and-catalogue-transactions).
+Use [`MultiSchemaDatabase`](docs/JDBC.md#multiple-schemas) for several named
+schemas sharing a snapshot, transaction and persistent root.
 
 Use `ConvexDriver.connectSnapshot("SHOP", db)` for a read-only connection
 that sees the same catalogue across queries. Pass a retained `db.snapshot()`
@@ -126,6 +128,7 @@ Convex DB supports standard SQL via Apache Calcite:
 - **DDL**: `CREATE TABLE`, `DROP TABLE` on standard tables and custom schemas with
   a table DDL grant. Custom schemas can grant
   [`CREATE [UNIQUE] INDEX` and `DROP INDEX`](docs/JDBC.md#index-ddl-on-custom-schemas) independently of row writes.
+  A multi-schema database also supports `CREATE SCHEMA` and `DROP SCHEMA`.
 - **DML**: `INSERT`, `UPDATE`, `DELETE`
 - **Queries**: `SELECT`, `WHERE`, `ORDER BY`, `LIMIT`, `OFFSET`
 - **Joins**: `INNER JOIN`, `LEFT JOIN`, `RIGHT JOIN`, `FULL OUTER JOIN`, `CROSS JOIN`

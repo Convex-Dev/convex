@@ -163,6 +163,45 @@ current draft.
 [DatabaseWriterTest](../src/test/java/convex/db/calcite/DatabaseWriterTest.java)
 demonstrates both failures and an explicit retry with a composite-key table.
 
+### Multiple schemas
+
+`MultiSchemaDatabase.create()` starts with an empty `PUBLIC` schema. Each
+schema is a [table catalogue](LATTICE-DB-ARCHITECTURE.md#pluggable-table-catalogue)
+with its own table and index names. For example, these two tables and their
+rows commit together.
+
+```java
+var db = MultiSchemaDatabase.create();
+try (var c = ConvexDriver.connect(db); var s = c.createStatement()) {
+    c.setAutoCommit(false);
+    s.execute("CREATE SCHEMA audit");
+    s.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, label VARCHAR(32))");
+    s.execute("CREATE TABLE audit.items (id INTEGER PRIMARY KEY, label VARCHAR(32))");
+    s.executeUpdate("INSERT INTO items VALUES (1, 'red')");
+    s.executeUpdate("INSERT INTO audit.items SELECT * FROM public.items");
+    c.commit();
+}
+```
+
+Use `ConvexDriver.connect("AUDIT", db)` or `c.setSchema("AUDIT")` to choose
+the default schema. Unquoted SQL names fold to upper case. Pass the stored
+spelling to JDBC. `SELECT CURRENT_SCHEMA` reads the session setting on
+execution. Qualify a table with its schema to use another namespace.
+`CREATE SCHEMA [IF NOT EXISTS]` creates an empty schema. `DROP SCHEMA [IF EXISTS]`
+requires an empty schema and reports `2BP01` if it contains tables.
+
+Every SELECT captures one root for all schemas. A write such as
+`INSERT INTO audit.items SELECT * FROM public.items` reads from the same
+draft that receives its changes. In manual mode, switching schemas leaves
+the transaction in place. A competing commit to the root can cause
+`40001` even if it touched a different schema. Roll back and repeat the
+whole decision. For a fixed read-only connection, pass `db.snapshot()`.
+
+This is an opt-in embedded JDBC API. Existing JDBC URLs and single-schema
+connections keep their storage formats. Independently mounted views outside
+the catalogue have separate read scopes and cannot receive writes in its
+manual transaction.
+
 ### Table DDL and catalogue transactions
 
 Use `ConvexDriver.connect(name, db)` for full access to a writable
@@ -188,7 +227,9 @@ Key columns must be non-null and have an SQL order supported by the provider
 (integer, character, boolean, binary, date or timestamp). The provider
 rejects non-key `NOT NULL`, column expressions and other table constraints
 with `0A000`. Use `CREATE UNIQUE INDEX` for additional uniqueness constraints.
-Standard CAD 039 tables retain their first-column key.
+Standard CAD 039 tables retain their first-column key. They reject unsupported
+constraints and column expressions with `0A000`, including a non-key
+`NOT NULL` or a table-level `UNIQUE` constraint.
 
 For narrower access, use `connectView(name, view, writer, indexes, tables)`
 or `new ConvexSchema(view, writer, indexes, tables, name)`. A null argument
@@ -531,7 +572,8 @@ reads within that mount see the same version, even if a writer commits
 between scans. Reusing a prepared query takes a fresh snapshot on each
 execution. Aliases of the same custom `DatabaseView` object share the result
 of `forQuery()`. Separate views have independent snapshots unless the
-application binds them to a common snapshot or draft.
+application binds them to a common snapshot or draft, as in a
+[multi-schema database](#multiple-schemas).
 
 Within a manual transaction, reads of that database see its starting snapshot
 plus the transaction's own edits, including DDL. On the standard database, concurrent writers can make
