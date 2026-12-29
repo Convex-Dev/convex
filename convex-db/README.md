@@ -524,7 +524,52 @@ convex.db.psql        - PostgreSQL wire protocol server
 
 ## Examples
 
-See the test classes for more examples:
+### Concurrent readers and writers
+
+[ConcurrentReadsDemo](src/test/java/convex/db/sql/ConcurrentReadsDemo.java)
+shows how to share one in-memory B-tree database across JDBC connections.
+Each of 16 readers reuses two prepared queries against 50,000 rows. About
+80% of reads fetch one record by primary key. The rest fetch ten records
+in order using a secondary index. Two writers each target 200 updates per
+second, including maintenance of a second index on the changing column.
+
+Run the demo from the repository root. The first command installs the
+local snapshots needed by the second. In PowerShell use `.\mvnw.cmd`
+in place of `./mvnw`.
+
+```bash
+./mvnw -B -pl convex-db -am -DskipTests install
+./mvnw -B -pl convex-db test-compile org.codehaus.mojo:exec-maven-plugin:3.6.3:java '-Dexec.classpathScope=test' '-Dexec.mainClass=convex.db.sql.ConcurrentReadsDemo'
+```
+
+After warm-up, two read-only periods bracket two mixed periods. Compare
+their throughput and latency percentiles in microseconds. Each update
+increments two adjacent rows in one statement. Every page checks that the
+pairs agree, and the final sum must account for every committed update.
+The demo runs manually, outside the normal test suite.
+
+Append options to the second command to change the workload.
+
+| Option | Default | Meaning |
+|---|---:|---|
+| `-Ddemo.readers` | 16 | Concurrent reader connections |
+| `-Ddemo.writers` | 2 | Concurrent writer connections |
+| `-Ddemo.readRate` | 0 | Target reads per second per reader, zero for continuous reads |
+| `-Ddemo.writeRate` | 200 | Target updates per second per writer |
+| `-Ddemo.warmup` | 5 | Warm-up seconds |
+| `-Ddemo.seconds` | 5 | Seconds per measured period |
+
+For a paced workload of 16,000 reads and 400 updates per second, append
+`'-Ddemo.readRate=1000'`. Latency includes JDBC execution and consuming
+the result, excluding the wait for the next request.
+
+To compare with PostgreSQL, set `CONVEX_DEMO_PG_URL` to the JDBC URL of a
+scratch database, supply `PGUSER` and `PGPASSWORD` if needed, and append
+`'-Ddemo.postgres=true'`. The demo creates a uniquely named unlogged
+table, then drops it on exit. The PostgreSQL timings include the client
+round trip. Convex runs in process. Neither mode measures durable writes.
+
+### Other examples
 
 - `SQLDatabaseTest` - Database and replication
 - `ConvexDriverTest` - JDBC usage
