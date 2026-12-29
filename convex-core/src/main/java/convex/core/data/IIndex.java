@@ -40,7 +40,15 @@ public interface IIndex<K extends ACell,V extends ACell> {
 	 * @return Matching values, empty for a missing key
 	 * @throws IllegalArgumentException if the key length is unsupported
 	 */
-	Iterable<V> getMatchesForKeys(K[] keys);
+	Iterable<V> getMatchesForKeys(ASequence<? extends K> keys);
+
+	/**
+	 * Array form of {@link #getMatchesForKeys(ASequence)}. The default
+	 * copies the components into a vector so lazy results remain valid.
+	 */
+	default Iterable<V> getMatchesForKeys(K[] keys) {
+		return getMatchesForKeys(Vectors.<K>create(keys));
+	}
 
 	/**
 	 * Looks up a single key without constructing an array.
@@ -57,6 +65,11 @@ public interface IIndex<K extends ACell,V extends ACell> {
 	/** Visits the matches of {@link #getMatches(ACell)}. */
 	default void forEachMatch(K key, Consumer<? super V> visitor) {
 		getMatches(key).forEach(visitor);
+	}
+
+	/** Visits the matches of {@link #getMatchesForKeys(ASequence)}. */
+	default void forEachMatchKeys(ASequence<? extends K> keys, Consumer<? super V> visitor) {
+		getMatchesForKeys(keys).forEach(visitor);
 	}
 
 	/** Visits the matches of {@link #getMatchesForKeys(ACell[])}. */

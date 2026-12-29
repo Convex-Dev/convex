@@ -28,11 +28,16 @@ class IIndexTest {
 		var matches=Arrays.asList(expected);
 		assertIterableEquals(matches,index.getMatches(keys[0]));
 		assertIterableEquals(matches,index.getMatchesForKeys(keys));
+		AVector<K> vector=Vectors.create(keys);
+		assertIterableEquals(matches,index.getMatchesForKeys(vector));
 		var visited=new ArrayList<ACell>();
 		index.forEachMatch(keys[0],visited::add);
 		assertEquals(matches,visited);
 		visited.clear();
 		index.forEachMatchKeys(keys,visited::add);
+		assertEquals(matches,visited);
+		visited.clear();
+		index.forEachMatchKeys(vector,visited::add);
 		assertEquals(matches,visited);
 	}
 
@@ -58,6 +63,15 @@ class IIndexTest {
 	}
 
 	@Test
+	void vectorKeyOrComponents() {
+		AVector<CVMLong> key=Vectors.of(1L);
+		AMap<ACell,ACell> map=Maps.of(key,"vector",CVMLong.ONE,"number");
+		assertIterableEquals(Vectors.of("vector"),map.getMatches(key));
+		assertIterableEquals(Vectors.of("number"),map.getMatchesForKeys(key));
+		assertIterableEquals(Vectors.of("vector"),map.getMatchesForKeys(Lists.of(key)));
+	}
+
+	@Test
 	void multipleMatches() {
 		AMap<CVMLong,AVector<ACell>> groups=Maps.create(CVMLong.ONE,Vectors.of(1L,null,1L));
 		ISingleIndex<CVMLong,ACell> index=key -> groups.getOrDefault(key,Vectors.empty());
@@ -65,6 +79,8 @@ class IIndexTest {
 		checkSingle(index,new CVMLong[] {CVMLong.ZERO});
 		assertThrows(IllegalArgumentException.class,()->index.getMatchesForKeys(new CVMLong[0]));
 		assertThrows(IllegalArgumentException.class,()->index.forEachMatchKeys(new CVMLong[2],v -> {}));
+		assertThrows(IllegalArgumentException.class,()->index.getMatchesForKeys(Vectors.empty()));
+		assertThrows(IllegalArgumentException.class,()->index.forEachMatchKeys(Lists.of(1L,2L),v -> {}));
 		var failure=new IllegalStateException();
 		assertSame(failure,assertThrows(IllegalStateException.class,
 				()->index.forEachMatch(CVMLong.ONE,v -> { throw failure; })));
@@ -78,16 +94,20 @@ class IIndexTest {
 		IIndex<ACell,CVMLong> index=new IIndex<>() {
 			@Override public int getArity() { return 2; }
 
-			@Override public Iterable<CVMLong> getMatchesForKeys(ACell[] keys) {
-				if (!hasArity(keys.length)) throw new IllegalArgumentException();
-				return groups.getOrDefault(Vectors.create(keys),Vectors.empty());
+			@Override public Iterable<CVMLong> getMatchesForKeys(ASequence<? extends ACell> keys) {
+				if (keys.count()!=getArity()) throw new IllegalArgumentException();
+				return groups.getOrDefault(keys.toVector(),Vectors.empty());
 			}
 		};
 		ACell[] keys=key.toCellArray();
 		assertFalse(index.hasArity(1));
 		assertTrue(index.hasArity(2));
 		assertThrows(IllegalArgumentException.class,()->index.getMatchesForKeys(new ACell[1]));
+		assertIterableEquals(values,index.getMatchesForKeys(key));
 		var visited=new ArrayList<CVMLong>();
+		index.forEachMatchKeys(Lists.of("team",1L),visited::add);
+		assertIterableEquals(values,visited);
+		visited.clear();
 		index.forEachMatchKeys(keys,visited::add);
 		assertIterableEquals(values,visited);
 		var matches=index.getMatchesForKeys(keys);

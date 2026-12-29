@@ -67,10 +67,15 @@ for (CVMLong id : members.getMatches(Strings.create("blue"))) {
 }
 ```
 
-Use `ISingleIndex` for one key component. Use `IIndex` directly for composite
-keys, implementing `getArity()` and `getMatchesForKeys(keys)`. Both support array
-lookups and synchronous visits with `forEachMatchKeys(keys, visitor)`.
-You can reuse the array after the call, even when iteration is lazy.
+Use `ISingleIndex` for one key component. For composite keys, implement
+`IIndex.getArity()` and `getMatchesForKeys(ASequence<? extends K> keys)`.
+Both `getMatchesForKeys` and `forEachMatchKeys` accept a CVM vector, list
+or Java array. `getMatches(vector)` treats the vector as one key, while
+`getMatchesForKeys(vector)` uses its elements as key components.
+
+You can reuse a key array after the call, even when iteration is lazy.
+The default array lookup copies the components into a vector. Single-key
+and segmented indexes read arrays and sequences directly.
 
 `getArity()` counts the components of a complete key. By default
 `hasArity(n)` accepts only that count. For a shorter key, check

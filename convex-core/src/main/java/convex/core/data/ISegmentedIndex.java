@@ -35,9 +35,28 @@ public interface ISegmentedIndex<K extends ACell,V extends ACell> extends IIndex
 	Iterable<V> getMatches(K key);
 
 	@Override
+	default Iterable<V> getMatchesForKeys(ASequence<? extends K> keys) {
+		long n=keys.count();
+		if (n==0) return getAllMatches();
+		IIndex<K,V> index=lastIndex(n,keys,null);
+		return index==null ? Collections.emptyList() : index.getMatches(keys.get(n-1));
+	}
+
+	@Override
+	default void forEachMatchKeys(ASequence<? extends K> keys, Consumer<? super V> visitor) {
+		long n=keys.count();
+		if (n==0) {
+			getAllMatches().forEach(visitor);
+			return;
+		}
+		IIndex<K,V> index=lastIndex(n,keys,null);
+		if (index!=null) index.forEachMatch(keys.get(n-1),visitor);
+	}
+
+	@Override
 	default Iterable<V> getMatchesForKeys(K[] keys) {
 		if (keys.length==0) return getAllMatches();
-		IIndex<K,V> index=lastIndex(keys);
+		IIndex<K,V> index=lastIndex(keys.length,null,keys);
 		return index==null ? Collections.emptyList() : index.getMatches(keys[keys.length-1]);
 	}
 
@@ -47,20 +66,20 @@ public interface ISegmentedIndex<K extends ACell,V extends ACell> extends IIndex
 			getAllMatches().forEach(visitor);
 			return;
 		}
-		IIndex<K,V> index=lastIndex(keys);
+		IIndex<K,V> index=lastIndex(keys.length,null,keys);
 		if (index!=null) index.forEachMatch(keys[keys.length-1],visitor);
 	}
 
-	// Leave the last component for the scalar operation. No suffix arrays,
-	// and the leaf's function arities never change the complete key length.
-	private IIndex<K,V> lastIndex(K[] keys) {
-		if (keys.length>getArity()) throw new IllegalArgumentException("Too many key components");
+	// Read directly from the supplied sequence or array. Leave the last
+	// component for the scalar operation, irrespective of any function defaults.
+	private IIndex<K,V> lastIndex(long n, ASequence<? extends K> sequence, K[] array) {
+		if (n>getArity()) throw new IllegalArgumentException("Too many key components");
 		IIndex<K,V> index=this;
-		for (int i=0;i<keys.length-1;i++) {
+		for (int i=0;i<n-1;i++) {
 			if (!(index instanceof ISegmentedIndex<K,V> segment)) {
 				throw new IllegalStateException("Expected a segmented sub-index");
 			}
-			index=segment.getSubIndex(keys[i]);
+			index=segment.getSubIndex(array==null ? sequence.get(i) : array[i]);
 			if (index==null) return null;
 		}
 		return index;

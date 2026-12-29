@@ -52,6 +52,14 @@ class SegmentedIndexTest {
 		var visited=new ArrayList<ACell>();
 		INDEX.forEachMatchKeys(keys,visited::add);
 		var matches=INDEX.getMatchesForKeys(keys);
+		var vector=Vectors.create(keys);
+		var list=Lists.create(Arrays.asList(keys));
+		for (ASequence<ACell> sequence:java.util.List.of(vector,list)) {
+			assertIterableEquals(visited,INDEX.getMatchesForKeys(sequence));
+			var fromSequence=new ArrayList<ACell>();
+			INDEX.forEachMatchKeys(sequence,fromSequence::add);
+			assertEquals(visited,fromSequence);
+		}
 		Arrays.fill(keys,null);
 		assertIterableEquals(visited,matches);
 		// Segment order is unspecified. Compare as a multiset, including nil.
@@ -83,5 +91,7 @@ class SegmentedIndexTest {
 		assertFalse(INDEX.hasArity(4));
 		assertThrows(IllegalArgumentException.class,()->INDEX.getMatchesForKeys(new ACell[] {A,B,A,B}));
 		assertThrows(IllegalArgumentException.class,()->INDEX.forEachMatchKeys(new ACell[4],v -> {}));
+		assertThrows(IllegalArgumentException.class,()->INDEX.getMatchesForKeys(Vectors.of(A,B,A,B)));
+		assertThrows(IllegalArgumentException.class,()->INDEX.forEachMatchKeys(Lists.of(A,B,A,B),v -> {}));
 	}
 }

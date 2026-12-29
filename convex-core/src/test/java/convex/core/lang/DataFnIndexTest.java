@@ -38,6 +38,7 @@ class DataFnIndexTest extends ACVMTest {
 		assertIterableEquals(expected,fn.getMatches(key));
 		ACell[] args={key};
 		assertIterableEquals(expected,fn.getMatchesForKeys(args));
+		assertIterableEquals(expected,fn.getMatchesForKeys(Vectors.create(args)));
 		var visited=new ArrayList<ACell>();
 		fn.forEachMatch(key,visited::add);
 		assertIterableEquals(expected,visited);
