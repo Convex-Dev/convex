@@ -49,6 +49,34 @@ ctx = ctx.eval(Reader.read("(+ 1 2 3)"));
 ACell result = ctx.getResult();  // Returns 6
 ```
 
+### Looking up matches
+
+`IIndex<K,V>` looks up zero or more values by a complete key. Both key
+components and values are CVM cells. Maps (including `Index` and records),
+sequences and sets already implement it through `IAssociative`.
+
+```java
+IIndex<AString,CVMLong> scores = Maps.create(Strings.create("Ada"), CVMLong.ONE);
+scores.forEachMatch(Strings.create("Ada"), System.out::println);
+
+// A single key can also match several values.
+AMap<AString,AVector<CVMLong>> teams = Maps.create(Strings.create("blue"), Vectors.of(1L, 3L));
+ISingleIndex<AString,CVMLong> members = team -> teams.getOrDefault(team, Vectors.empty());
+for (CVMLong id : members.lookup(Strings.create("blue"))) {
+    System.out.println(id);
+}
+```
+
+Use `ISingleIndex` for one key component. Use `IIndex` directly for composite
+keys, implementing `getArity()` and `lookupKeys(keys)`. Both support array
+lookups and synchronous visits with `forEachMatchKeys(keys, visitor)`.
+Pass exactly the declared number of components. You can reuse the array
+after the call, even when iteration is lazy.
+
+Each structure keeps its own key semantics, including [Index key aliases](https://docs.convex.world/docs/cad/encoding).
+A missing key yields no matches. A stored nil yields one Java `null`.
+For sets, membership yields one `true` and absence yields no matches.
+
 ### Visiting map differences
 
 `AMap.visitDifferences` compares two hash maps or two indexes. Supply a third

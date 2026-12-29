@@ -2,11 +2,13 @@ package convex.core.data;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
@@ -246,6 +248,19 @@ public abstract class AMap<K extends ACell, V extends ACell> extends ADataStruct
 	 * @return The map entry, or null if the key is not found
 	 */
 	public abstract MapEntry<K, V> getEntry(ACell k);
+
+	// One entry lookup distinguishes a missing key from a stored nil.
+	@Override
+	public Iterable<V> lookup(K key) {
+		MapEntry<K,V> entry=getEntry(key);
+		return (entry==null) ? Collections.emptyList() : Collections.singletonList(entry.getValue());
+	}
+
+	@Override
+	public void forEachMatch(K key, Consumer<? super V> visitor) {
+		MapEntry<K,V> entry=getEntry(key);
+		if (entry!=null) visitor.accept(entry.getValue());
+	}
 	
 	/**
 	 * Gets the Value in this map for the given key
