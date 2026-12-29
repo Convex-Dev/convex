@@ -279,7 +279,7 @@ public class ConvexDriver extends Driver {
 		conn.setAutoCommit(true);
 		conn.setReadOnly(readOnly);
 
-		return JdbcErrors.wrap(conn, opening.meta::writeAttempted);
+		return JdbcErrors.wrap(conn, opening.meta);
 	}
 
 	// ========== URL Parsing ==========

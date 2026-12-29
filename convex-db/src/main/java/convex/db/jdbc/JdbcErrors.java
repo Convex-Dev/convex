@@ -19,6 +19,7 @@ import java.util.IdentityHashMap;
 import java.util.Set;
 
 import org.apache.calcite.jdbc.CalciteConnection;
+import org.apache.calcite.jdbc.ConvexMeta;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlWith;
@@ -28,6 +29,7 @@ import org.apache.calcite.sql.validate.SqlValidatorException;
 
 import convex.db.calcite.ConvexDdlExecutor;
 import convex.db.calcite.ConvexSqlValidation;
+import convex.db.calcite.StalePlanException;
 import convex.db.lattice.InvalidRowException;
 import convex.lattice.cursor.ReadOnlyCursorException;
 
@@ -35,19 +37,19 @@ import convex.lattice.cursor.ReadOnlyCursorException;
 final class JdbcErrors {
 	private JdbcErrors() {}
 
-	static Connection wrap(Connection connection, Runnable writeAttempted) {
+	static Connection wrap(Connection connection, ConvexMeta meta) {
 		var config = ((CalciteConnection) connection).config();
 		SqlParser.Config parser = SqlParser.config().withParserFactory(ConvexDdlExecutor.PARSER_FACTORY)
 				.withQuotedCasing(config.quotedCasing()).withUnquotedCasing(config.unquotedCasing())
 				.withQuoting(config.quoting()).withConformance(config.conformance())
 				.withCaseSensitive(config.caseSensitive());
-		return (Connection) wrap(connection, CalciteConnection.class, null, null, parser, null, writeAttempted);
+		return (Connection) wrap(connection, CalciteConnection.class, null, null, parser, null, meta);
 	}
 
 	private static Object wrap(Object target, Class<?> type, Connection connection, Statement statement,
-			SqlParser.Config parser, Boolean query, Runnable writeAttempted) {
+			SqlParser.Config parser, Boolean query, ConvexMeta meta) {
 		return Proxy.newProxyInstance(JdbcErrors.class.getClassLoader(), new Class<?>[] {type},
-				new Boundary(target, connection, statement, parser, query, writeAttempted));
+				new Boundary(target, connection, statement, parser, query, meta));
 	}
 
 	private static final class Boundary implements java.lang.reflect.InvocationHandler {
@@ -59,16 +61,16 @@ final class JdbcErrors {
 		private final SqlParser.Config parser;
 		private final Boolean preparedQuery;
 		private boolean batchWrites;
-		private final Runnable writeAttempted;
+		private final ConvexMeta meta;
 
 		Boundary(Object target, Connection connection, Statement statement, SqlParser.Config parser, Boolean query,
-				Runnable writeAttempted) {
+				ConvexMeta meta) {
 			this.target = target;
 			this.connection = connection;
 			this.statement = statement;
 			this.parser = parser;
 			this.preparedQuery = query;
-			this.writeAttempted = writeAttempted;
+			this.meta = meta;
 		}
 
 		@Override
@@ -103,9 +105,12 @@ final class JdbcErrors {
 				boolean batch = name.equals("executeBatch") || name.equals("executeLargeBatch");
 				boolean execute = name.startsWith("execute");
 				boolean add = name.equals("addBatch");
+				boolean pointQuery = false;
 				if ((prepare || execute || add) && !batch) {
 					if (args != null && args.length > 0 && args[0] instanceof String sql) {
-						query = isQuery(SqlParser.create(sql, parser).parseStmt());
+						SqlNode node = SqlParser.create(sql, parser).parseStmt();
+						query = isQuery(node);
+						if (execute && query) pointQuery = meta.pointQueries().parsed(sql, node);
 					}
 					if (Boolean.FALSE.equals(query)) {
 						if (owner.isReadOnly()) throw new SQLException("Cannot execute a write on a read-only database connection", "25006");
@@ -116,22 +121,31 @@ final class JdbcErrors {
 					throw new BatchUpdateException("Cannot execute writes on a read-only database connection", "25006", new int[0]);
 				}
 				// DDL may run during preparation, and a failing write may already have effects.
-				if ((prepare || execute) && (batch ? batchWrites : Boolean.FALSE.equals(query))) writeAttempted.run();
-				Object value = method.invoke(target, args);
+				if ((prepare || execute) && (batch ? batchWrites : Boolean.FALSE.equals(query))) meta.writeAttempted();
+				Object value;
+				try {
+					value = method.invoke(target, args);
+				} catch (InvocationTargetException failure) {
+					// An ad hoc SELECT has not exposed rows or metadata yet. Retry
+					// once from the original SQL, never a prepared statement or write.
+					if (!pointQuery || !stale(failure.getCause())) throw failure;
+					meta.pointQueries().clear();
+					value = method.invoke(target, args);
+				}
 				if (add && Boolean.FALSE.equals(query)) batchWrites = true;
 				if (batch || name.equals("clearBatch")) batchWrites = false;
 				Class<?> resultType = method.getReturnType();
 				// AvaticaPreparedStatement also implements ParameterMetaData and returns
 				// itself for that API: wrap by the declared return type, not incidental interfaces.
-				if (resultType == PreparedStatement.class) return wrap(value, PreparedStatement.class, owner, null, parser, query, writeAttempted);
-				if (resultType == Statement.class) return wrap(value, Statement.class, owner, null, parser, null, writeAttempted);
-				if (resultType == DatabaseMetaData.class) return wrap(value, DatabaseMetaData.class, owner, null, parser, null, writeAttempted);
-				if (resultType == ParameterMetaData.class) return wrap(value, ParameterMetaData.class, owner, null, parser, null, writeAttempted);
+				if (resultType == PreparedStatement.class) return wrap(value, PreparedStatement.class, owner, null, parser, query, meta);
+				if (resultType == Statement.class) return wrap(value, Statement.class, owner, null, parser, null, meta);
+				if (resultType == DatabaseMetaData.class) return wrap(value, DatabaseMetaData.class, owner, null, parser, null, meta);
+				if (resultType == ParameterMetaData.class) return wrap(value, ParameterMetaData.class, owner, null, parser, null, meta);
 				if (resultType == ResultSet.class && value instanceof ResultSet r) {
 					if (r != lastResult) {
 						lastResult = r;
 						lastWrappedResult = (ResultSet) wrap(r, ResultSet.class, owner,
-								proxy instanceof Statement s ? s : statement, parser, null, writeAttempted);
+								proxy instanceof Statement s ? s : statement, parser, null, meta);
 					}
 					return lastWrappedResult;
 				}
@@ -148,6 +162,14 @@ final class JdbcErrors {
 				throw failure;
 			}
 		}
+	}
+
+	private static boolean stale(Throwable failure) {
+		Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+		for (Throwable cause = failure; cause != null && seen.add(cause); cause = cause.getCause()) {
+			if (cause instanceof StalePlanException) return true;
+		}
+		return false;
 	}
 
 	private static boolean isQuery(SqlNode node) {

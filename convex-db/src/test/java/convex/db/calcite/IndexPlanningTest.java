@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
+import org.apache.calcite.runtime.Hook;
 import org.junit.jupiter.api.Test;
 
 import convex.core.data.ACell;
@@ -157,6 +158,33 @@ class IndexPlanningTest {
 			prices(query.executeQuery(), 12);
 			assertEquals(1, provider.openings);
 			assertEquals(2, provider.attempts);
+			assertEquals(1, provider.scans);
+		}
+	}
+
+	@Test void directProviderEstimateNeverTruncatesResultsOrBypassesRecheck() throws Exception {
+		var provider = new Provider() {
+			@Override public List<AccessPath> accessPaths(Map<Integer, ACell> literals, Set<Integer> parameters) {
+				return List.of(new AccessPath("probe", 1, 3));
+			}
+			@Override public boolean tryCandidates(String path, Map<Integer, ACell> values, Consumer<AVector<ACell>> action) {
+				if (!super.tryCandidates(path, values, action)) return false;
+				action.accept(Vectors.of(3, "red", 15));
+				return true;
+			}
+			@Override public void forEachRow(Consumer<AVector<ACell>> action) {
+				super.forEachRow(action);
+				action.accept(Vectors.of(3, "red", 15));
+			}
+		};
+		try (var c = ConvexDriver.connectView("SHOP", provider);
+				var hook = Hook.PROGRAM.addThread((Object ignored) -> { fail("Expected a direct probe"); });
+				var p = c.prepareStatement("SELECT price FROM items WHERE label = ?")) {
+			p.setString(1, "red");
+			prices(p.executeQuery(), 9, 15);
+			assertEquals("probe", provider.selected);
+			provider.available = false;
+			prices(p.executeQuery(), 9, 15);
 			assertEquals(1, provider.scans);
 		}
 	}

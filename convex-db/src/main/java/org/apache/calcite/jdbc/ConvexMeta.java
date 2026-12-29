@@ -9,6 +9,7 @@ import org.apache.calcite.avatica.AvaticaConnection;
 import org.apache.calcite.schema.SchemaPlus;
 
 import convex.db.calcite.ConvexSchema;
+import convex.db.calcite.PointQueryPlans;
 import convex.lattice.MergeConflictException;
 
 /**
@@ -38,6 +39,17 @@ import convex.lattice.MergeConflictException;
 public class ConvexMeta extends CalciteMetaImpl {
 
 	private final CalciteConnectionImpl calciteConnection;
+	private final PointQueryPlans pointQueries = new PointQueryPlans();
+
+	/** Accept the parsed SELECT already checked at the JDBC boundary. */
+	public PointQueryPlans pointQueries() { return pointQueries; }
+
+	/** The executing connection owns compiled point queries, even for a shared database. */
+	public static PointQueryPlans pointQueries(DataContext context) {
+		if (context.getQueryProvider() instanceof CalciteConnectionImpl connection
+				&& connection.meta() instanceof ConvexMeta meta) return meta.pointQueries;
+		return null;
+	}
 
 	/** Saves published state durably, or null for an in-memory database. */
 	private final Runnable durability;
@@ -105,6 +117,7 @@ public class ConvexMeta extends CalciteMetaImpl {
 	/** Saves published state, excluding any open transaction, before closing. */
 	@Override
 	public void closeConnection(ConnectionHandle ch) {
+		pointQueries.clear();
 		try {
 			save();
 		} finally {
@@ -206,6 +219,7 @@ public class ConvexMeta extends CalciteMetaImpl {
 		if (owner == null) throw new RuntimeException(new SQLFeatureNotSupportedException(
 				"JDBC transactions require a forkable database as the selected schema", "0A000"));
 		ConvexSchema draft = owner.transaction(readOnly);
+		pointQueries.clear();
 		calciteConnection.getRootSchema().add(owner.getName(), draft);
 		originalSchema = owner;
 		txSchema = draft;
@@ -214,6 +228,7 @@ public class ConvexMeta extends CalciteMetaImpl {
 	/** Restores the original schema and discards the fork. */
 	private void endTransaction() {
 		if (txSchema == null) return;
+		pointQueries.clear();
 
 		// The caller may have selected another mounted schema during the transaction.
 		calciteConnection.getRootSchema().add(originalSchema.getName(), originalSchema);

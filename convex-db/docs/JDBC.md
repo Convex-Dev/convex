@@ -257,6 +257,24 @@ or a changed default schema uses a local scan with the required filter, sort
 and page. Writes, binding errors and other execution errors are never retried
 by this mechanism.
 
+### Simple key lookups
+
+Calcite validates SQL, resolves names and derives result types. For a simple
+equality lookup with one selective index path, Convex can construct the
+executable probe directly. More complex queries and competing alternatives
+go through Calcite's cost-based planner.
+
+For repeated ad hoc queries such as `SELECT label FROM items WHERE id = 42`,
+the connection can reuse a parameterised plan when only the integer primary
+key literal changes. Each execution reads the current transaction and checks
+the table binding. A binding failure before the result opens discards the
+cached plan and retries the original SQL once. This retry applies only to
+ad hoc reads. Explicit JDBC prepared statements keep their original result
+metadata and report binding changes to the caller.
+
+For hot queries, use a `PreparedStatement` and bind the key explicitly.
+This also avoids parsing SQL on each call.
+
 ## URL Format
 
 Follows standard JDBC conventions (H2, Derby, HSQLDB style):

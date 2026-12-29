@@ -123,6 +123,42 @@ class CatalogueJdbcTest {
 		}
 	}
 
+	@Test void pageCostsCountKeysRejectedByResidualPredicates() throws Exception {
+		var db = DatabaseComponent.create();
+		try (var c = ConvexDriver.connect("SHOP", db); var s = c.createStatement()) {
+			s.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, bucket INTEGER)");
+			db.edit("ITEMS", BTreeTableProvider.INSTANCE, table -> {
+				for (int i = 0; i < 2048; i++) table.insert(Vectors.of(i, i % 100));
+			});
+			s.execute("CREATE INDEX by_bucket ON items (bucket, id)");
+			String query = "SELECT id FROM items WHERE bucket = 42 AND id >= 330 ORDER BY id LIMIT 10 OFFSET 2";
+			try (var r = s.executeQuery("EXPLAIN PLAN FOR " + query)) {
+				assertTrue(r.next());
+				var plan = r.getString(1);
+				assertTrue(plan.contains("access=[BY_BUCKET]") && !plan.contains("Sort"), plan);
+			}
+			var view = (TableView.Scannable) db.getTableView("ITEMS");
+			var order = List.of(new TableView.Ordering(0, false, false));
+			var bounds = List.of(new TableView.Bound(0, true, true, null));
+			var paths = view.accessPaths(new TableView.Scan(Map.of(), Set.of(1), bounds, order, 12));
+			var primary = paths.stream().filter(p -> p.name().equals("PRIMARY")).findFirst().orElseThrow();
+			var secondary = paths.stream().filter(p -> p.name().equals("BY_BUCKET")).findFirst().orElseThrow();
+			assertEquals(12, secondary.rows());
+			assertTrue(primary.rows() > secondary.rows() && primary.cost() > secondary.cost(), paths.toString());
+			try (var p = c.prepareStatement(query.replace("42", "?").replace("330", "?"))) {
+				p.setInt(1, 42);
+				p.setInt(2, 330);
+				try (var r = p.executeQuery()) {
+					for (int i = 0; i < 10; i++) {
+						assertTrue(r.next());
+						assertEquals(542 + 100 * i, r.getInt(1));
+					}
+					assertFalse(r.next());
+				}
+			}
+		}
+	}
+
 	@Test void inlineKeyQuotedIdentifiersAndInvalidDeclarations() throws Exception {
 		var db = DatabaseComponent.create();
 		try (var c = ConvexDriver.connect("SHOP", db); var s = c.createStatement()) {

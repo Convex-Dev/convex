@@ -118,6 +118,11 @@ with a provider-local name, estimated candidate count and total work measured
 in rows scanned. Include the work to fetch the matching rows. The default
 returns no estimates and keeps the existing execution-time lookup.
 
+For a simple equality filter and column projection, a single inexpensive
+path with at most one estimated candidate can run directly after Calcite
+validation. The provider must still return all candidates and support a
+scan if that path disappears. An estimate never limits the result.
+
 ```sql
 EXPLAIN PLAN FOR SELECT id FROM items WHERE label = 'Red' AND price = 7
 ```
@@ -157,8 +162,10 @@ can still serve equality probes.
 At execution `tryScan` must visit every qualifying row once in the requested
 order, and may include extra candidates. The visitor rechecks the complete
 predicate, skips the offset and returns false once the page is full.
-`requestedRows` helps estimate cost. Stopping at that many candidates could
-leave the page short when the filter rejects some. If the path or order is unavailable
+`requestedRows` includes the offset. Estimate the number of keys visited to
+find that many matches, accounting for conditions outside the seek bounds.
+Stopping at that many candidates could leave the page short when the filter
+rejects some. If the path or order is unavailable
 on the execution snapshot, return false before the first visit.
 
 ## Pluggable table catalogue

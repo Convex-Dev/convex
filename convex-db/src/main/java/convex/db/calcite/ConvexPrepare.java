@@ -14,6 +14,7 @@ import org.apache.calcite.config.CalciteConnectionConfig;
 import org.apache.calcite.interpreter.BindableConvention;
 import org.apache.calcite.jdbc.CalcitePrepare;
 import org.apache.calcite.jdbc.CalciteSchema;
+import org.apache.calcite.jdbc.ConvexMeta;
 import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptCluster;
 import org.apache.calcite.plan.RelOptPlanner;
@@ -21,10 +22,13 @@ import org.apache.calcite.prepare.CalciteCatalogReader;
 import org.apache.calcite.prepare.CalcitePrepareImpl;
 import org.apache.calcite.prepare.CalciteSqlValidator;
 import org.apache.calcite.prepare.Prepare;
+import org.apache.calcite.rel.RelRoot;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.runtime.Bindable;
 import org.apache.calcite.runtime.CalciteContextException;
 import org.apache.calcite.runtime.Resources;
+import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlOperatorTable;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
@@ -32,6 +36,10 @@ import org.apache.calcite.sql.util.SqlOperatorTables;
 import org.apache.calcite.sql.validate.SqlValidator;
 import org.apache.calcite.sql.validate.SqlValidatorException;
 import org.apache.calcite.sql2rel.SqlRexConvertletTable;
+
+import convex.db.calcite.convention.ConvexRel;
+import convex.db.calcite.rel.ConvexIndexScan;
+import convex.db.calcite.rel.ConvexResultConverter;
 
 /**
  * Calcite prepare implementation for Convex DB that installs a validator
@@ -43,6 +51,19 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 	/** Bind a fresh read context on every execution, including reuse of a prepared plan. */
 	@Override
 	public <T> CalciteSignature<T> prepareSql(Context context, Query<T> query, Type elementType, long maxRowCount) {
+		String sql = query.sql;
+		if (elementType == Object[].class && sql != null && sql.indexOf('=') >= 0 && sql.indexOf('?') < 0) {
+			var cache = ConvexMeta.pointQueries(context.getDataContext());
+			if (cache != null) {
+				CalciteSignature<T> plan = cache.lookup(context, sql, maxRowCount,
+						template -> preparePlan(context, Query.of(template), elementType, maxRowCount));
+				if (plan != null) return plan;
+			}
+		}
+		return preparePlan(context, query, elementType, maxRowCount);
+	}
+
+	private <T> CalciteSignature<T> preparePlan(Context context, Query<T> query, Type elementType, long maxRowCount) {
 		CalciteSignature<T> plan = super.prepareSql(context, query, elementType, maxRowCount);
 		if (plan.statementType != Meta.StatementType.SELECT) return plan;
 		var current = new AtomicReference<>(plan);
@@ -104,6 +125,7 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 
 	private static final class ConvexPreparingStmt extends CalcitePreparingStmt {
 		private final CalcitePrepare.Context prepareContext;
+		private ConvexRel direct;
 
 		ConvexPreparingStmt(
 				CalcitePrepareImpl prepare,
@@ -118,6 +140,42 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 			super(prepare, context, catalogReader, typeFactory, schema, prefer,
 					cluster, resultConvention, convertletTable);
 			this.prepareContext = context;
+		}
+
+		@Override
+		protected RelRoot trimUnusedFields(RelRoot root) {
+			// A selective probe already reads complete rows. Trimming would
+			// only introduce a second projection below the key predicate.
+			if (root.kind == SqlKind.SELECT && root.isRefTrivial() && root.collation.getFieldCollations().isEmpty()) {
+				direct = ConvexIndexScan.direct(root.rel);
+				if (direct != null) return root.withRel(direct);
+			}
+			return super.trimUnusedFields(root);
+		}
+
+		@Override
+		protected RelRoot optimize(RelRoot root, List<Prepare.Materialization> materializations,
+				List<CalciteSchema.LatticeEntry> lattices) {
+			return root.rel == direct ? root : super.optimize(root, materializations, lattices);
+		}
+
+		// Calcite already performed validation, type inference and SQL-to-rel conversion.
+		// Bind the same native operators without generating and compiling Java for a probe.
+		@Override
+		protected Prepare.PreparedResult implement(RelRoot root) {
+			if (root.rel != direct) return super.implement(root);
+			var probe = direct;
+			var type = probe.getRowType();
+			return new Prepare.PreparedResultImpl(type, parameterRowType, fieldOrigins, List.of(), probe, null, false) {
+				@Override public String getCode() { throw new UnsupportedOperationException(); }
+				@Override public Type getElementType() { return Object[].class; }
+				@Override public Bindable<?> getBindable(Meta.CursorFactory cursorFactory) {
+					if (cursorFactory.style == Meta.Style.OBJECT) {
+						return (Bindable<Object>) ctx -> ConvexResultConverter.executeScalar(probe, ctx);
+					}
+					return (Bindable<Object[]>) ctx -> ConvexResultConverter.execute(probe, type.getFieldCount(), ctx);
+				}
+			};
 		}
 
 		@Override

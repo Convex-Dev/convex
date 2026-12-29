@@ -591,7 +591,23 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			return length;
 		}
 
-		private record Window(long start, long end, boolean reverse, double selectivity) {}
+		private record Window(long start, long end, boolean reverse, double selectivity,
+				int prefixLength, int usedBounds) {
+			AccessPath path(String name, Scan request, double depth, double perEntry) {
+				double entries = (end - start) * selectivity;
+				long requested = request.requestedRows();
+				if (requested >= entries) return new AccessPath(name, entries, 2 * depth + perEntry * entries);
+
+				// LIMIT counts matches, not visited keys. Predicates outside the
+				// seek window can reject entries before the page fills. Use the
+				// same estimates as unbound prefix/range terms, once per term.
+				int equalities = request.equalities().size() + request.parameters().size() - prefixLength;
+				int bounds = request.bounds().size() - usedBounds;
+				double fraction = Math.pow(0.15, equalities) * Math.pow(0.5, bounds);
+				double visits = requested == 0 ? 0 : Math.min(entries, requested / fraction);
+				return new AccessPath(name, visits, 2 * depth + perEntry * visits);
+			}
+		}
 
 		// A null secondary denotes the primary tree. Single-column primary
 		// keys stay scalar, including when reopening an original catalogue.
@@ -638,14 +654,16 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			if (!bounded && reverse == null && length == 0) return null;
 
 			var key = index == null ? primaryPrefix(values, known) : prefix(index.spec, known, values);
-			if (index == null && key.contains(null)) return new Window(0, 0, false, 0);
+			if (index == null && key.contains(null)) return new Window(0, 0, false, 0, 0, 0);
 			// Each endpoint already includes the equality prefix. Only seek
 			// the prefix itself on a side with no concrete range constraint.
 			long start = -1, end = -1;
 			double selectivity = Math.pow(0.15, length - known);
+			int usedBounds = 0;
 			if (bounded) {
 				for (var bound : request.bounds()) {
 					if (bound.column() != range.ordinal || !compatible(bound.column(), bound.value())) continue;
+					usedBounds++;
 					if (known < length || bound.value() == null) {
 						selectivity *= 0.5;
 						continue;
@@ -664,22 +682,17 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			}
 			if (start < 0) start = seek(index, key, false);
 			if (end < 0) end = seek(index, key, true);
-			return new Window(start, Math.max(start, end), Boolean.TRUE.equals(reverse), selectivity);
+			return new Window(start, Math.max(start, end), Boolean.TRUE.equals(reverse), selectivity, length, usedBounds);
 		}
 
 		@Override public List<AccessPath> accessPaths(Scan request) {
 			var result = new ArrayList<AccessPath>();
 			double depth = levels(getRowCount());
 			var primary = window(null, request);
-			if (primary != null) {
-				double rows = Math.min(request.requestedRows(), (primary.end - primary.start) * primary.selectivity);
-				result.add(new AccessPath(primaryPath(), rows, 2 * depth + rows));
-			}
+			if (primary != null) result.add(primary.path(primaryPath(), request, depth, 1));
 			for (var index : indexes.values()) {
 				var run = window(index, request);
-				if (run == null) continue;
-				double rows = Math.min(request.requestedRows(), (run.end - run.start) * run.selectivity);
-				result.add(new AccessPath(index.spec.name, rows, depth * (2 + rows)));
+				if (run != null) result.add(run.path(index.spec.name, request, depth, depth));
 			}
 			return result;
 		}

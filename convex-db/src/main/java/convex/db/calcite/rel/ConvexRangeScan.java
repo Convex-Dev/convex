@@ -124,7 +124,12 @@ public final class ConvexRangeScan extends TableScan implements ConvexRel {
 				List.copyOf(bounds), ordering, requested);
 	}
 
-	@Override public double estimateRowCount(RelMetadataQuery mq) { return path.rows(); }
+	@Override public double estimateRowCount(RelMetadataQuery mq) {
+		// The provider costs visited keys. Only the page feeds parent operators.
+		double rows = path.rows();
+		if (offset instanceof RexLiteral) rows = Math.max(0, rows - ConvexSort.limit(offset, null, 0));
+		return fetch instanceof RexLiteral ? Math.min(rows, ConvexSort.limit(fetch, null, Long.MAX_VALUE)) : rows;
+	}
 
 	@Override public RelOptCost computeSelfCost(RelOptPlanner planner, RelMetadataQuery mq) {
 		return planner.getCostFactory().makeCost(path.cost(), path.cost(), 0);
