@@ -127,19 +127,42 @@ value for each match. Numeric positions such as `Index.seek` are optional.
   `getSubIndex(first)` to range over the next component for a fixed prefix.
   The visitor receives the current component as a blob.
 
-For a custom order, `OrderedIndex.create` takes a read-only snapshot of
-a Java or Convex map. The same associations can have several orders.
+### Experimental persistent ordered trees
+
+`AOrderedTree<K,V>` adds immutable updates, lower-bound search and positional
+access to a unique, ordered single-key index. `BTree` implements it as a
+persistent B+ tree. `OrderedIndex.create` retains the read-only snapshot API
+and uses the same tree.
 
 ```java
 AMap<CVMLong,AString> names = Maps.of(1L, "Ada", 2L, "Grace", 3L, "Lin");
 var byId = java.util.Comparator.comparingLong(CVMLong::longValue);
-var descending = OrderedIndex.create(names, byId.reversed());
+var order = byId.reversed();
+var descending = BTree.create(names, order);
 // Visits 3 and 2, in that order.
 descending.forEachRange(CVMLong.create(3), CVMLong.ONE, (id, name) -> System.out.println(name));
+var edited = descending.assoc(CVMLong.create(4), Strings.create("Sam")).dissoc(CVMLong.ONE);
+long rank = edited.seek(CVMLong.create(3));  // 1
+var entry = edited.entryAt(rank);           // [3 "Lin"]
+var page = edited.slice(0, 2);               // first two entries in this order
+
+// Retain this root in application state. Reopen with the same ordering.
+AVector<ACell> root = edited.getData();
+BTree<CVMLong,AString> reopened = BTree.wrap(root, order);
 ```
 
-Use a stable comparator. Construction rejects two source keys that compare
-equal. The snapshot lives in Java and leaves the source and CVM encoding unchanged.
+Start from `BTree.empty(order)` or build from a map. Construction rejects
+source keys that compare equal. Updating such a key keeps the original key
+and replaces its value. `getEntry` distinguishes a stored nil from a missing
+key. `seek` returns the insertion position for a missing key, including
+`count()` beyond the last key. Slices use an exclusive end.
+
+The root uses ordinary [CAD3 cells](https://docs.convex.world/docs/cad/encoding).
+Keep the comparator definition with the application or schema. `wrap` assumes
+a trusted root and skips a full traversal. For incoming data, check the tree
+with `validate()` and enforce the application's key and value types before use.
+The experimental layout can change. Trees with identical entries can have
+different root hashes depending on edit history.
 
 ### Key semantics and data functions
 

@@ -1,0 +1,86 @@
+package convex.core.data;
+
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Objects;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+
+/**
+ * Persistent ordered tree with one association per comparator-equivalent key.
+ * The tree holds a stable comparator supplied by the application. Its stored
+ * data consists entirely of cells. Implementations may use different layouts.
+ *
+ * @param <K> Type of keys
+ * @param <V> Type of matching values
+ */
+public abstract class AOrderedTree<K extends ACell,V extends ACell>
+		implements IOrderedIndex<K,V>, ISingleIndex<K,V>, IUniqueIndex<K,V> {
+
+	private final Comparator<? super K> order;
+
+	protected AOrderedTree(Comparator<? super K> comparator) {
+		order=Objects.requireNonNull(comparator);
+	}
+
+	@Override
+	public final Comparator<? super K> comparator() {
+		return order;
+	}
+
+	/** Stored root. The owner must retain the ordering definition separately. */
+	public abstract ACell getData();
+
+	/** Number of associations. */
+	public abstract long count();
+
+	/** Stored entry, or null for a miss. */
+	public abstract MapEntry<K,V> getEntry(K key);
+
+	/** Entry at a zero-based position in key order. */
+	public abstract MapEntry<K,V> entryAt(long position);
+
+	/** Lower bound in 0..count(), including the insertion point for a missing key. */
+	public abstract long seek(K key);
+
+	/** Returns the updated tree. Replacing a value retains the original key. */
+	public abstract AOrderedTree<K,V> assoc(K key,V value);
+
+	/** Returns the tree without the specified key. */
+	public abstract AOrderedTree<K,V> dissoc(K key);
+
+	/** Returns the entries at positions [start,end), or null for invalid bounds. */
+	public abstract AOrderedTree<K,V> slice(long start,long end);
+
+	/** Value or null. Use getEntry to distinguish a stored nil from a miss. */
+	public V get(K key) {
+		var entry=getEntry(key);
+		return entry==null ? null : entry.getValue();
+	}
+
+	@Override
+	public Iterable<V> getMatches(K key) {
+		var entry=getEntry(key);
+		return entry==null ? Collections.emptyList() : Collections.singletonList(entry.getValue());
+	}
+
+	@Override
+	public void forEachMatch(K key, Consumer<? super V> visitor) {
+		var entry=getEntry(key);
+		if (entry!=null) visitor.accept(entry.getValue());
+	}
+
+	/** Visits all entries in key order. */
+	public void forEach(BiConsumer<? super K,? super V> visitor) {
+		visit(0,count(),visitor);
+	}
+
+	@Override
+	public void forEachRange(K lower, K upper, BiConsumer<? super K,? super V> visitor) {
+		if (order.compare(lower,upper)>0) throw new IllegalArgumentException("Reversed key range");
+		visit(seek(lower),seek(upper),visitor);
+	}
+
+	/** Visits a valid half-open positional range in key order. */
+	protected abstract void visit(long start,long end,BiConsumer<? super K,? super V> visitor);
+}

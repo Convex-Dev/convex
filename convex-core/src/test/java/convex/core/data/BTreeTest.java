@@ -1,0 +1,217 @@
+package convex.core.data;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Random;
+import java.util.TreeMap;
+
+import org.junit.jupiter.api.Test;
+
+import convex.core.cvm.CVMEncoder;
+import convex.core.data.prim.CVMLong;
+import convex.core.exceptions.MissingDataException;
+
+class BTreeTest {
+	private static final Comparator<CVMLong> ASC=Comparator.comparingLong(CVMLong::longValue);
+	private static CVMLong key(long n) { return CVMLong.create(n); }
+
+	private static BTree<CVMLong,CVMLong> build(int n) {
+		BTree<CVMLong,CVMLong> tree=BTree.empty(ASC);
+		for (int i=0;i<n;i++) tree=tree.assoc(key(i),key(i*2));
+		return tree;
+	}
+
+	private static void check(BTree<CVMLong,CVMLong> tree,TreeMap<CVMLong,CVMLong> expected) {
+		tree.validate();
+		assertEquals(expected.size(),tree.count());
+		var visited=new ArrayList<MapEntry<CVMLong,CVMLong>>();
+		tree.forEach((k,v)->visited.add(MapEntry.create(k,v)));
+		assertEquals(expected.size(),visited.size());
+		int i=0;
+		for (var e:expected.entrySet()) {
+			var k=e.getKey();
+			var entry=MapEntry.create(k,e.getValue());
+			assertEquals(entry,visited.get(i));
+			assertEquals(entry,tree.getEntry(k));
+			assertEquals(entry,tree.entryAt(i));
+			assertEquals(i++,tree.seek(k));
+		}
+	}
+
+	@Test void mixedUpdatesAgainstSortedMap() {
+		for (var order:Arrays.asList(ASC,ASC.reversed())) {
+			var ref=new TreeMap<CVMLong,CVMLong>(order);
+			BTree<CVMLong,CVMLong> tree=BTree.empty(order);
+			var random=new Random(6171);
+			for (int i=0;i<6000;i++) {
+				var k=key(random.nextInt(1800));
+				if (random.nextInt(3)==0) {
+					tree=tree.dissoc(k);
+					ref.remove(k);
+				} else {
+					var v=random.nextBoolean() ? key(i) : null;
+					tree=tree.assoc(k,v);
+					ref.put(k,v);
+				}
+				if (i%211==0) check(tree,ref);
+				var probe=key(random.nextInt(1900)-50);
+				assertEquals(ref.headMap(probe).size(),tree.seek(probe));
+				assertEquals(ref.containsKey(probe),tree.getEntry(probe)!=null);
+			}
+			check(tree,ref);
+			var keys=new ArrayList<>(ref.keySet());
+			Collections.shuffle(keys,random);
+			for (var k:keys) {
+				tree=tree.dissoc(k);
+				ref.remove(k);
+				if (ref.size()%101==0) check(tree,ref);
+			}
+			assertEquals(build(0).getData(),tree.getData());
+			assertSame(tree,tree.dissoc(key(1)));
+		}
+	}
+
+	@Test void positionalSlicesAndKeyRanges() {
+		int n=4101;
+		var tree=build(n);
+		tree.validate();
+		assertSame(tree,tree.slice(0,n));
+		assertNull(tree.slice(-1,0));
+		assertNull(tree.slice(1,0));
+		assertNull(tree.slice(1,n+1));
+		assertThrows(IndexOutOfBoundsException.class,()->tree.entryAt(-1));
+		assertThrows(IndexOutOfBoundsException.class,()->tree.entryAt(n));
+		var random=new Random(7708);
+		for (int t=0;t<350;t++) {
+			int start=random.nextInt(n+1);
+			int end=Math.min(n,start+random.nextInt(t%2==0 ? 36 : n+1));
+			var slice=tree.slice(start,end);
+			slice.validate();
+			assertEquals(end-start,slice.count());
+			var actual=new ArrayList<CVMLong>();
+			tree.forEachRange(key(start),key(end),(k,v)->actual.add(v));
+			assertEquals(slice.count(),actual.size());
+			for (int i=0;i<actual.size();i++) {
+				assertEquals(key(2L*(start+i)),actual.get(i));
+				assertEquals(key(start+i),slice.entryAt(i).getKey());
+			}
+			slice.assoc(key(end),key(-1)).dissoc(key(start)).validate();
+		}
+	}
+
+	@Test void appendOccupancyAndRootCollapse() {
+		var tree=build(10000);
+		tree.validate();
+		// The left neighbour shares an overflowing right leaf. At least 75%
+		// average occupancy after a long series of monotonic inserts.
+		assertTrue(leafCount(tree.getData())*12<=tree.count());
+		for (int i=0;i<10000;i++) {
+			int k=(i%2==0) ? i/2 : 9999-i/2;
+			tree=tree.dissoc(key(k));
+			if (i%317==0 || i>=9980) tree.validate();
+		}
+		assertEquals(0,tree.count());
+		assertEquals(2,tree.getData().count());
+	}
+
+	private static int leafCount(AVector<?> node) {
+		if (node.count()==2) return 1;
+		int n=0;
+		for (var child:(AVector<?>)node.get(2)) n+=leafCount((AVector<?>)child);
+		return n;
+	}
+
+	@Test void roundTripAndContinueEditing() throws Exception {
+		var tree=build(1500).assoc(key(44),null).dissoc(key(10));
+		Blob bytes=Format.encodeMultiCell(tree.getData(),true);
+		AVector<?> decoded=(AVector<?>)CVMEncoder.INSTANCE.decodeMultiCell(bytes);
+		decoded.validate();
+		BTree<CVMLong,CVMLong> reopened=BTree.wrap(decoded,ASC);
+		reopened.validate();
+		assertEquals(tree.getData().getHash(),reopened.getData().getHash());
+		assertEquals(43,reopened.seek(key(44)));
+		IIndexTest.checkSingle(reopened,new CVMLong[] {key(44)},(ACell)null);
+		IIndexTest.checkSingle(reopened,new CVMLong[] {key(10)});
+		var edited=reopened.assoc(key(1500),key(77)).dissoc(key(44));
+		edited.validate();
+		assertEquals(key(77),edited.get(key(1500)));
+		assertNull(edited.getEntry(key(44)));
+		assertNull(reopened.getEntry(key(1500)));
+		assertEquals(key(2998),reopened.get(key(1499)));
+	}
+
+	@Test void replacementPreservesOriginalKeyAndSharedBranches() {
+		var tree=build(1000);
+		var before=tree.getData();
+		var changed=tree.assoc(key(0),null);
+		var after=changed.getData();
+		assertSame(before.get(0),after.get(0));
+		assertSame(before.get(1),after.get(1));
+		var children=(AVector<?>)before.get(2);
+		var updated=(AVector<?>)after.get(2);
+		assertNotSame(children.get(0),updated.get(0));
+		assertSame(children.get(1),updated.get(1));
+		assertEquals(key(0),tree.get(key(0)));
+		assertNull(changed.get(key(0)));
+		assertSame(changed,changed.assoc(key(0),null));
+		assertSame(tree,tree.dissoc(key(-1)));
+
+		var order=Comparator.nullsFirst(Comparator.comparing(AString::toString,String.CASE_INSENSITIVE_ORDER));
+		BTree<AString,CVMLong> names=BTree.empty(order);
+		var first=Strings.create("Ada");
+		names=names.assoc(null,key(1)).assoc(first,key(2)).assoc(Strings.create("ADA"),key(3));
+		names.validate();
+		assertEquals(2,names.count());
+		assertSame(first,names.entryAt(1).getKey());
+		assertEquals(key(3),names.get(Strings.create("ada")));
+		assertEquals(key(1),names.get(null));
+	}
+
+	@Test void invalidLayoutsAndOrder() {
+		var root=build(25).getData();
+		assertThrows(IllegalArgumentException.class,()->BTree.wrap(root,ASC.reversed()).validate());
+		assertThrows(IllegalArgumentException.class,()->BTree.wrap(root.assoc(1,Vectors.of(8,25)),ASC).validate());
+		assertThrows(IllegalArgumentException.class,()->BTree.wrap(root.assoc(0,Vectors.of(0,99)),ASC).validate());
+		assertThrows(IllegalArgumentException.class,()->BTree.wrap(Vectors.of(Vectors.of(1,2),Vectors.of(1)),ASC).validate());
+		assertThrows(IllegalArgumentException.class,()->BTree.wrap(Vectors.of(0,1),ASC).validate());
+		assertThrows(IllegalArgumentException.class,()->BTree.wrap(Vectors.empty(),ASC));
+	}
+
+	@Test void routingAndUpdatesSkipUnrelatedChildren() {
+		var root=build(100).getData();
+		var children=(AVector<?>)root.get(2);
+		@SuppressWarnings("unchecked")
+		Ref<ACell>[] refs=new Ref[children.size()];
+		for (int i=0;i<refs.length;i++) {
+			ACell c=children.get(i);
+			refs[i]=i==0 ? Ref.get(c) : RefSoft.createForHash(c.getHash(),null);
+		}
+		BTree<CVMLong,CVMLong> tree=BTree.wrap(root.assoc(2,new VectorLeaf<>(refs)),ASC);
+		assertThrows(MissingDataException.class,()->tree.get(key(99)));
+		assertEquals(100,tree.count());
+		assertEquals(key(10),tree.entryAt(5).getValue());
+		assertEquals(6,tree.seek(key(6)));
+		assertEquals(101,tree.assoc(key(-1),key(3)).count());
+		assertEquals(99,tree.dissoc(key(1)).count());
+	}
+
+	@Test void splittingALeafDoesNotLoadItsValues() {
+		var root=build(16).getData();
+		@SuppressWarnings("unchecked")
+		Ref<ACell>[] refs=new Ref[16];
+		for (int i=0;i<refs.length;i++) {
+			refs[i]=RefSoft.createForHash(Blob.wrap(new byte[200+i]).getHash(),null);
+		}
+		BTree<CVMLong,ACell> tree=BTree.wrap(root.assoc(1,new VectorLeaf<>(refs)),ASC);
+		var split=tree.assoc(key(-1),key(7));
+		split.validate();
+		assertEquals(17,split.count());
+		assertEquals(key(7),split.get(key(-1)));
+		assertSame(refs[15],split.entryAt(16).getValueRef());
+		assertThrows(MissingDataException.class,()->split.get(key(15)));
+	}
+}

@@ -1,0 +1,433 @@
+package convex.core.data;
+
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Map;
+import java.util.function.BiConsumer;
+import java.util.function.IntFunction;
+
+import convex.core.data.prim.AInteger;
+import convex.core.data.prim.CVMLong;
+
+/**
+ * Experimental persistent B+ tree of ordinary CAD3 cells. The comparator
+ * belongs to the owner and must remain stable across updates and reopens.
+ * Equal contents may have different tree shapes after different edits.
+ *
+ * <p>Leaves are [keys values]. Branches are [minimum-keys exclusive-ends children].
+ * All columns have the same length, 8..16 except at the root. Separators
+ * are the actual first keys of the children. Ends are cumulative row counts
+ * local to this branch, so routing by rank never reads sibling subtrees.
+ *
+ * @param <K> Type of keys
+ * @param <V> Type of values
+ */
+public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K,V> {
+	private static final int MAX=16, MIN=8;
+	private static final AVector<ACell> EMPTY=Vectors.create(Vectors.empty(),Vectors.empty());
+	private final AVector<ACell> root;
+
+	private BTree(AVector<ACell> root,Comparator<? super K> comparator) {
+		super(comparator);
+		this.root=root;
+	}
+
+	/** Empty tree with the supplied order. */
+	public static <K extends ACell,V extends ACell> BTree<K,V> empty(Comparator<? super K> comparator) {
+		return new BTree<>(EMPTY,comparator);
+	}
+
+	/** Builds a tree, rejecting source keys that compare equal. */
+	public static <K extends ACell,V extends ACell> BTree<K,V> create(
+			Map<? extends K,? extends V> source, Comparator<? super K> comparator) {
+		BTree<K,V> tree=BTree.empty(comparator);
+		for (var e:source.entrySet()) {
+			BTree<K,V> next=tree.assoc(e.getKey(),e.getValue());
+			if (next.count()==tree.count()) throw new IllegalArgumentException("Duplicate key under index comparator");
+			tree=next;
+		}
+		return tree;
+	}
+
+	/**
+	 * Reopens a trusted root without walking it. Use the original comparator.
+	 * Call {@link #validate()} before using data from an untrusted source.
+	 */
+	@SuppressWarnings("unchecked")
+	public static <K extends ACell,V extends ACell> BTree<K,V> wrap(AVector<?> root,Comparator<? super K> comparator) {
+		if (root==null || (root.count()!=2 && root.count()!=3)) throw new IllegalArgumentException("Invalid tree root");
+		return new BTree<>((AVector<ACell>)root,comparator);
+	}
+
+	@Override public AVector<ACell> getData() { return root; }
+	@Override public long count() { return count(root); }
+
+	@SuppressWarnings("unchecked")
+	private static AVector<ACell> part(AVector<ACell> node,int i) {
+		return (AVector<ACell>)node.get(i);
+	}
+
+	private static boolean leaf(AVector<ACell> node) { return node.count()==2; }
+	private static int width(AVector<ACell> node) { return part(node,0).size(); }
+	private static AVector<ACell> child(AVector<ACell> node,int i) { return part(part(node,2),i); }
+
+	// Position of the gap before child i (including the gap after the last child).
+	private static long offset(AVector<ACell> node,int i) {
+		return i==0 ? 0 : ((AInteger)part(node,1).get(i-1)).longValue();
+	}
+
+	private static long count(AVector<ACell> node) {
+		if (leaf(node)) return width(node);
+		return offset(node,part(node,1).size());
+	}
+
+	@SuppressWarnings("unchecked")
+	private static <T extends ACell> T item(AVector<ACell> v,int i) {
+		return (T)v.get(i);
+	}
+
+	// Lower bound at a leaf, predecessor (clamped to the leftmost child) at a branch.
+	private int slot(AVector<ACell> node,K key) {
+		var keys=part(node,0);
+		int lo=0, hi=keys.size();
+		while (lo<hi) {
+			int mid=(lo+hi)>>>1;
+			int cmp=comparator().compare(item(keys,mid),key);
+			if (cmp==0) return mid;
+			if (cmp<0) lo=mid+1;
+			else hi=mid;
+		}
+		return leaf(node) ? lo : Math.max(0,lo-1);
+	}
+
+	private static int slotAt(AVector<ACell> node,long position) {
+		var ends=part(node,1);
+		int lo=0, hi=ends.size();
+		while (lo<hi) {
+			int mid=(lo+hi)>>>1;
+			if (((AInteger)ends.get(mid)).longValue()<=position) lo=mid+1;
+			else hi=mid;
+		}
+		return lo;
+	}
+
+	@Override
+	public long seek(K key) {
+		var node=root;
+		long rank=0;
+		while (!leaf(node)) {
+			int i=slot(node,key);
+			rank+=offset(node,i);
+			node=child(node,i);
+		}
+		return rank+slot(node,key);
+	}
+
+	@SuppressWarnings("unchecked")
+	private MapEntry<K,V> entry(AVector<ACell> node,int i) {
+		return MapEntry.fromRefs((Ref<K>)part(node,0).getElementRef(i),(Ref<V>)part(node,1).getElementRef(i));
+	}
+
+	@Override
+	public MapEntry<K,V> entryAt(long position) {
+		if (position<0 || position>=count()) throw new IndexOutOfBoundsException(position);
+		var node=root;
+		while (!leaf(node)) {
+			int i=slotAt(node,position);
+			position-=offset(node,i);
+			node=child(node,i);
+		}
+		return entry(node,(int)position);
+	}
+
+	@Override
+	public MapEntry<K,V> getEntry(K key) {
+		var node=root;
+		while (!leaf(node)) node=child(node,slot(node,key));
+		int i=slot(node,key);
+		return matches(node,i,key) ? entry(node,i) : null;
+	}
+
+	private boolean matches(AVector<ACell> node,int i,K key) {
+		return i<width(node) && comparator().compare(item(part(node,0),i),key)==0;
+	}
+
+	@Override
+	protected void visit(long start,long end,BiConsumer<? super K,? super V> visitor) {
+		if (start<end) visit(root,start,end,visitor);
+	}
+
+	private void visit(AVector<ACell> node,long start,long end,BiConsumer<? super K,? super V> visitor) {
+		if (leaf(node)) {
+			var keys=part(node,0);
+			var values=part(node,1);
+			for (int i=(int)start;i<end;i++) visitor.accept(item(keys,i),item(values,i));
+			return;
+		}
+		int i=slotAt(node,start);
+		long base=offset(node,i);
+		while (base<end) {
+			long next=offset(node,i+1);
+			visit(child(node,i),Math.max(0,start-base),Math.min(end,next)-base,visitor);
+			i++;
+			base=next;
+		}
+	}
+
+	// Copy references, never load the unaffected children or values. A temporary
+	// column can span two chunks during a split or a redistribution.
+	@SuppressWarnings({"unchecked","rawtypes"})
+	private static AVector<ACell> column(int size,IntFunction<Ref<ACell>> source) {
+		if (size==0) return Vectors.empty();
+		Ref<ACell>[] items=new Ref[size];
+		for (int i=0;i<size;i++) items[i]=source.apply(i);
+		if (size<=MAX) return new VectorLeaf<>(items);
+		AVector<ACell> prefix=new VectorLeaf<>(Arrays.copyOf(items,MAX));
+		var tail=Arrays.copyOfRange(items,MAX,size);
+		if (size==2*MAX) return prefix.appendChunk(new VectorLeaf<>(tail));
+		return new VectorLeaf<>(tail,prefix.getRef(),size);
+	}
+
+	private static AVector<ACell> insert(AVector<ACell> v,int index,ACell value) {
+		if (index==v.count()) return v.append(value);
+		return column(v.size()+1,i->i==index ? Ref.get(value) : v.getElementRef(i<index ? i : i-1));
+	}
+
+	private static AVector<ACell> joinColumns(AVector<ACell> a,AVector<ACell> b) {
+		int n=a.size();
+		return column(n+b.size(),i->i<n ? a.getElementRef(i) : b.getElementRef(i-n));
+	}
+
+	/** Combine siblings at the same level, rebasing the right child's offsets. */
+	private static AVector<ACell> join(AVector<ACell> a,AVector<ACell> b) {
+		var keys=joinColumns(part(a,0),part(b,0));
+		if (leaf(a)) return Vectors.create(keys,joinColumns(part(a,1),part(b,1)));
+		int n=width(a);
+		long base=count(a);
+		var ends=column(keys.size(),i->i<n ? part(a,1).getElementRef(i)
+				: Ref.get(CVMLong.create(base+offset(b,i-n+1))));
+		return Vectors.create(keys,ends,joinColumns(part(a,2),part(b,2)));
+	}
+
+	// Slicing across a vector chunk boundary via concat can force lazy refs.
+	private static AVector<ACell> window(AVector<ACell> v,int lo,int hi) {
+		if (hi<=MAX) return v.slice(lo,hi);
+		return column(hi-lo,i->v.getElementRef(lo+i));
+	}
+
+	private static AVector<ACell> span(AVector<ACell> node,int lo,int hi) {
+		if (lo==0 && hi==width(node)) return node;
+		var keys=window(part(node,0),lo,hi);
+		if (leaf(node)) return Vectors.create(keys,window(part(node,1),lo,hi));
+		long base=offset(node,lo);
+		var ends=column(hi-lo,i->Ref.get(CVMLong.create(offset(node,lo+i+1)-base)));
+		return Vectors.create(keys,ends,window(part(node,2),lo,hi));
+	}
+
+	private static AVector<ACell> parent(AVector<ACell> left,AVector<ACell> right) {
+		return Vectors.create(Vectors.create(part(left,0).get(0),part(right,0).get(0)),
+				Vectors.create(CVMLong.create(count(left)),CVMLong.create(Math.addExact(count(left),count(right)))),
+				Vectors.create(left,right));
+	}
+
+	// Replace one or two adjacent children. Derive the suffix counts from the
+	// old ends, so even a split never needs to read the other children.
+	private static AVector<ACell> replace(AVector<ACell> node,int at,int removed,
+			AVector<ACell> left,AVector<ACell> right) {
+		int added=right==null ? 1 : 2;
+		int shift=added-removed;
+		int size=width(node)+shift;
+		long end=Math.addExact(offset(node,at),count(left));
+		long delta=(right==null ? end : Math.addExact(end,count(right)))-offset(node,at+removed);
+		var oldKeys=part(node,0);
+		var oldChildren=part(node,2);
+		var keys=(added==1 && removed==1) ? oldKeys.assoc(at,part(left,0).get(0))
+				: column(size,i->{
+					if (i==at) return part(left,0).getElementRef(0);
+					if (i==at+1 && right!=null) return part(right,0).getElementRef(0);
+					return oldKeys.getElementRef(i<at ? i : i-shift);
+				});
+		var ends=column(size,i->{
+			if (i<at) return part(node,1).getElementRef(i);
+			return Ref.get(CVMLong.create(i==at ? end : Math.addExact(offset(node,i-shift+1),delta)));
+		});
+		var children=column(size,i->{
+			if (i==at) return left.getRef();
+			if (i==at+1 && right!=null) return right.getRef();
+			return oldChildren.getElementRef(i<at ? i : i-shift);
+		});
+		return Vectors.create(keys,ends,children);
+	}
+
+	private static AVector<ACell> redistribute(AVector<ACell> node,int at,int removed,
+			AVector<ACell> combined,int split) {
+		if (width(combined)<=MAX) return replace(node,at,removed,combined,null);
+		return replace(node,at,removed,span(combined,0,split),span(combined,split,width(combined)));
+	}
+
+	@Override
+	public BTree<K,V> assoc(K key,V value) {
+		if (count()==0) comparator().compare(key,key); // Check domain even on the first insert.
+		var next=edit(root,key,value,false,true);
+		if (next==root) return this;
+		if (width(next)>MAX) next=parent(span(next,0,MIN+1),span(next,MIN+1,MAX+1));
+		return new BTree<>(next,comparator());
+	}
+
+	@Override
+	public BTree<K,V> dissoc(K key) {
+		var next=edit(root,key,null,true,true);
+		if (next==root) return this;
+		if (!leaf(next) && width(next)==1) next=child(next,0);
+		return new BTree<>(next,comparator());
+	}
+
+	private AVector<ACell> edit(AVector<ACell> node,K key,V value,boolean remove,boolean rightmost) {
+		int i=slot(node,key);
+		if (leaf(node)) {
+			var keys=part(node,0);
+			if (!matches(node,i,key)) {
+				if (remove) return node;
+				return Vectors.create(insert(keys,i,key),insert(part(node,1),i,value));
+			}
+			var values=part(node,1);
+			if (remove) return Vectors.create(keys.dissocAt(i),values.dissocAt(i));
+			var changed=values.assoc(i,value);
+			return changed==values ? node : node.assoc(1,changed);
+		}
+
+		boolean last=rightmost && i==width(node)-1;
+		var before=child(node,i);
+		var after=edit(before,key,value,remove,last);
+		if (before==after) return node;
+		if (count(before)==count(after)) return node.assoc(2,part(node,2).assoc(i,after));
+		int n=width(after);
+		if (n>MAX) {
+			// For a growing right edge, use spare room in the preceding leaf.
+			// Its occupancy is known from the ends alone. Leave two free slots
+			// on the left for out-of-order inserts, keeping both leaves >= MIN.
+			if (last && leaf(after) && i>0 && offset(node,i)-offset(node,i-1)<=12) {
+				return redistribute(node,i-1,2,join(child(node,i-1),after),MAX-2);
+			}
+			return redistribute(node,i,1,after,last ? MIN+1 : MIN);
+		}
+		if (n<MIN) {
+			int at=i==0 ? 0 : i-1;
+			var pair=i==0 ? join(after,child(node,1)) : join(child(node,i-1),after);
+			return redistribute(node,at,2,pair,width(pair)/2);
+		}
+		return replace(node,i,1,after,null);
+	}
+
+	@Override
+	public BTree<K,V> slice(long start,long end) {
+		long n=count();
+		if (start<0 || end<start || end>n) return null;
+		if (start==0 && end==n) return this;
+		if (start==end) return empty(comparator());
+		return new BTree<>(slice(root,0,start,end).node,comparator());
+	}
+
+	// Heights relative to the original root. Slicing may remove whole levels.
+	private record Piece(AVector<ACell> node,int level) {}
+
+	private static Piece slice(AVector<ACell> node,int level,long start,long end) {
+		if (start==0 && end==count(node)) return new Piece(node,level);
+		if (leaf(node)) return new Piece(span(node,(int)start,(int)end),level);
+		int first=slotAt(node,start), last=slotAt(node,end-1);
+		long base=offset(node,first);
+		if (first==last) return slice(child(node,first),level-1,start-base,end-base);
+		Piece left=null,right=null;
+		if (start>base) {
+			left=slice(child(node,first),level-1,start-base,offset(node,first+1)-base);
+			first++;
+		}
+		if (end<offset(node,last+1)) {
+			right=slice(child(node,last),level-1,0,end-offset(node,last));
+			last--;
+		}
+		Piece middle=null;
+		if (first<last) middle=new Piece(span(node,first,last+1),level);
+		else if (first==last) middle=new Piece(child(node,first),level-1);
+		return concatenate(concatenate(left,middle),right);
+	}
+
+	private static Piece concatenate(Piece a,Piece b) {
+		if (a==null) return b;
+		if (b==null) return a;
+		var result=attach(a.node,b.node,a.level-b.level);
+		int level=Math.max(a.level,b.level);
+		int n=width(result);
+		if (n<=MAX) return new Piece(result,level);
+		return new Piece(parent(span(result,0,n/2),span(result,n/2,n)),level+1);
+	}
+
+	// Descend the taller boundary to join equal-height nodes. A short root
+	// folds into its neighbour before becoming a non-root child.
+	private static AVector<ACell> attach(AVector<ACell> a,AVector<ACell> b,int difference) {
+		if (difference==0) return join(a,b);
+		if (difference>0) {
+			int last=width(a)-1;
+			var pair=attach(child(a,last),b,difference-1);
+			return redistribute(a,last,1,pair,width(pair)/2);
+		}
+		var pair=attach(a,child(b,0),difference+1);
+		return redistribute(b,0,1,pair,width(pair)/2);
+	}
+
+	/**
+	 * Checks the complete tree layout and ordering using the supplied comparator.
+	 * The caller is responsible for application-specific key and value types.
+	 * @throws IllegalArgumentException for a malformed tree
+	 */
+	public void validate() {
+		try {
+			validate(root,0,null);
+		} catch (ClassCastException | ArithmeticException | NullPointerException e) {
+			throw new IllegalArgumentException("Invalid ordered tree",e);
+		}
+	}
+
+	// The next separator is an exclusive upper bound, even if its key is nil.
+	private int validate(AVector<ACell> node,int depth,Ref<ACell> upper) {
+		// 2 * 8^21 would exceed Long.MAX_VALUE.
+		if (depth>20 || (node.count()!=2 && node.count()!=3)) throw new IllegalArgumentException("Invalid tree node");
+		var keys=part(node,0);
+		long n=keys.count();
+		int min=depth==0 ? (leaf(node) ? 0 : 2) : MIN;
+		if (n<min || n>MAX || part(node,1).count()!=n || (!leaf(node) && part(node,2).count()!=n)) {
+			throw new IllegalArgumentException("Invalid node width");
+		}
+		for (int i=0;i<n;i++) {
+			K key=item(keys,i);
+			if (comparator().compare(key,key)!=0 || (i>0 && comparator().compare(item(keys,i-1),key)>=0)) {
+				throw new IllegalArgumentException("Unordered keys");
+			}
+		}
+		if (leaf(node)) {
+			if (upper!=null && comparator().compare(item(keys,(int)n-1),asKey(upper.getValue()))>=0) {
+				throw new IllegalArgumentException("Overlapping leaves");
+			}
+			return depth;
+		}
+		long total=0;
+		int height=-1;
+		for (int i=0;i<n;i++) {
+			var subtree=child(node,i);
+			int h=validate(subtree,depth+1,i+1<n ? keys.getElementRef(i+1) : upper);
+			if (i>0 && h!=height) throw new IllegalArgumentException("Unequal leaf depths");
+			height=h;
+			if (!keys.getElementRef(i).equals(part(subtree,0).getElementRef(0))) {
+				throw new IllegalArgumentException("Incorrect separator");
+			}
+			total=Math.addExact(total,count(subtree));
+			if (!AInteger.isLong(part(node,1).get(i)) || offset(node,i+1)!=total) {
+				throw new IllegalArgumentException("Incorrect end position");
+			}
+		}
+		return height;
+	}
+
+	@SuppressWarnings("unchecked")
+	private K asKey(ACell key) { return (K)key; }
+}
