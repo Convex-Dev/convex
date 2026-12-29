@@ -163,10 +163,16 @@ versions of nodes that changed several times. Nearby keys often share more
 of the same path, so the savings depend on the workload. Choose batch sizes
 to meet your application's durability and latency requirements.
 
-The root uses ordinary [CAD3 cells](https://docs.convex.world/docs/cad/encoding).
-Keep the comparator definition with the application or schema. `wrap` assumes
-a trusted root and skips a full traversal. For incoming data, check the tree
-with `validate()` and enforce the application's key and value types before use.
+`BTree` is a Java view over an ordinary [CAD3 vector](https://docs.convex.world/docs/cad/encoding).
+Use `getData()` wherever an `ACell` is required, including as the value in
+an outer index. Compare roots with `Cells.equals(a.getData(), b.getData())`
+for CAD3 equality. Keep each comparator with the application or schema and
+reopen each level with `BTree.wrap` after decoding.
+
+`wrap` assumes a trusted root and skips a full traversal. For incoming data,
+`root.validate()` checks the cells and `tree.validate()` checks the tree
+layout and ordering. Enforce the application's key and value types separately.
+
 An individual leaf is a sorted vector of up to 16 `[key value]` pairs.
 You can wrap such a vector directly, including the empty vector.
 Inserting a seventeenth key promotes the leaf to a tree with two children.

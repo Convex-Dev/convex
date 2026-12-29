@@ -28,7 +28,11 @@ public abstract class AOrderedTree<K extends ACell,V extends ACell>
 		return order;
 	}
 
-	/** Stored root. The owner must retain the ordering definition separately. */
+	/**
+	 * The cell to persist, embed in another data structure or compare for CAD3
+	 * equality. The comparator belongs to the Java view and must be retained
+	 * separately to reopen the tree.
+	 */
 	public abstract ACell getData();
 
 	/** Number of associations. */

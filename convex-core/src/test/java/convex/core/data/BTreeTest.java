@@ -144,6 +144,26 @@ class BTreeTest {
 		assertEquals(key(2998),reopened.get(key(1499)));
 	}
 
+	@Test void nestedRootsRoundTripWithIndependentOrders() throws Exception {
+		var desc=ASC.reversed();
+		BTree<CVMLong,CVMLong> inner=BTree.empty(desc);
+		for (int i=0;i<64;i++) inner=inner.assoc(key(i),key(2*i));
+		BTree<CVMLong,AVector<ACell>> outer=BTree.empty(ASC);
+		outer=outer.assoc(key(1),inner.getData()).assoc(key(2),Vectors.empty());
+
+		Blob bytes=Format.encodeMultiCell(outer.getData(),true);
+		var root=(AVector<?>)CVMEncoder.INSTANCE.decodeMultiCell(bytes);
+		root.validate();
+		BTree<CVMLong,AVector<ACell>> reopened=BTree.wrap(root,ASC);
+		reopened.validate();
+		assertTrue(Cells.equals(outer.getData(),root));
+		BTree<CVMLong,CVMLong> nested=BTree.wrap(reopened.get(key(1)),desc);
+		nested.validate();
+		assertTrue(Cells.equals(nested.getData(),inner.getData()));
+		assertEquals(key(63),nested.entryAt(0).getKey());
+		assertEquals(key(42),nested.get(key(21)));
+	}
+
 	@Test void replacementPreservesOriginalKeyAndSharedBranches() {
 		var tree=build(1000);
 		var before=tree.getData();
