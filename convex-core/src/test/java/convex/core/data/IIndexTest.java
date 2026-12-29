@@ -1,9 +1,11 @@
 package convex.core.data;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -20,6 +22,9 @@ class IIndexTest {
 	private static <K extends ACell,V extends ACell> void checkSingle(
 			IIndex<K,V> index, K[] keys, ACell... expected) {
 		assertEquals(1,index.getArity());
+		assertTrue(index.hasArity(1));
+		assertFalse(index.hasArity(0));
+		assertFalse(index.hasArity(2));
 		var matches=Arrays.asList(expected);
 		assertIterableEquals(matches,index.getMatches(keys[0]));
 		assertIterableEquals(matches,index.getMatchesForKeys(keys));
@@ -74,11 +79,14 @@ class IIndexTest {
 			@Override public int getArity() { return 2; }
 
 			@Override public Iterable<CVMLong> getMatchesForKeys(ACell[] keys) {
-				if (keys.length!=getArity()) throw new IllegalArgumentException();
+				if (!hasArity(keys.length)) throw new IllegalArgumentException();
 				return groups.getOrDefault(Vectors.create(keys),Vectors.empty());
 			}
 		};
 		ACell[] keys=key.toCellArray();
+		assertFalse(index.hasArity(1));
+		assertTrue(index.hasArity(2));
+		assertThrows(IllegalArgumentException.class,()->index.getMatchesForKeys(new ACell[1]));
 		var visited=new ArrayList<CVMLong>();
 		index.forEachMatchKeys(keys,visited::add);
 		assertIterableEquals(values,visited);

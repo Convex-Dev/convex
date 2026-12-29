@@ -20,6 +20,12 @@ public class SetFn<T extends ACell> extends ADataFn<CVMBool> {
 		return new SetFn<T>(m);
 	}
 
+	/** Set invocation tests membership and accepts no default argument. */
+	@Override
+	public boolean hasArity(int n) {
+		return n==1;
+	}
+
 	@Override
 	@SuppressWarnings("unchecked")
 	public Iterable<CVMBool> getMatches(ACell key) {

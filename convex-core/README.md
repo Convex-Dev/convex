@@ -51,8 +51,8 @@ ACell result = ctx.getResult();  // Returns 6
 
 ### Looking up matches
 
-`IIndex<K,V>` looks up zero or more values by a complete key. Both key
-components and values are CVM cells. Maps (including `Index` and records),
+`IIndex<K,V>` looks up zero or more values by a complete key or a supported
+prefix. Key components and values are CVM cells. Maps (including `Index` and records),
 sequences and sets already implement it through `IAssociative`.
 
 ```java
@@ -70,8 +70,20 @@ for (CVMLong id : members.getMatches(Strings.create("blue"))) {
 Use `ISingleIndex` for one key component. Use `IIndex` directly for composite
 keys, implementing `getArity()` and `getMatchesForKeys(keys)`. Both support array
 lookups and synchronous visits with `forEachMatchKeys(keys, visitor)`.
-Pass exactly the declared number of components. You can reuse the array
-after the call, even when iteration is lazy.
+You can reuse the array after the call, even when iteration is lazy.
+
+`getArity()` counts the components of a complete key. By default
+`hasArity(n)` accepts only that count. For a shorter key, check
+`hasArity(n)` before passing the first `n` components. A function can
+also support more arguments than the index has keys. For example, a map
+function accepts a default as a second argument and its index takes one key.
+
+`ISegmentedIndex` supports all leading prefixes. For an index on
+`[country city surname]`, an empty array selects every match, `[country]`
+selects one country and `[country city]` selects one city within it.
+`getSubIndex(country)` returns the index on `[city surname]` for that
+country or Java `null` for a missing segment. Prefix lookups preserve
+repeated values, and a nil key component matches nil like any other key.
 
 Each structure keeps its own key semantics, including [Index key aliases](https://docs.convex.world/docs/cad/encoding).
 A missing key yields no matches. A stored nil yields one Java `null`.

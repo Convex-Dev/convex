@@ -3,8 +3,8 @@ package convex.core.data;
 import java.util.function.Consumer;
 
 /**
- * Read-only lookup by a fixed number of key components. An exact lookup
- * returns zero or more matches. Key equivalence and result order are defined
+ * Read-only lookup by a complete key or a supported leading prefix.
+ * A lookup returns zero or more matches. Key equivalence and result order are defined
  * by the implementation. A stored nil is one match (Java null).
  *
  * <p>Results may be lazy. Implementations must neither modify nor retain a
@@ -20,20 +20,35 @@ public interface IIndex<K extends ACell,V extends ACell> {
 	int getArity();
 
 	/**
-	 * Looks up a complete key. Use {@link ISingleIndex} for arity one.
+	 * Tests whether this object supports an arity. Up to {@link #getArity()},
+	 * this tells callers which key lengths they can use. A shorter key fixes
+	 * the leading components, so zero selects all matches.
+	 *
+	 * <p>A function may also support higher arities (e.g. a default argument).
+	 * These do not imply support for extra index keys.
+	 *
+	 * @param n Number of arguments
+	 * @return True for the complete key by default
+	 */
+	default boolean hasArity(int n) {
+		return n==getArity();
+	}
+
+	/**
+	 * Looks up a complete key or a supported prefix. See {@link ISegmentedIndex}.
 	 * @param keys Key components in index order
 	 * @return Matching values, empty for a missing key
-	 * @throws IllegalArgumentException if the length differs from the arity
+	 * @throws IllegalArgumentException if the key length is unsupported
 	 */
 	Iterable<V> getMatchesForKeys(K[] keys);
 
 	/**
 	 * Looks up a single key without constructing an array.
-	 * The default rejects incomplete keys. Implementations with arity one
-	 * must override this method or implement {@link ISingleIndex}.
-	 * @param key Sole key component
+	 * Implementations supporting one component must override this method
+	 * or implement {@link ISingleIndex}.
+	 * @param key First key component
 	 * @return Matching values, empty for a missing key
-	 * @throws IllegalArgumentException if the arity is not one
+	 * @throws IllegalArgumentException if one component is unsupported
 	 */
 	default Iterable<V> getMatches(K key) {
 		throw new IllegalArgumentException("Expected " + getArity() + " key components");

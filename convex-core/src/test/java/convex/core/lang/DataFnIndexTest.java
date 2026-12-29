@@ -4,9 +4,11 @@ import static convex.test.Assertions.assertArityError;
 import static convex.test.Assertions.assertBoundsError;
 import static convex.test.Assertions.assertCastError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -34,6 +36,7 @@ class DataFnIndexTest extends ACVMTest {
 	private ADataFn<?> check(ACell value, ACell key, Iterable<?> expected) {
 		ADataFn<?> fn=assertInstanceOf(ADataFn.class,RT.castFunction(value));
 		assertEquals(1,fn.getArity());
+		assertTrue(fn.hasArity(1));
 		assertIterableEquals(expected,fn.getMatches(key));
 		ACell[] args={key};
 		assertIterableEquals(expected,fn.getMatchesForKeys(args));
@@ -57,6 +60,7 @@ class DataFnIndexTest extends ACVMTest {
 		check(map,null,map.getMatches(null));
 		ACell missing=CVMLong.ONE;
 		var fn=check(map,missing,List.of());
+		assertTrue(fn.hasArity(2));
 		ACell[] args={missing,CVMLong.ZERO};
 		assertThrows(IllegalArgumentException.class,()->fn.getMatchesForKeys(args));
 		assertEquals(CVMLong.ZERO,fn.invoke(context(),args).getResult());
@@ -84,6 +88,7 @@ class DataFnIndexTest extends ACVMTest {
 		var set=Sets.of(FIELD);
 		check(set,FIELD,set.getMatches(FIELD));
 		var fn=check(set,CVMLong.ZERO,List.of());
+		assertFalse(fn.hasArity(2));
 		assertEquals(CVMBool.FALSE,fn.invoke(context(),new ACell[] {CVMLong.ZERO}).getResult());
 		assertArityError(fn.invoke(context(),new ACell[] {FIELD,CVMLong.ZERO}));
 	}
