@@ -100,6 +100,51 @@ database fork publishes only to that fork. The local claim covers writes
 through the same boundary. A conflicting edit through a parent or reentrant
 writer can still cause `SQLDatabase.Conflict` at publication.
 
+## Experimental B-tree table
+
+`BTreeTable` is a custom lattice component for applications that supply their
+own immutable `TableView.Binding`. This version supports one primary index and
+one secondary index per table. Multiple rows can share a secondary value.
+It stores both persistent B-tree roots in one CAD3 vector.
+Keep the binding, indexed column and both comparators with
+the application and supply the same definitions when reopening a trusted
+value. The standard [CAD 039](https://docs.convex.world/docs/cad/convex_sql)
+table format and `CREATE TABLE` are unchanged.
+
+For example, given a binding for `(ID INTEGER, LABEL VARCHAR, PRICE INTEGER)`
+with primary key `List.of(0)`, index labels case-insensitively and order ties
+by integer ID.
+
+```java
+Comparator<ACell> ids = (a, b) -> ((AInteger) a).compareTo((AInteger) b);
+Comparator<AString> labels = Comparator.nullsLast(
+    Comparator.comparing(AString::toString, String.CASE_INSENSITIVE_ORDER));
+var table = new BTreeTable(new Root<>(), binding, ids, 1, labels);
+table.execute(draft -> {
+    draft.insert(Vectors.of(1, "Red", 4));
+    draft.insert(Vectors.of(2, "RED", 7));
+});
+var view = table.view();
+view.forEachMatch(Strings.create("red"), System.out::println); // both rows
+var scan = view.primary().listIterator(view.primary().seek(CVMLong.TWO));
+```
+
+Supply cells of the declared types. The table checks row width and requires
+a non-null first column. `insert` rejects occupied keys. `put` replaces a row
+only for the same logical primary key. `deleteByKey` removes it. A change to
+the indexed column moves the secondary entry atomically with the row. Batch
+edits with `execute` and persist the enclosing value after commit. Concurrent
+fork edits conflict by default. The enclosing database owns merge policy and
+must keep both indexes consistent.
+
+`view()` captures a single snapshot. Its secondary tree stores
+`[indexed-value, primary-key] → nil`. A prefix visit finds the matching keys,
+then `forEachMatch` looks up each row in the primary tree. For a key-only
+query, use `OrderedTrees.forEachPrefix(view.secondary(), prefix, visitor)`.
+To expose the table to JDBC, return a fresh `table.view()` from
+`DatabaseView.getTableView` for each execution. Calcite uses the existing
+primary-key lookup and scan paths. Secondary lookup is a direct Java API.
+
 ## Clock
 
 Writes are stamped with a clock the application supplies, a `Supplier<CVMLong>`
