@@ -360,6 +360,42 @@ publication or incoming merge. Live views observe shared changes directly;
 staged views reconcile when they publish. Keeping a component open does not
 give it exclusive ownership of the value at its path.
 
+### Index components
+
+`AIndexComponent<K,V,S>` supplies atomic edits and lazy entry cursors for
+indexes with one value per key. The cursor holds a cell of type `S`.
+Domain subclasses choose which operations to expose. `AMapComponent`
+adapts maps for `MapComponent` and the blob-keyed `IndexComponent`.
+`BTreeComponent` stores an [ordered tree's vector root](../README.md#experimental-persistent-ordered-trees)
+and takes its comparator from the application.
+
+```java
+var root = new Root<AVector<ACell>>();
+var order = Comparator.comparingLong(CVMLong::longValue);
+var names = new BTreeComponent<CVMLong,AString>(root, order);
+names.execute(draft -> {
+    draft.put(CVMLong.ONE, Strings.create("Ada"));
+    draft.put(CVMLong.TWO, Strings.create("Grace"));
+});
+var captured = names.tree();
+names.remove(CVMLong.ONE);
+// The captured tree still has both entries.
+var first = captured.entryAt(0);
+```
+
+Each range visit reads one snapshot. A direct `put` replaces an equivalent
+key's value and returns the previous value. Use `containsKey` to distinguish
+a stored nil from a miss. Reading, removing or clearing an absent index leaves
+it absent. A parent can bind a child to `entry(key)` and create the index on
+the child's first changed write.
+
+For a secondary index, bind both the rows and the index to the **same parent
+transaction draft**. Check uniqueness there and apply both changes before
+returning. The parent decides how to maintain or rebuild the index when it
+merges rows. The tree component supplies no incoming merge rule. Syncing a
+fork that changed on both sides raises a conflict. See the
+[composition and rollback tests](../src/test/java/convex/lattice/BTreeComponentTest.java).
+
 ### Migrating component access from 0.8.20
 
 Recompile applications and their adapters together. A caller compiled against

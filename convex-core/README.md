@@ -183,6 +183,10 @@ parallel key and value vectors before opening them with this implementation.
 Trees with identical entries can have different root hashes depending on
 edit history.
 
+For atomic writes over shared storage, bind a [`BTreeComponent`](docs/LATTICE_APPLICATIONS.md#index-components)
+to a cursor holding the root. Use `tree()` to capture one immutable version
+for a series of reads.
+
 ### Key semantics and data functions
 
 Each structure keeps its own key semantics, including [Index key aliases](https://docs.convex.world/docs/cad/encoding).
