@@ -109,6 +109,40 @@ For longer logical keys, an outer `ISegmentedIndex` can store child indexes
 as values and return a view of the selected child from `getSubIndex`.
 Each physical index has its own byte limit.
 
+### Uniqueness and ordering
+
+`IUniqueIndex` is a marker for at most one match per complete key. A prefix
+may match many values, and different keys may share a value. The marker
+doesn't prescribe what happens on a conflicting write. Associative structures,
+their data functions and `SegmentedIndex` provide this guarantee.
+
+`IOrderedIndex` exposes a `comparator()` and visits a half-open range with
+`forEachRange(lower, upper, visitor)`. The comparator determines which keys
+are equivalent and which bound comes first. The visitor receives a key and
+value for each match. Numeric positions such as `Index.seek` are optional.
+
+- `AHashMap` is unique. Its traversal follows hashes.
+- `Index` is unique and ordered by its effective key bytes.
+- `SegmentedIndex` orders the current component by bytes. Call
+  `getSubIndex(first)` to range over the next component for a fixed prefix.
+  The visitor receives the current component as a blob.
+
+For a custom order, `OrderedIndex.create` takes a read-only snapshot of
+a Java or Convex map. The same associations can have several orders.
+
+```java
+AMap<CVMLong,AString> names = Maps.of(1L, "Ada", 2L, "Grace", 3L, "Lin");
+var byId = java.util.Comparator.comparingLong(CVMLong::longValue);
+var descending = OrderedIndex.create(names, byId.reversed());
+// Visits 3 and 2, in that order.
+descending.forEachRange(CVMLong.create(3), CVMLong.ONE, (id, name) -> System.out.println(name));
+```
+
+Use a stable comparator. Construction rejects two source keys that compare
+equal. The snapshot lives in Java and leaves the source and CVM encoding unchanged.
+
+### Key semantics and data functions
+
 Each structure keeps its own key semantics, including [Index key aliases](https://docs.convex.world/docs/cad/encoding).
 A missing key yields no matches. A stored nil yields one Java `null`.
 For sets, membership yields one `true` and absence yields no matches.

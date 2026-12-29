@@ -46,6 +46,7 @@ class PackedIndexTest {
 				.assoc(b.append(b).append(t.toBlob()),B);
 		int[] widths={32,32,8};
 		var index=SegmentedIndex.create(data,widths);
+		assertInstanceOf(IUniqueIndex.class,index);
 		widths[0]=8;
 		assertEquals(3,index.getArity());
 		check(index,new ABlobLike<?>[0],A,null,B,B);

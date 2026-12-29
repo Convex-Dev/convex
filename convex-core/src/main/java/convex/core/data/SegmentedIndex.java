@@ -1,7 +1,9 @@
 package convex.core.data;
 
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -14,7 +16,8 @@ import java.util.function.Consumer;
  *
  * @param <V> Type of matching values
  */
-public final class SegmentedIndex<V extends ACell> implements ISegmentedIndex<ABlobLike<?>,V> {
+public final class SegmentedIndex<V extends ACell> implements ISegmentedIndex<ABlobLike<?>,V>,
+		IUniqueIndex<ABlobLike<?>,V>, IOrderedIndex<ABlobLike<?>,V> {
 	private final Index<? extends ABlobLike<?>,V> data;
 	private final int[] ends;
 	private final int first;
@@ -49,6 +52,22 @@ public final class SegmentedIndex<V extends ACell> implements ISegmentedIndex<AB
 	@Override
 	public int getArity() {
 		return ends.length-first;
+	}
+
+	@Override
+	public Comparator<ABlobLike<?>> comparator() {
+		return AIndex.KEY_ORDER;
+	}
+
+	/** Both bounds must be the width of the current component. Visits its raw bytes. */
+	@Override
+	public void forEachRange(ABlobLike<?> lower, ABlobLike<?> upper, BiConsumer<? super ABlobLike<?>,? super V> visitor) {
+		ABlob lo=pack(lower), hi=pack(upper);
+		if (lo==null || hi==null) throw new IllegalArgumentException("Invalid segment bounds");
+		if (comparator().compare(lower,upper)>0) throw new IllegalArgumentException("Reversed key range");
+		data.slice(data.seek(lo),data.seek(hi)).forEach((k,v)->{
+			if (k.count()==keyLength()) visitor.accept(k.toBlob().slice(prefix.count(),ends[first]),v);
+		});
 	}
 
 	private int keyLength() {

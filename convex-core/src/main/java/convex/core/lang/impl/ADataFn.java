@@ -4,6 +4,7 @@ import convex.core.cvm.AFn;
 import convex.core.data.ACell;
 import convex.core.data.IRefFunction;
 import convex.core.data.ISingleIndex;
+import convex.core.data.IUniqueIndex;
 import convex.core.exceptions.InvalidDataException;
 import convex.core.lang.RT;
 
@@ -17,7 +18,7 @@ import convex.core.lang.RT;
  * 
  * @param <T> Type of function return value
  */
-public abstract class ADataFn<T extends ACell> extends AFn<T> implements ISingleIndex<ACell,T> {
+public abstract class ADataFn<T extends ACell> extends AFn<T> implements ISingleIndex<ACell,T>, IUniqueIndex<ACell,T> {
 
 	@Override
 	protected AFn<T> rebuildRefs(IRefFunction func) {

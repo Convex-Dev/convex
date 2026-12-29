@@ -35,6 +35,7 @@ import convex.test.generators.VectorGen;
 public class IndexPropertyTest {
 
 	private static <K extends ACell> void check(IAssociative<K,?> index, K[] keys, ACell... expected) {
+		assertInstanceOf(IUniqueIndex.class,index);
 		K key=keys[0];
 		assertEquals(expected.length==1,index.containsKey(key));
 		ACell missing=index instanceof ASet ? CVMBool.FALSE : null;
@@ -42,6 +43,7 @@ public class IndexPropertyTest {
 		IIndexTest.checkSingle(index,keys,expected);
 		if (index instanceof ACell value && value.isCVMValue()) {
 			var fn=assertInstanceOf(ADataFn.class,RT.castFunction(value));
+			assertInstanceOf(IUniqueIndex.class,fn);
 			assertIterableEquals(Arrays.asList(expected),fn.getMatches(key));
 		}
 	}

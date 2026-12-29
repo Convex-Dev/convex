@@ -31,6 +31,12 @@ class IndexSeekTest {
 		assertEquals(expected,actual,() -> "lower bound of "+query);
 		if (actual>0) assertTrue(effective(index.entryAt(actual-1).getKey()).compareTo(key)<0);
 		if (actual<index.count()) assertTrue(effective(index.entryAt(actual).getKey()).compareTo(key)>=0);
+		var order=index.comparator();
+		if (actual>0) assertTrue(order.compare(index.entryAt(actual-1).getKey(),query)<0);
+		if (actual<index.count()) {
+			int cmp=order.compare(index.entryAt(actual).getKey(),query);
+			assertTrue(keys.containsKey(key) ? cmp==0 : cmp>0);
+		}
 	}
 
 	@Test void lowerBoundsAgreeWithSortedKeysAcrossShapesAndQueries() throws Exception {

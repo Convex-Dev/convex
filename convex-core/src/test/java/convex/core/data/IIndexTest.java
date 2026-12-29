@@ -97,6 +97,7 @@ class IIndexTest {
 	void multipleMatches() {
 		AMap<CVMLong,AVector<ACell>> groups=Maps.create(CVMLong.ONE,Vectors.of(1L,null,1L));
 		ISingleIndex<CVMLong,ACell> index=key -> groups.getOrDefault(key,Vectors.empty());
+		assertFalse(index instanceof IUniqueIndex);
 		checkSingle(index,new CVMLong[] {CVMLong.ONE},CVMLong.ONE,null,CVMLong.ONE);
 		checkSingle(index,new CVMLong[] {CVMLong.ZERO});
 		assertThrows(IllegalArgumentException.class,()->index.getMatchesForKeys(new CVMLong[0]));

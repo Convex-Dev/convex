@@ -1,6 +1,8 @@
 package convex.core.data;
 
+import java.util.Comparator;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
 
@@ -17,9 +19,32 @@ import convex.core.data.util.BlobBuilder;
  * @param <K> Type of Index keys
  * @param <V> Type of Index values
  */
-public abstract class AIndex<K extends ABlobLike<?>, V extends ACell> extends AMap<K, V> {
+public abstract class AIndex<K extends ABlobLike<?>, V extends ACell> extends AMap<K, V> implements IOrderedIndex<K,V> {
 	protected AIndex(long count) {
 		super(count);
+	}
+
+	/** CAD003 compares only the first 255 bytes, regardless of the stored key type. */
+	static final Comparator<ABlobLike<?>> KEY_ORDER=(a,b)->{
+		long an=Math.min(a.count(),Index.MAX_DEPTH/2);
+		long bn=Math.min(b.count(),Index.MAX_DEPTH/2);
+		long limit=Math.min(an,bn);
+		for (int i=0;i<limit;i++) {
+			int cmp=Byte.compareUnsigned(a.byteAtUnchecked(i),b.byteAtUnchecked(i));
+			if (cmp!=0) return cmp;
+		}
+		return Long.compare(an,bn);
+	};
+
+	@Override
+	public Comparator<ABlobLike<?>> comparator() {
+		return KEY_ORDER;
+	}
+
+	@Override
+	public void forEachRange(K lower, K upper, BiConsumer<? super K,? super V> visitor) {
+		if (comparator().compare(lower,upper)>0) throw new IllegalArgumentException("Reversed key range");
+		slice(seek(lower),seek(upper)).forEach(visitor);
 	}
 
 	@SuppressWarnings("unchecked")

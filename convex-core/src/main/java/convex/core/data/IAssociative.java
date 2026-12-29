@@ -11,7 +11,7 @@ import java.util.function.Consumer;
  * @param <K> Type of associative keys
  * @param <V> Type of associative values
  */
-public interface IAssociative<K extends ACell,V extends ACell> extends ISingleIndex<K,V> {
+public interface IAssociative<K extends ACell,V extends ACell> extends ISingleIndex<K,V>, IUniqueIndex<K,V> {
 
 	/** Gets the associated value, or the structure's missing value (nil or false). */
 	V get(ACell key);
