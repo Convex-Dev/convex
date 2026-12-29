@@ -170,7 +170,7 @@ for CAD3 equality. Keep each comparator with the application or schema and
 reopen each level with `BTree.wrap` after decoding.
 
 For tests or incoming roots, call `AOrderedTree.validate()` after wrapping.
-It walks the tree in key order and throws `IllegalArgumentException` for
+It walks the tree in key order and throws the checked `InvalidDataException` for
 invalid structure or ordering. Wrapping, lookups and edits skip this scan.
 Validation leaves stored values unread. Use `root.validate()` to check the
 underlying cells and enforce application key and value types separately.

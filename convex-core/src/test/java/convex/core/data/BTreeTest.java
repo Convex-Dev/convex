@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import convex.core.cvm.CVMEncoder;
 import convex.core.data.prim.CVMLong;
+import convex.core.exceptions.InvalidDataException;
 import convex.core.exceptions.MissingDataException;
 
 class BTreeTest {
@@ -25,7 +26,7 @@ class BTreeTest {
 		return tree;
 	}
 
-	private static void check(BTree<CVMLong,CVMLong> tree,TreeMap<CVMLong,CVMLong> expected) {
+	private static void check(BTree<CVMLong,CVMLong> tree,TreeMap<CVMLong,CVMLong> expected) throws InvalidDataException {
 		tree.validate();
 		assertEquals(expected.size(),tree.count());
 		var visited=new ArrayList<MapEntry<CVMLong,CVMLong>>();
@@ -42,7 +43,7 @@ class BTreeTest {
 		}
 	}
 
-	@Test void mixedUpdatesAgainstSortedMap() {
+	@Test void mixedUpdatesAgainstSortedMap() throws InvalidDataException {
 		for (var order:Arrays.asList(ASC,ASC.reversed())) {
 			var ref=new TreeMap<CVMLong,CVMLong>(order);
 			BTree<CVMLong,CVMLong> tree=BTree.empty(order);
@@ -75,7 +76,7 @@ class BTreeTest {
 		}
 	}
 
-	@Test void positionalSlicesAndKeyRanges() {
+	@Test void positionalSlicesAndKeyRanges() throws InvalidDataException {
 		int n=4101;
 		var tree=build(n);
 		tree.validate();
@@ -103,7 +104,7 @@ class BTreeTest {
 		}
 	}
 
-	@Test void appendOccupancyAndRootCollapse() {
+	@Test void appendOccupancyAndRootCollapse() throws InvalidDataException {
 		var tree=build(10000);
 		tree.validate();
 		// The left neighbour shares an overflowing right leaf. At least 75%
@@ -164,7 +165,7 @@ class BTreeTest {
 		assertEquals(key(42),nested.get(key(21)));
 	}
 
-	@Test void replacementPreservesOriginalKeyAndSharedBranches() {
+	@Test void replacementPreservesOriginalKeyAndSharedBranches() throws InvalidDataException {
 		var tree=build(1000);
 		var before=tree.getData();
 		var changed=tree.assoc(key(0),null);
@@ -191,31 +192,33 @@ class BTreeTest {
 		assertEquals(key(1),names.get(null));
 	}
 
-	@Test void invalidLayoutsAndOrder() {
+	@Test void invalidLayoutsAndOrder() throws InvalidDataException {
+		assertThrows(IllegalArgumentException.class,()->BTree.wrap(null,ASC));
 		var root=build(25).getData();
-		assertThrows(IllegalArgumentException.class,()->BTree.wrap(root,ASC.reversed()).validate());
-		assertThrows(IllegalArgumentException.class,()->BTree.wrap(root.assoc(1,Vectors.of(8,25)),ASC).validate());
-		assertThrows(IllegalArgumentException.class,()->BTree.wrap(root.assoc(0,Vectors.of(0,99)),ASC).validate());
-		assertThrows(IllegalArgumentException.class,()->BTree.wrap(Vectors.of(Vectors.of(1,2),Vectors.of(1)),ASC).validate());
-		assertThrows(IllegalArgumentException.class,()->BTree.wrap(Vectors.of(0,1),ASC).validate());
-		assertThrows(IllegalArgumentException.class,()->BTree.wrap(root.assoc(3,key(2)),ASC).validate());
+		assertThrows(InvalidDataException.class,()->BTree.wrap(root,ASC.reversed()).validate());
+		assertThrows(InvalidDataException.class,()->BTree.wrap(root.assoc(1,Vectors.of(8,25)),ASC).validate());
+		assertThrows(InvalidDataException.class,()->BTree.wrap(root.assoc(0,Vectors.of(0,99)),ASC).validate());
+		assertThrows(InvalidDataException.class,()->BTree.wrap(Vectors.of(Vectors.of(1,2),Vectors.of(1)),ASC).validate());
+		assertThrows(InvalidDataException.class,()->BTree.wrap(Vectors.of(0,1),ASC).validate());
+		assertThrows(InvalidDataException.class,()->BTree.wrap(root.assoc(3,key(2)),ASC).validate());
 		BTree.wrap(Vectors.empty(),ASC).validate();
 	}
 
-	@Test void validateChecksChildRangesAndOccupancy() {
+	@Test void validateChecksChildRangesAndOccupancy() throws InvalidDataException {
 		var left=build(8).getData();
 		var right=build(16).getData().slice(8,16);
 		var root=Vectors.<ACell>create(Vectors.of(0,8),Vectors.of(8,16),Vectors.create(left,right),key(1));
-		AOrderedTree<CVMLong,CVMLong> valid=BTree.wrap(root,ASC);
+		IValidated valid=BTree.wrap(root,ASC);
 		valid.validate();
 
 		// Each leaf is sorted and the separators and counts still match.
 		var overlap=left.assoc(7,Vectors.of(8,16));
 		AOrderedTree<CVMLong,CVMLong> invalid=BTree.wrap(root.assoc(2,Vectors.create(overlap,right)),ASC);
-		assertThrows(IllegalArgumentException.class,invalid::validate);
+		var failure=assertThrows(InvalidDataException.class,invalid::validate);
+		assertSame(overlap,failure.getData());
 
 		var shortLeft=root.assoc(2,Vectors.create(left.slice(0,7),right)).assoc(1,Vectors.of(7,15));
-		assertThrows(IllegalArgumentException.class,BTree.wrap(shortLeft,ASC)::validate);
+		assertThrows(InvalidDataException.class,BTree.wrap(shortLeft,ASC)::validate);
 	}
 
 	@Test void validateRejectsMixedLeafDepths() {
@@ -224,7 +227,7 @@ class BTreeTest {
 		var leaf=build(8).getData();
 		for (int i=0;i<8;i++) leaf=leaf.assoc(i,Vectors.of(120+i,i));
 		var root=Vectors.create(Vectors.of(0,120),Vectors.of(120,128),Vectors.create(branch,leaf),key(2));
-		assertThrows(IllegalArgumentException.class,BTree.wrap(root,ASC)::validate);
+		assertThrows(InvalidDataException.class,BTree.wrap(root,ASC)::validate);
 	}
 
 	@Test void routingAndUpdatesSkipUnrelatedChildren() {
@@ -246,7 +249,7 @@ class BTreeTest {
 		assertThrows(MissingDataException.class,tree::validate);
 	}
 
-	@Test void splittingALeafDoesNotLoadItsValues() {
+	@Test void splittingALeafDoesNotLoadItsValues() throws InvalidDataException {
 		@SuppressWarnings("unchecked")
 		Ref<ACell>[] refs=new Ref[16];
 		AVector<ACell> root=Vectors.empty();
@@ -314,7 +317,7 @@ class BTreeTest {
 		assertEquals(141,larger.getEntry(triple).getEncodingLength());
 	}
 
-	@Test void standaloneLeafPromotesAndCollapses() {
+	@Test void standaloneLeafPromotesAndCollapses() throws InvalidDataException {
 		AVector<ACell> pairs=Vectors.empty();
 		for (int i=0;i<16;i++) pairs=pairs.append(Vectors.of(i,i+1));
 		BTree<CVMLong,CVMLong> leaf=BTree.wrap(pairs,ASC);

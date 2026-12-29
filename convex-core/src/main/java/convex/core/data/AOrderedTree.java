@@ -6,6 +6,8 @@ import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
+import convex.core.exceptions.InvalidDataException;
+
 /**
  * Persistent ordered tree with one association per comparator-equivalent key.
  * The tree holds a stable comparator supplied by the application. Its stored
@@ -15,7 +17,7 @@ import java.util.function.Consumer;
  * @param <V> Type of matching values
  */
 public abstract class AOrderedTree<K extends ACell,V extends ACell>
-		implements IOrderedIndex<K,V>, ISingleIndex<K,V>, IUniqueIndex<K,V> {
+		implements IOrderedIndex<K,V>, ISingleIndex<K,V>, IUniqueIndex<K,V>, IValidated {
 
 	private final Comparator<? super K> order;
 
@@ -40,9 +42,10 @@ public abstract class AOrderedTree<K extends ACell,V extends ACell>
 	 * This explicit traversal is intended for tests and externally supplied
 	 * roots. It does not check the stored values or their application types.
 	 *
-	 * @throws IllegalArgumentException if the structure or ordering is invalid
+	 * @throws InvalidDataException if the structure or ordering is invalid
 	 */
-	public abstract void validate();
+	@Override
+	public abstract void validate() throws InvalidDataException;
 
 	/** Number of associations. */
 	public abstract long count();

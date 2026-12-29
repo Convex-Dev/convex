@@ -8,6 +8,7 @@ import java.util.function.IntFunction;
 
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
+import convex.core.exceptions.InvalidDataException;
 
 /**
  * Experimental persistent B+ tree of ordinary CAD3 cells. The comparator
@@ -55,6 +56,7 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 	/**
 	 * Reopens a trusted root without walking it. Use the original comparator.
 	 * Call {@link #validate()} before using data from an untrusted source.
+	 * @throws IllegalArgumentException if the root is null or exceeds the maximum node size
 	 */
 	@SuppressWarnings("unchecked")
 	public static <K extends ACell,V extends ACell> BTree<K,V> wrap(AVector<?> root,Comparator<? super K> comparator) {
@@ -399,36 +401,36 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 	 * {@code getData().validate()} separately.
 	 */
 	@Override
-	public void validate() {
+	public void validate() throws InvalidDataException {
 		try {
 			validate(root,0,null);
-		} catch (ClassCastException | ArithmeticException | NullPointerException e) {
-			throw new IllegalArgumentException("Invalid ordered tree",e);
+		} catch (IllegalArgumentException | ClassCastException | ArithmeticException | NullPointerException e) {
+			throw new InvalidDataException("Invalid ordered tree",root,e);
 		}
 	}
 
 	// The next separator is an exclusive upper bound, even if its key is nil.
-	private int validate(AVector<ACell> node,int depth,Ref<ACell> upper) {
+	private int validate(AVector<ACell> node,int depth,Ref<ACell> upper) throws InvalidDataException {
 		// 2 * 8^21 would exceed Long.MAX_VALUE.
-		if (depth>20) throw new IllegalArgumentException("Invalid tree depth");
+		if (depth>20) throw new InvalidDataException("Invalid tree depth",node);
 		boolean isLeaf=leaf(node);
 		var keys=isLeaf ? node : part(node,0);
 		long n=keys.count();
 		int min=depth==0 ? (isLeaf ? 0 : 2) : MIN;
 		if (n<min || n>MAX || (!isLeaf && (part(node,1).count()!=n || part(node,2).count()!=n))) {
-			throw new IllegalArgumentException("Invalid node width");
+			throw new InvalidDataException("Invalid node width",node);
 		}
 		K previous=null;
 		for (int i=0;i<n;i++) {
 			K key=isLeaf ? item(pair(node,i),0) : item(keys,i);
 			if (comparator().compare(key,key)!=0 || (i>0 && comparator().compare(previous,key)>=0)) {
-				throw new IllegalArgumentException("Unordered keys");
+				throw new InvalidDataException("Unordered keys",node);
 			}
 			previous=key;
 		}
 		if (isLeaf) {
 			if (upper!=null && comparator().compare(previous,asKey(upper.getValue()))>=0) {
-				throw new IllegalArgumentException("Overlapping leaves");
+				throw new InvalidDataException("Overlapping leaves",node);
 			}
 			return depth;
 		}
@@ -437,17 +439,17 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 		for (int i=0;i<n;i++) {
 			var subtree=child(node,i);
 			int h=validate(subtree,depth+1,i+1<n ? keys.getElementRef(i+1) : upper);
-			if (i>0 && h!=height) throw new IllegalArgumentException("Unequal leaf depths");
+			if (i>0 && h!=height) throw new InvalidDataException("Unequal leaf depths",node);
 			height=h;
 			if (!keys.getElementRef(i).equals(part(subtree,0).getElementRef(0))) {
-				throw new IllegalArgumentException("Incorrect separator");
+				throw new InvalidDataException("Incorrect separator",node);
 			}
 			total=Math.addExact(total,count(subtree));
 			if (!AInteger.isLong(part(node,1).get(i)) || offset(node,i+1)!=total) {
-				throw new IllegalArgumentException("Incorrect end position");
+				throw new InvalidDataException("Incorrect end position",node);
 			}
 		}
-		if (((AInteger)node.get(3)).longValue()!=height-depth) throw new IllegalArgumentException("Incorrect branch height");
+		if (((AInteger)node.get(3)).longValue()!=height-depth) throw new InvalidDataException("Incorrect branch height",node);
 		return height;
 	}
 
