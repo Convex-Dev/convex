@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import org.junit.jupiter.api.Test;
 
@@ -38,7 +39,7 @@ class IndexPlanningTest {
 		}
 	}
 
-	private static final class Provider implements TableView.Indexed, DatabaseView {
+	private static class Provider implements TableView.Indexed, DatabaseView {
 		String selected;
 		int scans;
 		boolean available = true;
@@ -70,6 +71,93 @@ class IndexPlanningTest {
 		private void visit(Consumer<AVector<ACell>> action) {
 			action.accept(Vectors.of(1, "red", 9));
 			action.accept(Vectors.of(2, "RED", 12));
+		}
+	}
+
+	private static final class OrderedProvider extends Provider implements TableView.Scannable {
+		int openings, plans, attempts, visits;
+		boolean refuse;
+		boolean fail;
+
+		@Override public DatabaseView forQuery() {
+			openings++;
+			return this;
+		}
+
+		@Override public List<AccessPath> accessPaths(Scan request) {
+			if (!request.order().equals(List.of(new Ordering(2, true, true)))) return List.of();
+			plans++;
+			return available ? List.of(new AccessPath("price", 1, 1)) : List.of();
+		}
+
+		@Override public boolean tryScan(String path, Scan request, Predicate<AVector<ACell>> visitor) {
+			assertEquals("price", path);
+			attempts++;
+			if (fail) throw new IllegalStateException("Provider failed");
+			if (!available || refuse) return false;
+			visits++;
+			if (visitor.test(Vectors.of(2, "RED", 12))) {
+				visits++;
+				visitor.test(Vectors.of(1, "red", 9));
+			}
+			return true;
+		}
+	}
+
+	@Test void replanOnceOnSameReadScopeAndReuseReplacement() throws Exception {
+		var provider = new OrderedProvider();
+		try (var c = ConvexDriver.connectView("SHOP", provider);
+				var query = c.prepareStatement("SELECT price FROM items WHERE price < ? ORDER BY price DESC LIMIT 1")) {
+			int initial = provider.plans;
+			assertTrue(initial > 0);
+			query.setInt(1, 13);
+			prices(query.executeQuery(), 12);
+			assertEquals(1, provider.visits);
+			assertEquals(initial, provider.plans);
+			provider.available = false;
+			query.setInt(1, 10);
+			prices(query.executeQuery(), 9);
+			assertEquals(2, provider.openings);
+			assertEquals(2, provider.attempts);
+			assertEquals(1, provider.scans);
+			assertEquals(initial * 2, provider.plans);
+			query.setInt(1, 15);
+			prices(query.executeQuery(), 12);
+			assertEquals(3, provider.openings);
+			assertEquals(2, provider.attempts);
+			assertEquals(2, provider.scans);
+			assertEquals(initial * 2, provider.plans);
+		}
+	}
+
+	@Test void boundNullAndProviderErrorsDoNotTriggerReplanning() throws Exception {
+		var provider = new OrderedProvider();
+		try (var c = ConvexDriver.connectView("SHOP", provider);
+				var query = c.prepareStatement("SELECT price FROM items WHERE price < ? ORDER BY price DESC LIMIT 1")) {
+			int initial = provider.plans;
+			query.setNull(1, java.sql.Types.INTEGER);
+			prices(query.executeQuery());
+			assertEquals(0, provider.attempts);
+			query.setInt(1, 10);
+			prices(query.executeQuery(), 9);
+			assertEquals(2, provider.visits);
+			provider.fail = true;
+			var error = assertThrows(java.sql.SQLException.class, query::executeQuery);
+			assertTrue(error.getMessage().contains("Provider failed"), error.getMessage());
+			assertEquals(2, provider.attempts);
+			assertEquals(initial, provider.plans);
+		}
+	}
+
+	@Test void secondRefusalSortsLocallyWithoutRestarting() throws Exception {
+		var provider = new OrderedProvider();
+		provider.refuse = true;
+		try (var c = ConvexDriver.connectView("SHOP", provider);
+				var query = c.prepareStatement("SELECT price FROM items ORDER BY price DESC LIMIT 1")) {
+			prices(query.executeQuery(), 12);
+			assertEquals(1, provider.openings);
+			assertEquals(2, provider.attempts);
+			assertEquals(1, provider.scans);
 		}
 	}
 
@@ -125,6 +213,71 @@ class IndexPlanningTest {
 			try (var result = s.executeQuery("SELECT count(*) FROM items WHERE label = 'red'")) {
 				assertTrue(result.next());
 				assertEquals(510, result.getLong(1));
+			}
+		}
+	}
+
+	private static void prices(java.sql.ResultSet rows, Integer... expected) throws Exception {
+		try (rows) {
+			for (Integer price : expected) {
+				assertTrue(rows.next(), "Missing " + price);
+				if (price == null) assertNull(rows.getObject(1));
+				else assertEquals(price.intValue(), rows.getInt(1));
+			}
+			assertFalse(rows.next());
+		}
+	}
+
+	@Test void rangeOnSecondColumnOrdersInEitherDirectionAndPagesAfterFiltering() throws Exception {
+		var table = new BTreeTable(new Root<>(), Items.INSTANCE, (a, b) -> ((AInteger) a).compareTo((AInteger) b));
+		for (int i = 0; i < 512; i++) table.insert(Vectors.of(i, i < 200 ? "red" : "blue", i % 200));
+		table.insert(Vectors.of(512, "red", null));
+		table.insert(Vectors.of(513, "red", 40));
+		var db = new BTreeDatabaseView(Map.of("ITEMS", table));
+		try (var c = ConvexDriver.connectView("SHOP", db, db, db); var s = c.createStatement()) {
+			s.execute("CREATE INDEX by_label_price ON items (label, price DESC)");
+			String red = "SELECT price, id FROM items WHERE label = 'red' ";
+			String range = red + "AND price >= 40 AND price < 47 ";
+			String page = range + "AND id <> 45 ORDER BY price DESC LIMIT 3 OFFSET 1";
+			String explain = plan(c, page);
+			assertTrue(explain.contains("ConvexRangeScan") && explain.contains("BY_LABEL_PRICE")
+					&& !explain.contains("Sort") && explain.contains("fetch=[3]"), explain);
+			prices(s.executeQuery(page), 44, 43, 42);
+			prices(s.executeQuery(range + "ORDER BY price"), 40, 40, 41, 42, 43, 44, 45, 46);
+			prices(s.executeQuery(red + "AND 40 < price AND price <= 43 ORDER BY price DESC"), 43, 42, 41);
+			prices(s.executeQuery(red + "ORDER BY price DESC NULLS FIRST LIMIT 2"), null, 199);
+			prices(s.executeQuery(red + "ORDER BY price DESC NULLS LAST LIMIT 2"), 199, 198);
+			String bounded = plan(c, red + "AND price BETWEEN 40 AND 43");
+			assertTrue(bounded.contains("ConvexRangeScan") && bounded.contains("candidates=[5"), bounded);
+			prices(s.executeQuery(red + "AND price BETWEEN 40 AND 43 ORDER BY price"), 40, 40, 41, 42, 43);
+			prices(s.executeQuery(red + "AND price < 10 AND price >= 11 ORDER BY price"));
+			String ordered = "SELECT price FROM items ORDER BY label DESC, price ASC LIMIT 2";
+			String reverse = plan(c, ordered);
+			assertTrue(reverse.contains("ConvexRangeScan") && !reverse.contains("Sort"), reverse);
+			prices(s.executeQuery(ordered), 0, 1);
+			String incompatible = plan(c, "SELECT price FROM items ORDER BY label ASC, price ASC LIMIT 2");
+			assertFalse(incompatible.contains("ConvexRangeScan"), incompatible);
+			String sorted = plan(c, range + "ORDER BY price");
+			assertTrue(sorted.contains("ConvexRangeScan") && !sorted.contains("Sort"), sorted);
+			try (var pageQuery = c.prepareStatement(range + "ORDER BY price LIMIT ? OFFSET ?")) {
+				pageQuery.setInt(1, 2);
+				pageQuery.setInt(2, 2);
+				prices(pageQuery.executeQuery(), 41, 42);
+				pageQuery.setInt(2, 20);
+				prices(pageQuery.executeQuery());
+			}
+			try (var p = c.prepareStatement("SELECT price FROM items WHERE label = ? AND price < ? ORDER BY price DESC LIMIT 2")) {
+				p.setString(1, "red");
+				p.setInt(2, 80);
+				prices(p.executeQuery(), 79, 78);
+				p.setNull(1, java.sql.Types.VARCHAR);
+				prices(p.executeQuery());
+				p.setString(1, "red");
+				s.execute("DROP INDEX by_label_price");
+				p.setInt(2, 50);
+				prices(p.executeQuery(), 49, 48);
+				p.setInt(2, 30);
+				prices(p.executeQuery(), 29, 28);
 			}
 		}
 	}

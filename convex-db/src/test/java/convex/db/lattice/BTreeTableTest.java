@@ -8,6 +8,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -62,6 +63,43 @@ class BTreeTableTest {
 		var rows = new ArrayList<AVector<ACell>>();
 		view.forEachMatch("label", Vectors.of(label), rows::add);
 		return rows;
+	}
+
+	@Test void sqlRangesMatchSortedRowsAcrossBoundsDirectionsAndIndexChanges() {
+		var table = table();
+		for (int i = 0; i < 256; i++) table.insert(Vectors.of(i, "red", i % 13 == 0 ? null : i % 31));
+		var mounted = new BTreeDatabaseView(Map.of("ITEMS", table));
+		var original = mounted.forQuery();
+		var before = original.getTableView("ITEMS");
+		for (boolean descending : List.of(false, true)) {
+			assertTrue(table.createIndex("ordered", false, List.of(new BTreeTable.Order(2, descending))));
+			var view = table.view();
+			assertTrue(table.dropIndex("ordered"));
+			assertSame(before, original.getTableView("ITEMS"));
+			for (boolean reverse : List.of(false, true)) {
+				var order = List.of(new TableView.Ordering(2, reverse, reverse));
+				for (boolean lower : List.of(false, true)) {
+					for (boolean inclusive : List.of(false, true)) {
+						var bound = new TableView.Bound(2, lower, inclusive, CVMLong.create(19));
+						var request = new TableView.Scan(Map.of(), Set.of(), List.of(bound), order, Long.MAX_VALUE);
+						var prices = new ArrayList<Long>();
+						view.forEachRow(row -> {
+							if (row.get(2) == null) return;
+							long value = ((AInteger) row.get(2)).longValue();
+							if (value == 19 ? inclusive : lower == (value > 19)) prices.add(value);
+						});
+						prices.sort(reverse ? Comparator.reverseOrder() : Comparator.naturalOrder());
+						var paths = view.accessPaths(request);
+						assertEquals(1, paths.size()); // custom comparators offer no SQL order
+						assertEquals(prices.size(), paths.getFirst().rows());
+						var actual = new ArrayList<Long>();
+						assertTrue(view.tryScan("ordered", request, row -> actual.add(((AInteger) row.get(2)).longValue())));
+						assertEquals(prices, actual);
+						assertFalse(table.view().tryScan("ordered", request, row -> fail("Dropped index")));
+					}
+				}
+			}
+		}
 	}
 
 	@Test void duplicatesMoveAndDeleteInOneSnapshot() {

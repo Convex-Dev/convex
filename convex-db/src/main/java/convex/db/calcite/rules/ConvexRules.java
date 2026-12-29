@@ -25,6 +25,7 @@ import convex.db.calcite.rel.ConvexIndexScan;
 import convex.db.calcite.rel.ConvexJoin;
 import convex.db.calcite.rel.ConvexMergeJoin;
 import convex.db.calcite.rel.ConvexProject;
+import convex.db.calcite.rel.ConvexRangeScan;
 import convex.db.calcite.rel.ConvexSort;
 import convex.db.calcite.rel.ConvexTableScan;
 
@@ -52,8 +53,28 @@ public class ConvexRules {
 			for (var path : filter.accessPaths(scan)) {
 				call.transformTo(new ConvexIndexScan(scan, filter, path));
 			}
+			ConvexRangeScan.offer(call, scan, filter, null, null);
 		}
 	};
+
+	// Match the physical alternatives even when Calcite has pushed a
+	// projection below the sort. Each replacement prices the entire scan.
+	@SuppressWarnings("deprecation")
+	private static RelOptRule orderedScan(boolean project, boolean filter) {
+		var child = RelOptRule.operand(ConvexTableScan.class, RelOptRule.none());
+		if (filter) child = RelOptRule.operand(ConvexFilter.class, child);
+		if (project) child = RelOptRule.operand(ConvexProject.class, child);
+		return new RelOptRule(RelOptRule.operand(ConvexSort.class, child),
+				"ConvexOrderedScan" + (project ? "Project" : "") + (filter ? "Filter" : "")) {
+			@Override public void onMatch(RelOptRuleCall call) {
+				int i = 1;
+				ConvexSort sort = call.rel(0);
+				ConvexProject projection = project ? call.rel(i++) : null;
+				ConvexFilter condition = filter ? call.rel(i++) : null;
+				ConvexRangeScan.offer(call, call.rel(i), condition, projection, sort);
+			}
+		};
+	}
 
 	/** Rule to convert LogicalProject to ConvexProject. */
 	public static final ConvexProjectRule PROJECT = ConvexProjectRule.INSTANCE;
@@ -78,8 +99,12 @@ public class ConvexRules {
 	 * TABLE_SCAN is not needed here — TranslatableTable.toRel() creates
 	 * ConvexTableScan directly. */
 	public static List<RelOptRule> rules() {
-		return List.of(FILTER, INDEX_SCAN, PROJECT, SORT, AGGREGATE, JOIN, MERGE_JOIN, TO_ENUMERABLE);
+		return RULES;
 	}
+
+	private static final List<RelOptRule> RULES = List.of(FILTER, INDEX_SCAN, PROJECT, SORT,
+			orderedScan(false, false), orderedScan(false, true), orderedScan(true, false),
+			orderedScan(true, true), AGGREGATE, JOIN, MERGE_JOIN, TO_ENUMERABLE);
 
 	/** Alias for rules() - returns query rules. */
 	public static List<RelOptRule> queryRules() {

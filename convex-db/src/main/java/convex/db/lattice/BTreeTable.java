@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import convex.core.data.ABlob;
 import convex.core.data.ACell;
@@ -104,7 +105,7 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 	/** A persistable column order, using the table's declared logical type. */
 	public record Order(int ordinal, boolean descending) {}
 
-	private record Secondary(Index spec, AString name, VectorComparator order) {}
+	private record Secondary(Index spec, AString name, VectorComparator order, List<Order> sqlOrder) {}
 
 	private record Definition(TableView.Binding binding, TableView.ColumnType[] types,
 			Comparator<ACell> primary, Map<String, Secondary> indexes, AVector<ACell> empty) {}
@@ -136,7 +137,7 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 				if (column.ordinal >= types.length) throw new IllegalArgumentException("Unknown column " + column.ordinal);
 			}
 			var name = Strings.create(index.name);
-			var secondary = new Secondary(index, name, index.order(primaryOrder));
+			var secondary = new Secondary(index, name, index.order(primaryOrder), List.of());
 			if (entries.put(index.name, secondary) != null) throw new IllegalArgumentException("Duplicate index " + name);
 			roots = roots.assoc(name, Vectors.empty());
 		}
@@ -201,8 +202,8 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		if (cached != null && cached.stored == stored) return cached.indexes;
 		var result = new LinkedHashMap<>(definition.indexes);
 		stored.forEach((name, spec) -> {
-			var index = compile(name.toString(), spec);
-			if (result.put(index.name, new Secondary(index, name, index.order(definition.primary))) != null) {
+			var index = compile(name, spec);
+			if (result.put(index.spec.name, index) != null) {
 				throw new IllegalStateException("Index conflicts with application definition: " + name);
 			}
 		});
@@ -212,8 +213,9 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 
 	// Each descriptor holds [unique? [column descending?] ...]. Only these
 	// reproducible orders may be added at runtime. Custom orders stay in Java.
-	private Index compile(String name, AVector<ACell> spec) {
+	private Secondary compile(AString name, AVector<ACell> spec) {
 		var columns = new ArrayList<Column>();
+		var ordering = new ArrayList<Order>();
 		for (int i = 1; i < spec.count(); i++) {
 			var part = (AVector<?>) spec.get(i);
 			int ordinal = Math.toIntExact(((AInteger) part.get(0)).longValue());
@@ -226,9 +228,12 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 				default -> throw new UnsupportedOperationException("No stored index order for " + type);
 			};
 			order = Comparator.nullsLast(order);
-			columns.add(new Column(ordinal, CVMBool.TRUE.equals(part.get(1)) ? order.reversed() : order));
+			boolean descending = CVMBool.TRUE.equals(part.get(1));
+			columns.add(new Column(ordinal, descending ? order.reversed() : order));
+			ordering.add(new Order(ordinal, descending));
 		}
-		return new Index(name, CVMBool.TRUE.equals(spec.get(0)), columns);
+		var index = new Index(name.toString(), CVMBool.TRUE.equals(spec.get(0)), columns);
+		return new Secondary(index, name, index.order(definition.primary), List.copyOf(ordering));
 	}
 
 	/** Builds a complete index on the current rows. Returns false if the name is taken. */
@@ -244,8 +249,9 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		return exclusive().transact(draft -> {
 			var state = draft.value();
 			if (draft.indexes(state).containsKey(name)) return false;
-			var spec = compile(name, descriptor);
-			var tree = BTree.<AVector<ACell>, ACell>empty(spec.order(definition.primary));
+			var compiled = compile(key, descriptor);
+			var spec = compiled.spec;
+			var tree = BTree.<AVector<ACell>, ACell>empty(compiled.order);
 			for (var entry : draft.primary().tree()) {
 				var row = entry.getValue();
 				var composite = spec.key(row);
@@ -329,7 +335,7 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 	}
 
 	/** Read-only table snapshot. The ordered trees can also be scanned directly. */
-	public static final class View implements TableView.Keyed, TableView.Indexed {
+	public static final class View implements TableView.Keyed, TableView.Indexed, TableView.Scannable {
 		// Bind the roots lazily. A primary lookup need not fetch the secondary tree.
 		private final BTreeTable fixed;
 		private final Map<String, Secondary> indexes;
@@ -380,7 +386,10 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		// equality and index orders. Stop the usable prefix at such a column.
 		private boolean usable(int column, Map<Integer, ACell> equalities) {
 			if (!equalities.containsKey(column)) return false;
-			var value = equalities.get(column);
+			return compatible(column, equalities.get(column));
+		}
+
+		private boolean compatible(int column, ACell value) {
 			if (value == null) return true;
 			return switch (fixed.definition.types[column].typeName()) {
 				case "INTEGER", "BIGINT", "DATE", "TIMESTAMP" -> value instanceof AInteger;
@@ -492,6 +501,96 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 				length++;
 			}
 			return length;
+		}
+
+		private record Window(AOrderedTree<AVector<ACell>, ACell> tree, long start, long end,
+				boolean reverse, double selectivity) {}
+
+		private Window window(Secondary index, Scan request) {
+			// An arbitrary Java comparator can group SQL-distinct keys or
+			// reverse their order. Only declared SQL orders justify bounds.
+			var order = index.sqlOrder;
+			if (order.isEmpty()) return null;
+			var values = request.equalities();
+			int known = usablePrefix(index.spec, values);
+			int length = known;
+			while (length < order.size()) {
+				int column = order.get(length).ordinal;
+				if (!request.parameters().contains(column) && !usable(column, values)) break;
+				length++;
+			}
+			int next = length;
+			Boolean reverse = null;
+			for (var sort : request.order()) {
+				if (usable(sort.column(), values) || request.parameters().contains(sort.column())) continue;
+				if (next == order.size()) return null;
+				var field = order.get(next++);
+				if (field.ordinal != sort.column() || sort.nullsFirst() != sort.descending()) return null;
+				boolean backwards = field.descending != sort.descending();
+				if (reverse != null && reverse != backwards) return null;
+				reverse = backwards;
+			}
+			var range = length < order.size() ? order.get(length) : null;
+			boolean bounded = range != null && request.bounds().stream().anyMatch(b ->
+					b.column() == range.ordinal && compatible(b.column(), b.value()));
+			if (!bounded && request.order().isEmpty()) return null;
+			if (!bounded && reverse == null && length == 0) return null;
+
+			var tree = secondary(index.spec.name);
+			var key = prefix(index.spec, known, values);
+			// Each endpoint already includes the equality prefix. Only seek
+			// the prefix itself on a side with no concrete range constraint.
+			long start = -1, end = -1;
+			double selectivity = Math.pow(0.15, length - known);
+			if (bounded) {
+				for (var bound : request.bounds()) {
+					if (bound.column() != range.ordinal || !compatible(bound.column(), bound.value())) continue;
+					if (known < length || bound.value() == null) {
+						selectivity *= 0.5;
+						continue;
+					}
+					var endpoint = key.append(bound.value());
+					boolean lower = bound.lower() != range.descending;
+					long position = lower == bound.inclusive() ? OrderedTrees.seekPrefix(tree, endpoint)
+							: OrderedTrees.seekAfterPrefix(tree, endpoint);
+					if (lower) start = Math.max(start, position);
+					else if (end < 0 || position < end) end = position;
+				}
+				// Comparisons exclude null. Ascending SQL indexes sort it last.
+				if (known == length) {
+					if (range.descending && start < 0) start = OrderedTrees.seekAfterPrefix(tree, key.append(null));
+					if (!range.descending && end < 0) end = OrderedTrees.seekPrefix(tree, key.append(null));
+				}
+			}
+			if (start < 0) start = OrderedTrees.seekPrefix(tree, key);
+			if (end < 0) end = OrderedTrees.seekAfterPrefix(tree, key);
+			return new Window(tree, start, Math.max(start, end), Boolean.TRUE.equals(reverse), selectivity);
+		}
+
+		@Override public List<AccessPath> accessPaths(Scan request) {
+			var result = new ArrayList<AccessPath>();
+			double depth = levels(getRowCount());
+			for (var index : indexes.values()) {
+				var run = window(index, request);
+				if (run == null) continue;
+				double rows = Math.min(request.requestedRows(), (run.end - run.start) * run.selectivity);
+				result.add(new AccessPath(index.spec.name, rows, depth * (2 + rows)));
+			}
+			return result;
+		}
+
+		@Override public boolean tryScan(String name, Scan request, Predicate<AVector<ACell>> visitor) {
+			var index = indexes.get(name);
+			if (index == null) return false;
+			var run = window(index, request);
+			if (run == null) return false;
+			var entries = run.tree.listIterator(run.reverse ? run.end : run.start);
+			var rows = primary();
+			for (long i = run.start; i < run.end; i++) {
+				var key = (run.reverse ? entries.previous() : entries.next()).getKey();
+				if (!visitor.test(rows.get(key.get(key.count() - 1)))) break;
+			}
+			return true;
 		}
 	}
 }

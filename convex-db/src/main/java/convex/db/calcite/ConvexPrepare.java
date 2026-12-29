@@ -2,6 +2,8 @@ package convex.db.calcite;
 
 import java.lang.reflect.Type;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 
 import org.apache.calcite.adapter.enumerable.EnumerableConvention;
@@ -43,10 +45,42 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 	public <T> CalciteSignature<T> prepareSql(Context context, Query<T> query, Type elementType, long maxRowCount) {
 		CalciteSignature<T> plan = super.prepareSql(context, query, elementType, maxRowCount);
 		if (plan.statementType != Meta.StatementType.SELECT) return plan;
+		var current = new AtomicReference<>(plan);
+		var schema = List.copyOf(context.getDefaultSchemaPath());
 		// The delegated signature already applies the JDBC row limit.
 		return new CalciteSignature<>(plan.sql, plan.parameters, plan.internalParameters, plan.rowType,
 				plan.columns, plan.cursorFactory, plan.rootSchema, plan.getCollationList(), -1,
-				ctx -> plan.enumerable(new ConvexSchemaFactory.QueryContext(ctx)), plan.statementType);
+				ctx -> {
+					var read = new ConvexSchemaFactory.QueryContext(ctx);
+					var attempt = current.get();
+					read.internal = attempt.internalParameters;
+					read.canReplan = query.sql != null && schema.equals(context.getDefaultSchemaPath());
+					try {
+						return attempt.enumerable(read);
+					} catch (ConvexSchemaFactory.Replan lost) {
+						// Only the physical path disappeared. Keep this SELECT's
+						// snapshots and parameters, and let Calcite choose again.
+						read.canReplan = false;
+						CalcitePrepare.Dummy.push(context);
+						CalciteSignature<T> replacement;
+						try {
+							replacement = super.prepareSql(context, query, elementType, maxRowCount);
+						} finally {
+							CalcitePrepare.Dummy.pop(context);
+						}
+						if (replacement.statementType != plan.statementType || !Objects.equals(plan.rowType, replacement.rowType)
+								|| !plan.parameters.equals(replacement.parameters)) {
+							throw new IllegalStateException("Query definition changed during replanning");
+						}
+						read.internal = replacement.internalParameters;
+						var result = replacement.enumerable(read);
+						current.compareAndSet(attempt, replacement);
+						return result;
+					} finally {
+						// Never restart lazy fetching, which might already have delivered rows.
+						read.canReplan = false;
+					}
+				}, plan.statementType);
 	}
 
 	@Override

@@ -88,8 +88,10 @@ Scans, lookups and counts must agree for the same view. For a standard database
 Calcite uses `SQLDatabase.snapshot()` to capture the mounted database once per
 query execution. This shares the immutable database value without copying rows
 or taking a writer claim. The snapshot is read-only and holds no signing key.
-An application mounting a custom view controls its own read scope and supplies
-views over one snapshot when it needs consistency across multiple tables.
+Custom mounts can override `DatabaseView.forQuery()` to capture a shared
+snapshot on first access. The default returns the mount itself. A
+`BTreeDatabaseView` pins each table on first access within the query.
+Independent table roots have no common snapshot instant.
 See [custom JDBC views](JDBC.md#custom-database-views) for mounting examples.
 
 The standard database implements `TransactionalComponent`. Both transaction
@@ -127,6 +129,36 @@ the existing unnamed method. A regular filter over a scan can still use
 an index added after preparation. Neither result ordering nor uniqueness
 is inferred from an estimate, so dropping an index cannot invalidate a
 sort or change the meaning of a prepared query.
+
+### Ranges and ordered pages
+
+Implement `TableView.Scannable` to offer bounded or ordered paths to Calcite.
+`accessPaths(Scan)` receives column equalities, parameterised columns, lower
+and upper bounds with inclusivity, and the requested SQL order including
+null placement. A null bound denotes an unknown parameter during planning.
+All column numbers refer to the original table, even under a projection.
+
+```sql
+CREATE INDEX by_label_price ON items (label, price DESC);
+EXPLAIN PLAN FOR
+SELECT price, id FROM items
+WHERE label = 'red' AND price >= 40 AND price < 47 AND id <> 45
+ORDER BY price DESC LIMIT 3 OFFSET 1;
+```
+
+When Calcite selects `ConvexRangeScan` with this order and page, it can omit
+the sort. The B-tree provider seeks both ends of the interval after the
+equality prefix. It can traverse the index forwards or backwards when all
+remaining sort columns agree on direction relative to the index and on null
+placement. Only SQL-defined orders qualify. An application-defined comparator
+can still serve equality probes.
+
+At execution `tryScan` must visit every qualifying row once in the requested
+order, and may include extra candidates. The visitor rechecks the complete
+predicate, skips the offset and returns false once the page is full.
+`requestedRows` helps estimate cost. Stopping at that many candidates could
+leave the page short when the filter rejects some. If the path or order is unavailable
+on the execution snapshot, return false before the first visit.
 
 ## Experimental B-tree table
 

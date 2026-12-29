@@ -6,6 +6,12 @@ package convex.db.lattice;
  * Names are resolved as stored. Looking up a table must not create it.
  */
 public interface DatabaseView {
+	/**
+	 * Read scope shared by the scans of one SELECT. A component over a common
+	 * root can return a view of one atomic snapshot. By default the mount
+	 * manages its own read scope.
+	 */
+	default DatabaseView forQuery() { return this; }
 
 	/** Names visible to this reader. */
 	String[] getTableNames();

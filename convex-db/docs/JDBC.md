@@ -202,6 +202,15 @@ visiting any rows and Calcite will scan. A composite primary key is fine.
 See [IndexDdlTest](../src/test/java/convex/db/calcite/IndexDdlTest.java)
 for an independent provider.
 
+For [ranges and ordered pages](LATTICE-DB-ARCHITECTURE.md#ranges-and-ordered-pages),
+implement `TableView.Scannable`. A prepared SELECT first tries its cached plan.
+If a provider declines a planned range or order before the result opens, the
+adapter lets Calcite replan once with the same parameters and read scope,
+then caches the replacement. A second refusal, a refusal during lazy fetching
+or a changed default schema uses a local scan with the required filter, sort
+and page. Writes, binding errors and other execution errors are never retried
+by this mechanism.
+
 ## URL Format
 
 Follows standard JDBC conventions (H2, Derby, HSQLDB style):

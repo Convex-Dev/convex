@@ -186,7 +186,7 @@ public class ConvexFilter extends Filter implements ConvexRel {
 	/**
 	 * Resolves a RexNode to an ACell value. Handles literals and dynamic params.
 	 */
-	private static ACell resolveValue(RexNode node, DataContext ctx) {
+	static ACell resolveValue(RexNode node, DataContext ctx) {
 		if (node instanceof RexLiteral lit) {
 			return ConvexExpressionEvaluator.literalToCell(lit);
 		}

@@ -32,6 +32,17 @@ public final class BTreeDatabaseView implements DatabaseView, DatabaseWriter, In
 
 	@Override public String[] getTableNames() { return tables.keySet().toArray(String[]::new); }
 
+	/** Independent table roots remain independent. Pin each once, on first use. */
+	@Override public DatabaseView forQuery() {
+		return new DatabaseView() {
+			private final Map<String, BTreeTable.View> reads = new java.util.concurrent.ConcurrentHashMap<>();
+			@Override public String[] getTableNames() { return BTreeDatabaseView.this.getTableNames(); }
+			@Override public TableView getTableView(String name) {
+				return reads.computeIfAbsent(name, BTreeDatabaseView.this::getTableView);
+			}
+		};
+	}
+
 	@Override public BTreeTable.View getTableView(String name) {
 		var table = tables.get(name);
 		return table == null ? null : table.view();

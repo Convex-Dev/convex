@@ -20,7 +20,7 @@ import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.type.SqlTypeName;
 
 import convex.core.data.ACell;
-import convex.core.lang.RT;
+import convex.core.data.prim.AInteger;
 import convex.db.calcite.convention.ConvexConvention;
 import convex.db.calcite.convention.ConvexEnumerable;
 import convex.db.calcite.convention.ConvexRel;
@@ -65,51 +65,31 @@ public class ConvexSort extends Sort implements ConvexRel {
 			rows.add(row);
 		}
 
-		// Sort if there's a collation
+		return finish(rows, collation, getInput().getRowType(), limit(offset, ctx, 0), limit(fetch, ctx, Long.MAX_VALUE));
+	}
+
+	static long limit(RexNode node, DataContext ctx, long defaultValue) {
+		if (node == null) return defaultValue;
+		ACell value = ConvexFilter.resolveValue(node, ctx);
+		if (value instanceof AInteger n && n.isLong() && n.longValue() >= 0) return n.longValue();
+		throw new IllegalArgumentException("OFFSET and FETCH require non-negative integers");
+	}
+
+	static ConvexEnumerable finish(List<ACell[]> rows, RelCollation collation, RelDataType rowType, long offset, long fetch) {
 		if (!collation.getFieldCollations().isEmpty()) {
-			rows.sort(createComparator());
+			rows.sort(createComparator(collation, rowType));
 		}
-
-		// Apply OFFSET
-		int offsetVal = 0;
-		if (offset != null) {
-			ACell offsetCell = ConvexExpressionEvaluator.literalToCell(
-				(org.apache.calcite.rex.RexLiteral) offset);
-			if (offsetCell != null) {
-				offsetVal = ((Number) RT.jvm(offsetCell)).intValue();
-			}
-		}
-
-		// Apply FETCH (LIMIT)
-		int fetchVal = rows.size();
-		if (fetch != null) {
-			ACell fetchCell = ConvexExpressionEvaluator.literalToCell(
-				(org.apache.calcite.rex.RexLiteral) fetch);
-			if (fetchCell != null) {
-				fetchVal = ((Number) RT.jvm(fetchCell)).intValue();
-			}
-		}
-
-		// Apply offset and limit
-		int end = Math.min(offsetVal + fetchVal, rows.size());
-		if (offsetVal > 0 || end < rows.size()) {
-			if (offsetVal >= rows.size()) {
-				rows = List.of();
-			} else {
-				rows = rows.subList(offsetVal, end);
-			}
-		}
-
-		return ConvexEnumerable.of(rows);
+		int start = (int) Math.min(offset, rows.size());
+		int end = start + (int) Math.min(fetch, rows.size() - start);
+		return ConvexEnumerable.of(rows.subList(start, end));
 	}
 
 	/**
 	 * Creates a row comparator by selecting a type-specific cell comparator
 	 * for each sort field based on the column's SQL type.
 	 */
-	private Comparator<ACell[]> createComparator() {
+	private static Comparator<ACell[]> createComparator(RelCollation collation, RelDataType inputRowType) {
 		List<RelFieldCollation> fields = collation.getFieldCollations();
-		RelDataType inputRowType = getInput().getRowType();
 		List<RelDataTypeField> fieldList = inputRowType.getFieldList();
 
 		// Pre-select a comparator per sort field

@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import convex.core.data.ACell;
 import convex.core.data.AVector;
@@ -89,5 +90,33 @@ public interface TableView {
 			if (name == null || name.isBlank() || !Double.isFinite(rows) || rows < 0
 					|| !Double.isFinite(cost) || cost < 0) throw new IllegalArgumentException("Invalid access path");
 		}
+	}
+
+	/** One side of a range. A null value denotes an unbound parameter during planning only. */
+	record Bound(int column, boolean lower, boolean inclusive, ACell value) {}
+
+	/** Required SQL ordering on a column, including null placement. */
+	record Ordering(int column, boolean descending, boolean nullsFirst) {}
+
+	/**
+	 * Conjunctive constraints and required output order in table column ordinals.
+	 * Equalities and parameters follow Indexed.accessPaths. The requested row
+	 * count includes offset and is a costing hint only. Long.MAX_VALUE means all.
+	 */
+	record Scan(Map<Integer, ACell> equalities, Set<Integer> parameters, List<Bound> bounds,
+			List<Ordering> order, long requestedRows) {}
+
+	/** Optional ordered or bounded access, independent of storage and Calcite. */
+	interface Scannable extends TableView {
+		/** Every alternative must be able to deliver the requested order. */
+		List<AccessPath> accessPaths(Scan request);
+
+		/**
+		 * Visit each candidate once in the required order, stopping when the
+		 * visitor returns false. Include every matching row. Return true even
+		 * for an empty run or early stop. Return false before visiting anything
+		 * if this snapshot cannot provide the planned path and order.
+		 */
+		boolean tryScan(String name, Scan request, Predicate<AVector<ACell>> visitor);
 	}
 }

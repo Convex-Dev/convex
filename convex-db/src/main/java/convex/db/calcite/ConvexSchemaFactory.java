@@ -55,18 +55,33 @@ public class ConvexSchemaFactory implements SchemaFactory {
 	static final class QueryContext implements DelegatingContext {
 		private final DataContext source;
 		private final Map<String, ConvexSchema> schemas = new ConcurrentHashMap<>();
+		Map<String, Object> internal = Map.of();
+		boolean canReplan;
 
 		QueryContext(DataContext source) { this.source = source; }
 		@Override public DataContext source() { return source; }
+		@Override public Object get(String name) {
+			return internal.containsKey(name) ? internal.get(name) : source.get(name);
+		}
 
 		ConvexSchema snapshot(String name) {
 			return schemas.computeIfAbsent(name, key -> {
 				ConvexSchema mount = executingSchema(source, key);
 				SQLDatabase db = mount.getDatabase();
-				// Custom providers own their read scope.
-				return db == null ? mount : new ConvexSchema(db.snapshot(), key);
+				if (db != null) return new ConvexSchema(db.snapshot(), key);
+				var read = mount.getView().forQuery();
+				return read == mount.getView() ? mount : new ConvexSchema(read, key);
 			});
 		}
+	}
+
+	static final class Replan extends RuntimeException {
+		private static final long serialVersionUID = 1L;
+	}
+
+	/** Only a SELECT still binding its first attempt can retry. */
+	public static void unavailablePath(DataContext context) {
+		if (context instanceof QueryContext query && query.canReplan) throw new Replan();
 	}
 
 	/** Redirect this statement's scans without changing any connection-wide mounts. */
