@@ -396,12 +396,34 @@ merges rows. The tree component supplies no incoming merge rule. Syncing a
 fork that changed on both sides raises a conflict. See the
 [composition and rollback tests](../src/test/java/convex/lattice/BTreeComponentTest.java).
 
+### Maps of child components
+
+The experimental `ComponentMap<K,V,C>` binds a child of type `C` to the
+stored value `V` at each key `K`. Use `ComponentMap.hashMap` for a hash map
+or `ComponentMap.index` for an Index. For example, a topic binds its queues
+to the partition map and passes along its clock.
+
+```java
+ComponentMap<ACell,AVector<ACell>,LatticeQueue> partitions =
+    ComponentMap.hashMap(entry(TopicLattice.KEY_PARTITIONS),
+        (id, slot) -> new LatticeQueue(slot, clock));
+partitions.get(CVMLong.ZERO).offer(message);
+```
+
+`get(key)` passes the requested key and a live entry cursor to the factory,
+even for a missing key. The first changed write creates the entry.
+`forEach` visits the stored keys from one snapshot and binds live children.
+With an Index, different keys with the same bytes can address the same
+entry. Rebuild the view when rebinding its parent, as
+[`LatticeTopic`](../src/main/java/convex/lattice/queue/LatticeTopic.java)
+does. Use the parent for transactions, snapshots and publication.
+
 ### Sequences of child components
 
-Use a sequence when a child's place is its zero-based position. A project
-extending `AMapComponent` with `ACell` values can expose tasks whose stored
-state is an `AString`. Each call to `get(i)` binds a fresh `Task` to the
-project's current editing view.
+Use the experimental sequence components when a child's place is its
+zero-based position. A project extending `AMapComponent` with `ACell` values
+can expose tasks whose stored state is an `AString`. Each call to `get(i)`
+binds a fresh `Task` to the project's current editing view.
 
 ```java
 public VectorComponent<AString,Task> tasks() {
@@ -425,8 +447,9 @@ elements. Growth can initialise missing storage under a lazy map entry.
 Opening a child creates nothing. Until its position exists, the child's
 cursor reads as absent and refuses writes. A stored nil occupies a position.
 
-Insertion and removal can change which task a retained child edits. An
-iterator captures the initial size and visits live positions. Iterate
+Arbitrary insertion and removal can cost O(n) and change which task a
+retained child edits. An iterator captures the initial size and visits
+live positions. Iterate
 `tasks.snapshot()` for a consistent read. Use a transaction for several
 edits that must commit together, including an append and initial edits to
 its child. If the sequence is still absent, transact on its parent.
@@ -784,6 +807,11 @@ long i = history.capture(app);
 var past = app.rebind(history.at(i));
 var priorRoot = Maps.of(state, past.value(), versions, history.prefix(i).value());
 ```
+
+To visit several versions, `var saved = history.versions(app::rebind)`
+captures the history once. `saved.get(i)` and iteration bind typed children
+on demand. They read from that fixed snapshot, so later appends stay out
+of the view and writes through the children fail.
 
 Use `History.create()` for an independent timeline. To record a subtree,
 pass the resolved component to `capture`. To revisit a path with its original

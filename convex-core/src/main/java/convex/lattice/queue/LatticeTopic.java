@@ -11,6 +11,7 @@ import convex.core.data.Keyword;
 import convex.core.data.MapEntry;
 import convex.core.data.prim.CVMLong;
 import convex.core.util.Utils;
+import convex.lattice.ComponentMap;
 import convex.lattice.IndexComponent;
 import convex.lattice.MapComponent;
 import convex.lattice.MergeConflictException;
@@ -47,7 +48,7 @@ import convex.lattice.cursor.AForkableCursor;
  */
 public class LatticeTopic extends IndexComponent<Keyword, ACell> {
 	private final Supplier<CVMLong> clock;
-	private final Partitions partitions;
+	private final ComponentMap<ACell,AVector<ACell>,LatticeQueue> partitions;
 	private final MapComponent<ACell,ACell> metadata;
 
 	public static final Keyword KEY_NUM_PARTITIONS = Keyword.intern("num-partitions");
@@ -64,17 +65,8 @@ public class LatticeTopic extends IndexComponent<Keyword, ACell> {
 	public LatticeTopic(AForkableCursor<Index<Keyword, ACell>> cursor,Supplier<CVMLong> clock) {
 		super(cursor);
 		this.clock=Objects.requireNonNull(clock);
-		partitions=new Partitions(entry(TopicLattice.KEY_PARTITIONS));
+		partitions=ComponentMap.hashMap(entry(TopicLattice.KEY_PARTITIONS),(id,slot) -> new LatticeQueue(slot,clock));
 		metadata=new MapComponent<>(entry(TopicLattice.KEY_META));
-	}
-
-	/** The partition map, which binds each partition's queue to its own entry. */
-	private static final class Partitions extends MapComponent<ACell,AVector<ACell>> {
-		Partitions(AForkableCursor<AHashMap<ACell,AVector<ACell>>> cursor) { super(cursor); }
-
-		LatticeQueue partition(ACell id,Supplier<CVMLong> clock) {
-			return new LatticeQueue(entry(id),clock);
-		}
 	}
 
 	/**
@@ -97,7 +89,7 @@ public class LatticeTopic extends IndexComponent<Keyword, ACell> {
 	 * @return Queue for the specified partition
 	 */
 	public LatticeQueue partition(ACell id) {
-		return partitions.partition(id,clock);
+		return partitions.get(id);
 	}
 
 	// ===== Metadata =====

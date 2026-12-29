@@ -1,6 +1,7 @@
 package convex.lattice;
 
 import java.util.Objects;
+import java.util.function.Function;
 import java.util.function.ToLongFunction;
 
 import convex.core.data.ACell;
@@ -89,6 +90,14 @@ public final class History<V extends ACell> extends ALatticeComponent<AVector<V>
 	 */
 	public ImmutableCursor<V> at(long position) {
 		return Cursors.immutable(value().get(position));
+	}
+
+	/**
+	 * Bind typed children on demand over one read-only snapshot of the history.
+	 * Later appends are invisible. For example, {@code history.versions(document::rebind)}.
+	 */
+	public <C extends ALatticeComponent<?>> AVectorComponent<V,C> versions(Function<AForkableCursor<V>,C> factory) {
+		return new VectorComponent<>(Cursors.immutable(value()),factory);
 	}
 
 	private ToLongFunction<? super V> requireOrder() {

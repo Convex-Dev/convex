@@ -203,6 +203,22 @@ class HistoryTest {
 		assertEquals(Vectors.of(0,1),history.value());
 	}
 
+	@Test void typedVersionsBindOnDemandToOneReadOnlySnapshot() {
+		var history=History.<AHashMap<AString,CVMLong>>create();
+		history.append(Maps.of(KEY,CVMLong.ONE));
+		history.append(Maps.of(KEY,CVMLong.TWO));
+		var versions=history.versions(MapComponent::new);
+		history.append(Maps.empty());
+
+		assertEquals(2,versions.size());
+		assertFalse(versions.get(2).exists());
+		assertEquals(CVMLong.TWO,versions.get(1).get(KEY));
+		assertThrows(ReadOnlyCursorException.class,() -> versions.get(0).put(KEY,CVMLong.ZERO));
+		long total=0;
+		for (var version:versions) total+=version.get(KEY).longValue();
+		assertEquals(3,total);
+	}
+
 	@Test void directoryVersionCanBeForkedWithoutChangingHistoryOrTheLiveTree() throws Exception {
 		var history=History.create(new TimestampOrder<>(DLFSNode::getUTime));
 		var root=Cursors.root(DLFSNode.createDirectory(CVMLong.ZERO));
