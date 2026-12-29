@@ -94,6 +94,8 @@ No `ConvexTableScanRule` needed — `TranslatableTable.toRel()` creates `ConvexT
 
 `RowMembership` runs before Calcite's standard program. It restates `(a, b) IN (SELECT x, y ...)` over nullable columns as one correlated subquery, because Calcite's own rewrite treats any NULL key as unknown even when another column differs. Tests that only need exact matches, such as a plain `WHERE ... IN`, keep Calcite's join.
 
+`SubqueryJoins` then turns correlated subqueries into joins, in place of Calcite's own step. Calcite 1.42 loses rows for some of them, such as two `EXISTS` tests on a nullable column. A query that Calcite cannot rewrite safely, such as one with a subquery that uses a row two levels out, runs its subqueries once for each outer row. Look for `EnumerableCorrelate` in the plan. `SemiJoinRules` limits Calcite's semi join rules to aggregates with a `GROUP BY`. Both classes say when to remove them.
+
 For data modification, the hook replaces Calcite's `ENUMERABLE_TABLE_MODIFICATION_RULE` with:
 
 - `ConvexTableModifyRule` — ConvexLogicalTableModify → ConvexTableModify
@@ -157,7 +159,9 @@ convex-db/src/main/java/convex/db/
 │   │   ├── ConvexRules.java              # Query converter rules
 │   │   ├── ConvexEnumerableJoinRule.java # Calcite's hash join, with DECIMAL keys by value
 │   │   ├── ConvexToEnumerableConverterRule.java
-│   │   └── RowMembership.java            # Multi-column IN over nullable columns
+│   │   ├── RowMembership.java            # Multi-column IN over nullable columns
+│   │   ├── SemiJoinRules.java            # Guard on Calcite's semi join rules
+│   │   └── SubqueryJoins.java            # Correlated subqueries to joins
 │   ├── eval/
 │   │   └── ConvexExpressionEvaluator.java  # RexNode → ACell evaluation
 │   └── pgcatalog/                        # pg_catalog tables for PostgreSQL clients

@@ -443,6 +443,53 @@ class JoinSubqueryTest {
 		}
 	}
 
+	/** Queries whose rows Calcite loses when it turns subqueries into joins. */
+	@Test
+	void testCorrelatedSubqueriesKeepRows() throws Exception {
+		ConvexColumnType integer = ConvexColumnType.of(ConvexType.INTEGER);
+		for (String table : List.of("item", "pick")) {
+			db.tables().createTable(table, new String[]{"id", "x", "y"}, new ConvexColumnType[] {integer, integer, integer});
+		}
+		db.tables().insert("item", 1L, null, 1L);
+		db.tables().insert("item", 2L, 1L, null);
+		db.tables().insert("item", 3L, 1L, 1L);
+		db.tables().insert("item", 4L, 2L, 1L);
+		db.tables().insert("pick", 1L, null, null);
+		String select = "SELECT id FROM item i WHERE ";
+		String none = "EXISTS (SELECT 1 FROM pick WHERE x = id)";
+
+		// A NULL key in the second of two subqueries
+		assertEquals("1,2,3,4", ids(select + "EXISTS (SELECT 1 FROM pick p WHERE p.x = i.x)"
+			+ " OR EXISTS (SELECT 1 FROM pick p WHERE (p.x = i.x) IS NOT FALSE) ORDER BY id"));
+		// A subquery that finds nothing, beside a correlated one
+		assertEquals("1,2,3,4", ids(select + "EXISTS (SELECT 1 FROM pick p WHERE p.x = i.x) OR NOT " + none + " ORDER BY id"));
+		// Two outer columns compared with one inner column
+		assertEquals("1,2,4", ids(select + "(SELECT COUNT(*) FROM item j WHERE j.y = i.x AND j.y = i.y) < 2 ORDER BY id"));
+		// A subquery that uses a row two levels out
+		assertEquals("1,2,3,4", ids(select + "EXISTS (SELECT 1 FROM item j WHERE j.id = i.id"
+			+ " AND NOT EXISTS (SELECT 1 FROM pick p WHERE p.x = i.x AND p.y = j.y)) ORDER BY id"));
+		// Conditions on the outer row both inside and outside a multi-column test
+		assertEquals("1,2,4", ids(select + "(x, id) NOT IN (SELECT j.x AS p, j.id AS q FROM item j WHERE j.id = i.id AND j.y = i.y AND j.id = 3) ORDER BY id"));
+	}
+
+	/** COUNT without GROUP BY has a row even if nothing matches, so the join keeps every customer. */
+	@Test
+	void testJoinWithCountOfNothing() throws Exception {
+		String sql = "SELECT c.id FROM customers c CROSS JOIN (SELECT COUNT(*) AS n FROM orders WHERE customer_id = 99) t";
+		assertEquals("1,2,3,4", ids(sql));
+		assertEquals("4", ids("SELECT COUNT(*) FROM (" + sql + ") q"));
+	}
+
+	/** Rather than ignore the subquery and return wrong rows. */
+	@Test
+	void testOuterJoinSubqueryUsingBothTablesFails() {
+		var e = assertThrows(java.sql.SQLException.class, () -> ids("SELECT c.id FROM customers c LEFT JOIN orders o"
+			+ " ON c.id = o.customer_id AND c.id + o.id IN (SELECT id FROM orders)"));
+		Throwable cause = e;
+		while (cause.getCause() != null) cause = cause.getCause();
+		assertEquals("0A000", assertInstanceOf(java.sql.SQLException.class, cause).getSQLState());
+	}
+
 	/** Whether two values are equal, or null if that is unknown. */
 	private static Boolean same(Integer a, Integer b) {
 		return a == null || b == null ? null : (Boolean) a.equals(b);

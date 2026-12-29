@@ -44,6 +44,7 @@ import convex.db.calcite.rel.ConvexExists;
 import convex.db.calcite.rel.ConvexIndexScan;
 import convex.db.calcite.rel.ConvexResultConverter;
 import convex.db.calcite.rules.RowMembership;
+import convex.db.calcite.rules.SubqueryJoins;
 
 /**
  * Calcite prepare implementation for Convex DB that installs a validator
@@ -166,7 +167,7 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 
 		@Override
 		protected Program getProgram() {
-			return Programs.sequence(RowMembership.PROGRAM, super.getProgram());
+			return Programs.sequence(RowMembership.PROGRAM, SubqueryJoins.PROGRAM, super.getProgram());
 		}
 
 		// Calcite already performed validation, type inference and SQL-to-rel conversion.

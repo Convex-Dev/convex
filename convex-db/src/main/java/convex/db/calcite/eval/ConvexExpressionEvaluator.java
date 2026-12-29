@@ -15,6 +15,7 @@ import org.apache.calcite.rex.RexDynamicParam;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.rex.RexSubQuery;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.util.Sarg;
@@ -161,6 +162,12 @@ public class ConvexExpressionEvaluator {
 		// Handle SEARCH (Calcite generates this for AND/OR/IN range conditions)
 		if (kind == SqlKind.SEARCH) {
 			return evaluateSearch(call, row, rowType, ctx);
+		}
+
+		// Calcite leaves a subquery in an outer join's ON condition that uses both tables
+		if (call instanceof RexSubQuery) {
+			throw new IllegalStateException(new java.sql.SQLFeatureNotSupportedException(
+					"A subquery in the ON condition of an outer join can use columns of only one of the joined tables", "0A000"));
 		}
 
 		// Handle IN (short-circuit evaluation)

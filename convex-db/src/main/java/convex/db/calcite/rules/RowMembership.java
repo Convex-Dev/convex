@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
+import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.plan.RelOptUtil.Logic;
 import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelHomogeneousShuttle;
@@ -124,7 +125,15 @@ public final class RowMembership extends RelHomogeneousShuttle {
 			for (var same : comparisons(query)) {
 				terms.add(same.getType().isNullable() ? rex.makeCall(SqlStdOperatorTable.IS_NOT_FALSE, same) : same);
 			}
-			return LogicalFilter.create(query.rel, RexUtil.composeConjunction(rex, terms));
+			var condition = RexUtil.composeConjunction(rex, terms);
+			// Calcite loses a condition when two stacked filters use the outer row, so join an existing one.
+			if (query.rel instanceof LogicalProject project && project.getInput() instanceof LogicalFilter filter
+					&& project.getVariablesSet().isEmpty() && !project.containsOver()) {
+				condition = RexUtil.composeConjunction(rex, List.of(filter.getCondition(), RelOptUtil.pushPastProject(condition, project)));
+				var rows = LogicalFilter.create(filter.getInput(), condition, ImmutableSet.copyOf(filter.getVariablesSet()));
+				return project.copy(project.getTraitSet(), List.of(rows));
+			}
+			return LogicalFilter.create(query.rel, condition);
 		}
 
 		/** One subquery gives all three answers: its best match is exact, possible or absent. */

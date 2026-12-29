@@ -28,6 +28,7 @@ import convex.db.calcite.ConvexPrepare;
 import convex.db.calcite.ConvexLogicalTableModifyRule;
 import convex.db.calcite.ConvexTableModifyRule;
 import convex.db.calcite.rules.ConvexRules;
+import convex.db.calcite.rules.SemiJoinRules;
 import convex.db.calcite.rules.ConvexEnumerableAggregateRule;
 import convex.db.calcite.rules.ConvexEnumerableJoinRule;
 import convex.db.lattice.RowLWW;
@@ -120,6 +121,7 @@ public class ConvexDriver extends Driver {
 			planner.addRule(ConvexEnumerableAggregateRule.INSTANCE);
 			planner.removeRule(EnumerableRules.ENUMERABLE_JOIN_RULE);
 			planner.addRule(ConvexEnumerableJoinRule.INSTANCE);
+			SemiJoinRules.install(planner);
 			planner.removeRule(EnumerableRules.ENUMERABLE_TABLE_MODIFICATION_RULE);
 			planner.addRule(ConvexTableModifyRule.INSTANCE);
 			planner.addRule(ConvexLogicalTableModifyRule.INSTANCE);
@@ -267,6 +269,9 @@ public class ConvexDriver extends Driver {
 		props.setProperty("parserFactory", "convex.db.calcite.ConvexDdlExecutor#PARSER_FACTORY");
 		// Column types are presented in this type system, so it is not optional
 		props.setProperty("typeSystem", "convex.db.calcite.ConvexTypeSystem#INSTANCE");
+
+		// SubqueryJoins does this step
+		props.setProperty("forceDecorrelate", "false");
 
 		// Get connection from Calcite
 		Connection conn;

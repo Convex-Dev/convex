@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Return every matching row from SQL queries with several or nested subqueries, and from joins with a `COUNT` of nothing.
 - Support SQL `NOT IN` and other membership tests on any subquery column, and follow the SQL rules for `NULL` when testing several columns at once.
 - Compare whole-number SQL columns with decimals and doubles by value in every filter and join. ([SQL types](convex-db/docs/SQL-TYPES.md#calcite-type-system))
 
