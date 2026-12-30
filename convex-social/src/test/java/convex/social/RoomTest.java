@@ -42,7 +42,7 @@ class RoomTest {
 		assertNull(room.value());
 		room.initialise();
 		assertEquals(16,rule.roomID().count());
-		assertEquals(rule.genesis().getHash().slice(0,16),rule.roomID());
+		assertEquals(rule.genesis().getSignature().slice(48,64),rule.roomID());
 		assertEquals(rule.genesis(),room.value().get(Keywords.GENESIS));
 		assertEquals(Index.none(),room.value().get(POSTS));
 		var other=replica();
@@ -60,6 +60,16 @@ class RoomTest {
 		assertThrows(IllegalStateException.class,misbound::count);
 		assertThrows(IllegalStateException.class,() -> misbound.post(alice,"another"));
 		assertSame(wrong,misbound.value());
+	}
+
+	@Test void roomIDUsesTheSignatureSuffixWithoutHashingTheGenesis() {
+		var genesis=RoomLattice.createGenesis(alice);
+		var encoding=genesis.getEncoding();
+		assertNull(encoding.cachedContentHash());
+		var opened=new RoomLattice(genesis,DIDKeyAuthorizer.CONVEX::safeAuthorises);
+		assertNull(encoding.cachedContentHash());
+		var expected=genesis.getSignature().slice(48,64);
+		assertEquals(expected,opened.payload(DID.forKey(alice.getAccountKey()),10,"hello",null).get(1));
 	}
 
 	@Test void genesisRequiresCreatorSignatureAndRoomCreationPayload() {
@@ -310,6 +320,7 @@ class RoomTest {
 			var restored=new RoomLattice((SignedData<?>)host.cursor().get().get(Keywords.GENESIS),
 				DIDKeyAuthorizer.CONVEX::safeAuthorises);
 			assertEquals(rule.roomID(),restored.roomID());
+			assertEquals(restored.genesis().getSignature().slice(48,64),restored.roomID());
 			var saved=new Room(host.cursor(),restored);
 			var other=replica();
 			other.merge(saved.value());

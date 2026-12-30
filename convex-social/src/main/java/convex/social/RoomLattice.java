@@ -66,8 +66,9 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 			throw new IllegalArgumentException("Invalid room genesis");
 		}
 		this.genesis=genesis;
-		// The entire signed cell commits to the creator key, creation payload and signature.
-		this.roomID=genesis.getHash().slice(0,ROOM_ID_BYTES);
+		// Take the suffix of the verified Ed25519 signature in wire order.
+		var signature=genesis.getSignature();
+		this.roomID=signature.slice(signature.count()-ROOM_ID_BYTES,signature.count());
 		this.writers=Objects.requireNonNull(writers);
 		this.empty=Maps.of(Keywords.GENESIS,genesis,POSTS,Index.none());
 	}

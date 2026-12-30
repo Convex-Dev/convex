@@ -41,12 +41,18 @@ The lattice value has two fields.
 ```
 
 `RoomLattice` verifies the creation signature and pins that exact genesis.
-`roomID()` returns the first 16 bytes of the signed cell's Convex hash.
-This covers the creator key, payload and signature, and stays constant
-as the post index grows.
+`roomID()` returns the last 16 bytes of that Ed25519 signature (byte
+offsets 48 through 63 in wire order). These bytes come from the scalar
+`S`, whose calculation incorporates a hash covering the creator key and
+encoded creation message. Deriving the ID requires no additional hash
+of the signed cell. See [RFC 8032 §5.1.6](https://www.rfc-editor.org/rfc/rfc8032.html#section-5.1.6).
+
 Each author signs this ID as part of the post. Reusing the random 16-byte
-creation nonce with another creator key produces a different ID. Moving a
-post to that room requires the author to sign again.
+creation nonce with another creator key normally yields a different ID.
+Moving a post to a different ID requires the author to sign again.
+The suffix is a compact identifier with no guarantee of 128 bits of
+collision resistance. Posts bind only to that ID, so applications should
+reject a different genesis claiming an ID they already know.
 
 Copying the entire genesis creates a replica of the same conversation.
 A venue should pin the expected genesis when accepting an invitation and
@@ -54,9 +60,8 @@ recognise the same room under different local names. Anyone can copy or
 quote the text. The signature establishes where the author posted it.
 Creation alone grants no posting or moderation rights.
 
-The earlier development format stored a bare post index with a 32-byte
-room ID in each post. Those posts need new signatures to enter a room
-with a signed genesis.
+Posts from earlier development builds using a 32-byte room ID or a
+truncated genesis hash need new signatures for the new room ID.
 
 ## Writers
 
