@@ -3,6 +3,7 @@ package convex.db.lattice;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -65,6 +66,15 @@ public interface TableView {
 
 	/** Visits each visible row once, in unspecified order. */
 	void forEachRow(Consumer<AVector<ACell>> action);
+
+	/**
+	 * Optional fast path for {@link TableChange#visitRows}. Given an equally
+	 * bound, keyed view, report changes to visible rows by exact primary key.
+	 * Return false before any callback to request the generic scan.
+	 */
+	default boolean tryVisitDifferences(TableView after, BiConsumer<AVector<ACell>, AVector<ACell>> visitor) {
+		return false;
+	}
 
 	/** Visible row estimate for planning, or a negative value if unknown. */
 	default long getRowCount() { return -1; }

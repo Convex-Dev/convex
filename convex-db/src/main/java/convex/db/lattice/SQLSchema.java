@@ -1,6 +1,7 @@
 package convex.db.lattice;
 
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import convex.core.data.ABlob;
@@ -56,7 +57,7 @@ import convex.lattice.fs.DLFSView;
  * the tables. The application supplies the clock; how it orders a writer's writes, for
  * example strictly increasing stamps, is the application's policy.
  */
-public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AString, AVector<ACell>>> implements DatabaseView {
+public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AString, AVector<ACell>>> implements DatabaseView.Differentiable<SQLSchema> {
 
 	private final Supplier<CVMLong> clock;
 
@@ -145,6 +146,25 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 	public TableView getTableView(String name) {
 		AString key = Strings.create(name);
 		return table(key).view(key);
+	}
+
+	/** Compare stored tables, exposing only versions visible in the catalogue. */
+	@Override public void visitDifferences(SQLSchema after, Consumer<TableChange> visitor) {
+		var left = cursor().getOrDefault(null);
+		var right = after.cursor().getOrDefault(null);
+		if (left == null) left = Index.none();
+		if (right == null) right = Index.none();
+		left.visitDifferences(right, (a, b) -> {
+			var name = (a == null ? b : a).getKey();
+			var old = a == null ? null : visibleView(name, a.getValue());
+			var next = b == null ? null : visibleView(name, b.getValue());
+			if (old != null || next != null) visitor.accept(new TableChange(name.toString(), old, next));
+		});
+	}
+
+	private static TableView visibleView(AString name, AVector<ACell> state) {
+		if (!SQLTable.isLiveState(state) || !SQLTable.isSupportedVersion(SQLTable.getVersion(state))) return null;
+		return SQLTable.view(name, state);
 	}
 
 	// ========== Internal Helpers ==========

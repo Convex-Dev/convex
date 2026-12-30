@@ -1,6 +1,8 @@
 package convex.db.lattice;
 
 import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -86,6 +88,30 @@ public final class MultiSchemaDatabase extends AMapComponent<AString, AHashMap<A
 	public DatabaseComponent schema(String name) {
 		var key = Strings.create(name);
 		return containsKey(key) ? prototype.rebind(storage.path(key)) : null;
+	}
+
+	/** Visit changed schemas, including creation or removal of an empty schema. */
+	public void visitDifferences(MultiSchemaDatabase after, BiConsumer<String, SchemaChange> visitor) {
+		var left = get();
+		var right = after.get();
+		if (left == null) left = Maps.empty();
+		if (right == null) right = Maps.empty();
+		left.visitDifferences(right, (a, b) -> visitor.accept((a == null ? b : a).getKey().toString(),
+				new SchemaChange(a == null ? null : prototype.rebind(Cursors.immutable(a.getValue())),
+						b == null ? null : after.prototype.rebind(Cursors.immutable(b.getValue())))));
+	}
+
+	/** Fixed catalogue snapshots. A missing side denotes an absent schema. */
+	public record SchemaChange(DatabaseComponent before, DatabaseComponent after) {
+		public SchemaChange {
+			if (before == null && after == null) throw new IllegalArgumentException("Missing both schemas");
+		}
+
+		public void visitTables(Consumer<TableChange> visitor) {
+			var left = before == null ? after.rebind(Cursors.immutable(Maps.empty())) : before;
+			var right = after == null ? before.rebind(Cursors.immutable(Maps.empty())) : after;
+			left.visitDifferences(right, visitor);
+		}
 	}
 
 	/** Add an empty schema, returning false if already present. */

@@ -394,6 +394,39 @@ projections and early stops with the full scan. They allow residual candidates
 and clean fallback to a scan. Range probes use known built-in orders. The checks
 can perform many scans and are intended for small samples.
 
+### Comparing snapshots
+
+`DatabaseView.Differentiable<D>` is an optional capability implemented by
+`DatabaseComponent` and the standard `SQLSchema`. Compare two states of the
+same provider family. A [TableChange](../src/main/java/convex/db/lattice/TableChange.java)
+holds the table name and its fixed before and after views. A missing view
+denotes creation or removal. The caller chooses which tables to inspect.
+
+```java
+var before = db.snapshot();
+db.edit("ITEMS", BTreeTableProvider.INSTANCE, t -> t.put(Vectors.of(1, "blue")));
+before.visitDifferences(db, change -> {
+    if ("ITEMS".equals(change.name())) {
+        change.visitRows((oldRow, newRow) -> System.out.println(oldRow + " -> " + newRow));
+    }
+});
+```
+
+A changed table record can reflect an index edit or timestamp with no
+visible row changes. For compatible bindings with a primary key, row visits
+pair the old and new rows by exact logical key. A null row means absence.
+An unkeyed table or a changed binding produces `REPLACE`, with all removals
+followed by all additions. This preserves duplicate rows. Visits carry no
+merge policy. Order is unspecified and a callback exception stops traversal.
+
+Providers can implement `TableView.tryVisitDifferences` for structural traversal.
+B-tree tables compare their primary roots. Standard SQL tables compare their
+stored indexes and filter tombstones. The default fallback scans both views
+and holds the earlier rows in a hash map. A provider can also construct a
+`TableChange` directly for two snapshots. For a multi-schema root use
+`before.visitDifferences(after, (name, change) -> change.visitTables(visitor))`.
+The outer visitor sees changed schemas even when empty.
+
 ### Embedding the database
 
 A parent map component can expose a database at a lazy entry without
@@ -426,6 +459,37 @@ must supply their own admission and reconciliation policies.
 publication. Checkpoint the enclosing host to retain its published root.
 
 ## Experimental B-tree table
+
+### Native batches
+
+[BulkTable](../src/main/java/convex/db/lattice/BulkTable.java) is an optional
+capability on the native table handle. A batch consumes its input once and
+updates the primary and secondary roots together. For several batches or
+tables, use a database draft and publish it once.
+
+```java
+var draft = db.fork();
+draft.edit("ITEMS", BTreeTableProvider.INSTANCE, table -> {
+    table.insertAll(List.of(Vectors.of(2, "green"), Vectors.of(3, "red")));
+    table.putAll(List.of(Vectors.of(1, "blue"), Vectors.of(3, "yellow")));
+    table.deleteAll(List.of(CVMLong.TWO));
+});
+draft.sync();
+```
+
+`insertAll` rejects repeated or occupied primary keys. `putAll` uses the last
+row for a repeated logical key and returns the number of distinct keys supplied.
+`deleteAll` counts each removed row once and ignores misses. Supply composite
+keys as vectors in primary-key order. Secondary uniqueness applies to the final
+rows, so two rows can exchange values. A failed batch leaves earlier draft
+edits intact. The B-tree SQL adapter also uses these operations for multi-row
+statements and checks primary-key moves against the original snapshot.
+
+The B-tree implementation sorts each batch in memory and packs dense key
+ranges, including appended runs. Sparse writes retain unrelated branches.
+Preparing or rebuilding a secondary index sorts its composite keys in
+memory. Allow space for those keys when sizing a load. For a large import
+you can load rows in chunks and build secondary indexes afterwards.
 
 ### Preparing a secondary index
 

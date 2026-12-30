@@ -37,7 +37,7 @@ import convex.lattice.cursor.Transactions;
  */
 public final class DatabaseComponent extends AMapComponent<AString, AVector<ACell>, AHashMap<AString, AVector<ACell>>>
 		implements TransactionalComponent<AHashMap<AString, AVector<ACell>>, DatabaseComponent>,
-		DatabaseView.Forkable {
+		DatabaseView.Forkable, DatabaseView.Differentiable<DatabaseComponent> {
 
 	private final Map<String, TableProvider<?, ?>> providers;
 
@@ -129,6 +129,17 @@ public final class DatabaseComponent extends AMapComponent<AString, AVector<ACel
 	@Override public TableView getTableView(String name) {
 		var record = get(Strings.create(name));
 		return record == null ? null : read(record).view();
+	}
+
+	@Override public void visitDifferences(DatabaseComponent after, Consumer<TableChange> visitor) {
+		var left = get();
+		var right = after.get();
+		if (left == null) left = Maps.empty();
+		if (right == null) right = Maps.empty();
+		left.visitDifferences(right, (a, b) -> visitor.accept(new TableChange(
+				(a == null ? b : a).getKey().toString(),
+				a == null ? null : read(a.getValue()).view(),
+				b == null ? null : after.read(b.getValue()).view())));
 	}
 
 	/** Create a standard B-tree table. Column zero must have a supported SQL order. */

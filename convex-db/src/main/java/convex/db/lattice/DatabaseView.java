@@ -1,5 +1,7 @@
 package convex.db.lattice;
 
+import java.util.function.Consumer;
+
 import convex.core.data.ACell;
 
 /**
@@ -8,6 +10,15 @@ import convex.core.data.ACell;
  * Names are resolved as stored. Looking up a table must not create it.
  */
 public interface DatabaseView {
+	/**
+	 * Optional catalogue comparison within one provider family. Capture each
+	 * side once. Visit each changed table record, including definition and
+	 * index edits, in unspecified order. Row comparison is caller-driven.
+	 */
+	interface Differentiable<D extends DatabaseView> extends DatabaseView {
+		void visitDifferences(D after, Consumer<TableChange> visitor);
+	}
+
 	/**
 	 * Optional manual JDBC transactions. A fork supplies the same capabilities
 	 * on isolated working state. Sync publishes only to the immediate parent.

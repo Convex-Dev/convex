@@ -2,6 +2,7 @@ package convex.db.lattice;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -238,9 +239,12 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	}
 
 	/** Capture the definition and rows together, even if the live cursor changes during a scan. */
-	@SuppressWarnings("unchecked")
 	TableView view(AString name) {
-		AVector<ACell> state = cursor().getOrDefault(null);
+		return view(name, cursor().getOrDefault(null));
+	}
+
+	@SuppressWarnings("unchecked")
+	static TableView view(AString name, AVector<ACell> state) {
 		Binding binding = binding(state);
 		if (binding == null) return null;
 		SQLSchema.checkVersion(name, binding.version());
@@ -285,6 +289,25 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 			implements TableView.Keyed {
 		@Override public SQLTable.Binding getBinding() { return definition; }
 		@Override public long getRowCount() { return count; }
+
+		@Override public boolean tryVisitDifferences(TableView after, BiConsumer<AVector<ACell>, AVector<ACell>> visitor) {
+			if (!(after instanceof ReadView other) || !definition.equals(other.definition)) return false;
+			var types = definition.columnTypes();
+			var left = rows == null ? Index.<ABlob, AVector<ACell>>none() : rows;
+			var right = other.rows == null ? Index.<ABlob, AVector<ACell>>none() : other.rows;
+			left.visitDifferences(right, (a, b) -> {
+				var old = a == null || !SQLRow.isLive(a.getValue()) ? null
+						: checked(types, a.getKey(), SQLRow.getValues(a.getValue()));
+				var next = b == null || !SQLRow.isLive(b.getValue()) ? null
+						: checked(types, b.getKey(), SQLRow.getValues(b.getValue()));
+				if (Objects.equals(old, next)) return;
+				if (old != null && next != null && !Objects.equals(old.get(0), next.get(0))) {
+					visitor.accept(old, null);
+					visitor.accept(null, next);
+				} else visitor.accept(old, next);
+			});
+			return true;
+		}
 
 		@Override
 		public void forEachRow(Consumer<AVector<ACell>> action) {

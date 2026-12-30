@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -50,7 +51,7 @@ import convex.lattice.cursor.Transactions;
  * This is a custom table format, separate from {@link SQLTable}.</p>
  */
 public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
-		implements TransactionalComponent<AVector<ACell>, BTreeTable> {
+		implements BulkTable, TransactionalComponent<AVector<ACell>, BTreeTable> {
 
 	/** Zero-based column and its order, including the desired ordering of nulls. */
 	public record Column(int ordinal, Comparator<? extends ACell> order) {
@@ -115,6 +116,11 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			Comparator<ACell> primary, Map<String, Secondary> indexes, AVector<ACell> empty) {}
 
 	private final Definition definition;
+
+	private static boolean compatiblePrimary(Definition a, Definition b) {
+		return a.binding.equals(b.binding) && a.sqlPrimary.equals(b.sqlPrimary)
+				&& (!a.sqlPrimary.isEmpty() || a.primary == b.primary);
+	}
 
 	// Cache only the compilation of one immutable catalogue. A draft or
 	// snapshot always selects its own catalogue by identity before use.
@@ -290,34 +296,65 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		/** Incorporate changed rows from another compatible snapshot, without publishing. */
 		public IndexBuild catchUp(View view) {
 			var target = view.fixed.definition;
-			if (!definition.binding.equals(target.binding) || !definition.sqlPrimary.equals(target.sqlPrimary)
-					|| (definition.sqlPrimary.isEmpty() && definition.primary != target.primary)) {
+			if (!compatiblePrimary(definition, target)) {
 				throw new IllegalArgumentException("Incompatible table binding or primary order");
 			}
 			var current = view.primary();
 			if (source.getData() == current.getData()) return this;
-			var spec = index.spec;
-			// Remove the old keys first. A pair of rows can legally exchange unique values.
-			class Changes {
-				AOrderedTree<AVector<ACell>, ACell> result = root;
-				void apply(MapEntry<ACell, AVector<ACell>> before,
-						MapEntry<ACell, AVector<ACell>> after, boolean remove, boolean add) {
-					if (before != null && after != null && before.getKey().equals(after.getKey())
-							&& !spec.changed(before.getValue(), after.getValue())) return;
-					if (remove && before != null) result = result.dissoc(spec.key(before.getValue(), before.getKey()));
-					if (add && after != null) {
-						var row = after.getValue();
-						var key = spec.key(row, after.getKey());
-						if (spec.requiresUniqueKey(row)) spec.checkUnique(result, key, row);
-						result = result.assoc(key, null);
-					}
+			long growth = Math.abs(current.count() - source.count());
+			var updated = dense(growth, source.count()) ? packIndex(index, current)
+					: updateIndex(index, source, current, root);
+			return new IndexBuild(definition, index, descriptor, current, updated);
+		}
+	}
+
+	// Sparse changes keep untouched subtrees. For a large fraction of the
+	// table, sort once by secondary order and pack the result in one pass.
+	private static AOrderedTree<AVector<ACell>, ACell> updateIndex(Secondary index,
+			AOrderedTree<ACell, AVector<ACell>> source, AOrderedTree<ACell, AVector<ACell>> current,
+			AOrderedTree<AVector<ACell>, ACell> root) {
+		var spec = index.spec;
+		// Remove the old keys first. A pair of rows can legally exchange unique values.
+		class Changes {
+			AOrderedTree<AVector<ACell>, ACell> result = root;
+			void apply(MapEntry<ACell, AVector<ACell>> before,
+					MapEntry<ACell, AVector<ACell>> after, boolean remove, boolean add) {
+				if (before != null && after != null && before.getKey().equals(after.getKey())
+						&& !spec.changed(before.getValue(), after.getValue())) return;
+				if (remove && before != null) result = result.dissoc(spec.key(before.getValue(), before.getKey()));
+				if (add && after != null) {
+					var row = after.getValue();
+					var key = spec.key(row, after.getKey());
+					if (spec.requiresUniqueKey(row)) spec.checkUnique(result, key, row);
+					result = result.assoc(key, null);
 				}
 			}
-			var changes = new Changes();
-			source.visitDifferences(current, (a, b) -> changes.apply(a, b, true, !spec.unique));
-			if (spec.unique) source.visitDifferences(current, (a, b) -> changes.apply(a, b, false, true));
-			return new IndexBuild(definition, index, descriptor, current, changes.result);
 		}
+		var changes = new Changes();
+		source.visitDifferences(current, (a, b) -> changes.apply(a, b, true, !spec.unique));
+		if (spec.unique) source.visitDifferences(current, (a, b) -> changes.apply(a, b, false, true));
+		return changes.result;
+	}
+
+	private static BTree<AVector<ACell>, ACell> packIndex(Secondary index,
+			AOrderedTree<ACell, AVector<ACell>> rows) {
+		var spec = index.spec;
+		var keys = new ArrayList<AVector<ACell>>(Math.toIntExact(rows.count()));
+		rows.forEach((key, row) -> keys.add(spec.key(row, key)));
+		keys.sort(index.order);
+		var builder = new BTree.Builder<AVector<ACell>, ACell>(index.order);
+		AVector<ACell> previous = null;
+		for (var key : keys) {
+			if (spec.unique && !key.contains(null)) {
+				var prefix = key.slice(0, spec.columns.size());
+				if (previous != null && index.order.comparePrefix(previous, prefix) == 0) {
+					throw new DuplicateKeyException(rows.get(key.get(spec.columns.size())), spec.name);
+				}
+				previous = key;
+			}
+			builder.add(MapEntry.create(key, null));
+		}
+		return builder.build();
 	}
 
 	private IndexBuild prepareIndex(String name, boolean unique, List<Order> columns) {
@@ -330,14 +367,7 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		var descriptor = Vectors.create(parts);
 		var index = compile(Strings.create(name), descriptor);
 		var source = primary().tree();
-		var tree = BTree.<AVector<ACell>, ACell>empty(index.order);
-		for (var entry : source) {
-			var row = entry.getValue();
-			var composite = index.spec.key(row, entry.getKey());
-			if (index.spec.requiresUniqueKey(row)) index.spec.checkUnique(tree, composite, row);
-			tree = tree.assoc(composite, null);
-		}
-		return new IndexBuild(definition, index, descriptor, source, tree);
+		return new IndexBuild(definition, index, descriptor, source, packIndex(index, source));
 	}
 
 	/** Builds a complete index on the current rows. Returns false if the name is taken. */
@@ -408,11 +438,136 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		return Vectors.create(parts);
 	}
 
-	private AVector<ACell> write(AVector<ACell> row, boolean newOnly) {
+	@Override public long insertAll(Iterable<? extends AVector<ACell>> rows) {
+		return writeAll(rows, true);
+	}
+
+	@Override public long putAll(Iterable<? extends AVector<ACell>> rows) {
+		return writeAll(rows, false);
+	}
+
+	private long writeAll(Iterable<? extends AVector<ACell>> rows, boolean insertOnly) {
+		var edits = new ArrayList<MapEntry<ACell, AVector<ACell>>>();
+		for (var row : rows) edits.add(MapEntry.create(checkedKey(row), row));
+		return batch(edits, insertOnly);
+	}
+
+	@Override public long deleteAll(Iterable<? extends ACell> keys) {
+		var edits = new ArrayList<MapEntry<ACell, AVector<ACell>>>();
+		for (var key : keys) if (validKey(key)) edits.add(MapEntry.create(key, null));
+		return batch(edits, false);
+	}
+
+	private long batch(ArrayList<MapEntry<ACell, AVector<ACell>>> edits, boolean insertOnly) {
+		if (edits.isEmpty()) return 0;
+		// Stable sort preserves the last supplied row for each upsert key.
+		edits.sort((a, b) -> definition.primary.compare(a.getKey(), b.getKey()));
+		return exclusive().transact(draft -> draft.applyBatch(edits, insertOnly));
+	}
+
+	// Repack a dense interval, including a new run appended to a large tree.
+	// Sparse edits must not stream through unrelated, potentially cold rows.
+	private static boolean dense(long edits, long span) {
+		return span == 0 || (edits >= 32 && edits > (span - 1) / 8);
+	}
+
+	private long applyBatch(List<MapEntry<ACell, AVector<ACell>>> edits, boolean insertOnly) {
+		var source = primary().tree();
+		var order = definition.primary;
+		long start = source.seek(edits.getFirst().getKey());
+		long end = source.seek(edits.getLast().getKey());
+		if (end < source.count()) end++;
+		boolean pack = dense(edits.size(), end - start);
+		var builder = pack ? new BTree.Builder<ACell, AVector<ACell>>(order) : null;
+		var rows = pack ? source.iterator(start) : null;
+		long remaining = end - start;
+		var next = pack && remaining > 0 ? rows.next() : null;
+		var result = source;
+		// A payload-only update need not even open an unaffected secondary.
+		var untouched = new ArrayList<>(indexes(value()).values());
+		int changed = 0;
+		long affected = 0;
+		for (int i = 0; i < edits.size();) {
+			var edit = edits.get(i++);
+			var key = edit.getKey();
+			// Find the original row with this comparator key. In a packed
+			// merge, copy intervening entries without reading their values.
+			MapEntry<ACell, AVector<ACell>> old;
+			if (pack) {
+				while (next != null && order.compare(next.getKey(), key) < 0) {
+					builder.add(next);
+					next = --remaining > 0 ? rows.next() : null;
+				}
+				old = next != null && order.compare(next.getKey(), key) == 0 ? next : null;
+				if (old != null) next = --remaining > 0 ? rows.next() : null;
+			} else {
+				old = source.getEntry(key);
+			}
+
+			boolean exact = old != null && key.equals(old.getKey());
+			while (i < edits.size() && order.compare(key, edits.get(i).getKey()) == 0) {
+				edit = edits.get(i++);
+				if (insertOnly || (edit.getValue() != null && !key.equals(edit.getKey()))) {
+					throw new DuplicateKeyException(edit.getValue(), key);
+				}
+				exact |= old != null && edit.getKey().equals(old.getKey());
+			}
+			var row = edit.getValue();
+			if (row == null) {
+				if (!exact) {
+					if (pack && old != null) builder.add(old);
+					continue;
+				}
+				if (!pack) result = result.dissoc(key);
+			} else {
+				if (old != null && (insertOnly || !exact)) throw new DuplicateKeyException(row, key);
+				if (pack) builder.add(edit);
+				if (old != null && old.getValue().equals(row)) {
+					affected++;
+					continue;
+				}
+				if (!pack) result = result.assoc(key, row);
+			}
+			if (old == null || row == null) untouched.clear();
+			else if (!untouched.isEmpty()) {
+				var previous = old.getValue();
+				untouched.removeIf(index -> index.spec.changed(previous, row));
+			}
+			changed++;
+			affected++;
+		}
+		if (changed == 0) return affected;
+		if (pack) {
+			if (next != null) builder.add(next);
+			result = source.slice(0, start).concat(builder.build()).concat(source.slice(end, source.count()));
+		}
+		installBatch(source, result, changed, untouched);
+		return affected;
+	}
+
+	private void installBatch(BTree<ACell, AVector<ACell>> source, BTree<ACell, AVector<ACell>> result,
+			int changed, List<Secondary> untouched) {
+		var state = value();
+		var roots = (AHashMap<?, ?>) state.get(1);
+		for (var index : indexes(state).values()) {
+			if (untouched.contains(index)) continue;
+			var tree = dense(changed, source.count()) ? packIndex(index, result)
+					: updateIndex(index, source, result, secondary(index).tree());
+			roots = roots.assoc(index.name, tree.getData());
+		}
+		storage.set(state.assoc(0, result.getData()).assoc(1, roots));
+	}
+
+	private ACell checkedKey(AVector<ACell> row) {
 		ACell key = row == null || row.count() != definition.types.length ? null : primaryKey(row);
 		if (key == null) {
 			throw new InvalidRowException("Expected " + definition.types.length + " columns and a non-null primary key");
 		}
+		return key;
+	}
+
+	private AVector<ACell> write(AVector<ACell> row, boolean newOnly) {
+		ACell key = checkedKey(row);
 		return transact(draft -> {
 			var previous = draft.primary().put(key, row);
 			if (previous != null) {
@@ -493,6 +648,20 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		}
 
 		@Override public Binding getBinding() { return fixed.definition.binding; }
+		@Override public boolean tryVisitDifferences(TableView after, BiConsumer<AVector<ACell>, AVector<ACell>> visitor) {
+			if (!(after instanceof View other) || !compatiblePrimary(fixed.definition, other.fixed.definition)) return false;
+			primary().visitDifferences(other.primary(), (a, b) -> {
+				if (a != null && b != null && !a.getKey().equals(b.getKey())) {
+					// Distinct logical keys may share a custom comparator slot.
+					visitor.accept(a.getValue(), null);
+					visitor.accept(null, b.getValue());
+				} else {
+					visitor.accept(a == null ? null : a.getValue(), b == null ? null : b.getValue());
+				}
+			});
+			return true;
+		}
+
 		@Override public long getRowCount() { return countRows(); }
 		@Override public long countRows() { return primary().count(); }
 

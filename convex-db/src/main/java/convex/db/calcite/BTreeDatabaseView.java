@@ -6,9 +6,12 @@ import java.sql.SQLFeatureNotSupportedException;
 import java.sql.SQLTransactionRollbackException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
+import convex.core.data.ACell;
+import convex.core.data.AVector;
 import convex.db.lattice.BTreeTable;
 import convex.db.lattice.BTreeTableProvider;
 import convex.db.lattice.DatabaseView;
@@ -131,6 +134,7 @@ public final class BTreeDatabaseView implements DatabaseView, DatabaseWriter, In
 			return table.exclusive().transact(draft -> {
 				var original = draft.view();
 				if (!binding.equals(original.getBinding())) throw new StalePlanException(name);
+				if (changes.rows().size() > 1) return applyBatch(draft, original, changes);
 				for (var change : changes.rows()) {
 					var before = change.before();
 					var after = change.after();
@@ -160,6 +164,40 @@ public final class BTreeDatabaseView implements DatabaseView, DatabaseWriter, In
 		} catch (MergeConflictException conflict) {
 			throw new SQLTransactionRollbackException("Concurrent change to " + name, "40001", conflict);
 		}
+	}
+
+	// Validate the statement against the original snapshot before changing
+	// any keys. A moved key must be free even when another row will vacate it.
+	private static long applyBatch(BTreeTable draft, BTreeTable.View original, StatementChanges changes) {
+		var remove = new ArrayList<ACell>();
+		var write = new ArrayList<AVector<ACell>>();
+		var targets = new HashSet<ACell>();
+		for (var change : changes.rows()) {
+			var before = change.before();
+			var after = change.after();
+			var oldKey = before == null ? null : draft.primaryKey(before);
+			if (before != null && !before.equals(original.selectByKey(oldKey))) {
+				throw new MergeConflictException("Row changed during statement");
+			}
+			if (after == null) {
+				remove.add(oldKey);
+				continue;
+			}
+			var key = draft.primaryKey(after);
+			if (key == null) throw new NullKey();
+			if (before != null) {
+				if (!targets.add(key)) throw new DuplicateKeyException(after, key);
+				if (!key.equals(oldKey)) {
+					if (original.primary().getEntry(key) != null) throw new DuplicateKeyException(after, key);
+					remove.add(oldKey);
+				}
+			}
+			write.add(after);
+		}
+		if (!remove.isEmpty()) draft.deleteAll(remove);
+		if (changes.operation() == Operation.INSERT) draft.insertAll(write);
+		else if (!write.isEmpty()) draft.putAll(write);
+		return changes.rows().size();
 	}
 
 	private static final class NullKey extends IllegalArgumentException {
