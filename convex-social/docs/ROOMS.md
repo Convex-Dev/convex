@@ -36,12 +36,22 @@ assert left.value().equals(right.value());
 The room record stores the signed creation, unsigned metadata and ordered posts.
 
 ```clojure
-{:genesis  <creator-signed ["convex-social-room-create-v1" nonce "Research"]>
+{:genesis  <signed {:type "convex-social-room-create-v1"
+                    :nonce <16 random bytes>
+                    :name "Research"
+                    :creator "did:convex:13"
+                    :source "did:convex:42"}>
  :metadata {:name "Research group" :description "Weekly planning"}
  :posts    <Index from post ID to signed post>}
 ```
 
 `RoomLattice` verifies the creation signature and pins that exact genesis.
+The signed map requires `:type` and `:nonce`. The three remaining fields
+are optional. Earlier signed vectors remain readable with their original
+signatures and IDs.
+
+An application can pin the full genesis hash with `rule.genesis().getHash()`.
+This hash stays fixed as the room gains posts or its metadata changes.
 `roomID()` returns the last 16 bytes of that Ed25519 signature (byte
 offsets 48 through 63 in wire order). These bytes come from the scalar
 `S`, whose calculation incorporates a hash covering the creator key and
@@ -63,6 +73,36 @@ Creation alone grants no posting or moderation rights.
 
 Posts from earlier development builds using a 32-byte room ID or a
 truncated genesis hash need new signatures for the new room ID.
+
+## Creator and authoritative source
+
+The signer creates the room on behalf of `:creator`. When omitted,
+`room.creatorDID()` returns the signer's `did:key`. An explicit creator
+must authorise the signing key. The default constructor checks `did:key`.
+For an indirect DID, pass an authenticated `DIDKeyAuthorizer` for the
+creation as a separate argument from the post writer rule. Retain that
+authority snapshot if the creator later rotates keys.
+
+```java
+var creator = Strings.create("did:convex:13");
+var source = Strings.create("did:convex:42");
+var signed = RoomLattice.createGenesis(alice, "Research", creator, source);
+// In this example account 13 authorises Alice at creation.
+var creators = DIDKeyAuthorizer.forState(stateAtCreation);
+var named = new RoomLattice(signed, creators, DIDKeyAuthorizer.CONVEX::safeAuthorises);
+```
+
+`room.sourceDID()` returns the creator's designated source for authoritative
+metadata, or null when no source was designated. Both IDs use canonical
+base DIDs under [CAD043](https://docs.convex.world/docs/cad/did). Neither
+field changes when an application edits its metadata.
+
+A subscriber can keep its own metadata, explicitly adopt a trusted peer's
+copy, or follow the designated source. To follow the source, authenticate
+the sender for that DID and check freshness before calling `adoptMetadata`.
+The creator's signature records the designation. It does not authenticate
+the sender of a later copy. The room opens no connections and assigns no
+posting rights to the source.
 
 ## Names and management
 

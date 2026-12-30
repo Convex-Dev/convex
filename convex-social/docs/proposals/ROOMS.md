@@ -58,7 +58,10 @@ provide fixtures for testing the missing transition.
 
 ## Who can speak for whom
 
-A venue can associate a stable room ID with an owner. Show the
+A venue can associate a stable room ID with an owner. Keep the
+[creator and designated source](../ROOMS.md#creator-and-authoritative-source)
+separate from the current local manager. A subscriber can follow the source
+for metadata while accepting signed posts from any replica. Show the
 [signed initial name and current display name](../ROOMS.md#names-and-management)
 when they differ. A venue can keep a private alias such as `research` for
 agents and humans. Authenticate the current manager before adopting their

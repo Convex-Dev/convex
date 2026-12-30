@@ -74,6 +74,12 @@ public final class Room extends ALatticeComponent<AHashMap<Keyword,ACell>>
 	/** Name signed at creation, or null for an unnamed room. */
 	public AString initialName() { return rule.initialName(); }
 
+	/** Creator identity, defaulting to the genesis signer's did:key. */
+	public AString creatorDID() { return rule.creatorDID(); }
+
+	/** Creator-designated metadata source, or null when none was named. */
+	public AString sourceDID() { return rule.sourceDID(); }
+
 	/** The manager's current display name, falling back to the signed initial name. */
 	public AString name() {
 		var override=metadata().get(Keywords.NAME);

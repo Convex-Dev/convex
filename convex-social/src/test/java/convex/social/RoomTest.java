@@ -17,7 +17,6 @@ import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
-import convex.core.data.AVector;
 import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
@@ -46,11 +45,11 @@ class RoomTest {
 		assertNull(room.value());
 		assertThrows(IllegalArgumentException.class,() -> RoomLattice.createGenesis(alice,"  "));
 		var genesis=rule.genesis();
-		var payload=(AVector<?>)genesis.getValue();
-		var changed=Vectors.create(payload.get(0),payload.get(1),Strings.create("Changed"));
+		var payload=(AHashMap<?,?>)genesis.getValue();
+		var changed=payload.assoc(Keywords.NAME,Strings.create("Changed"));
 		var tampered=SignedData.create(alice.getAccountKey(),genesis.getSignature(),Ref.get(changed));
 		assertThrows(IllegalArgumentException.class,() -> new RoomLattice(tampered,(a,k) -> true));
-		var invalid=alice.signData(Vectors.create(payload.get(0),payload.get(1),Strings.create(" ")));
+		var invalid=alice.signData(payload.assoc(Keywords.NAME,Strings.create(" ")));
 		assertThrows(IllegalArgumentException.class,() -> new RoomLattice(invalid,(a,k) -> true));
 
 		var id=room.post(bob,"hello");
@@ -63,6 +62,74 @@ class RoomTest {
 		assertThrows(IllegalArgumentException.class,() -> room.updateMetadata(m -> m.assoc(Keywords.NAME,Blob.EMPTY)));
 		room.updateMetadata(m -> m.dissoc(Keywords.NAME));
 		assertEquals(before.value(),room.value());
+	}
+
+	@Test void creationMapDefaultsToSignerAndNoSource() {
+		var room=replica();
+		var creation=(AHashMap<?,?>)rule.genesis().getValue();
+		assertEquals(Strings.create("convex-social-room-create-v1"),creation.get(Keywords.TYPE));
+		assertEquals(16,((Blob)creation.get(RoomLattice.NONCE)).count());
+		assertEquals(room.initialName(),creation.get(Keywords.NAME));
+		assertFalse(creation.containsKey(RoomLattice.CREATOR));
+		assertFalse(creation.containsKey(Keywords.SOURCE));
+		assertEquals(DID.forKey(alice.getAccountKey()),room.creatorDID());
+		assertNull(room.sourceDID());
+	}
+
+	@Test void explicitCreatorAndSourceAreIndependentOfWritersAndLocalMetadata() {
+		var creator=Strings.create("did:convex:13");
+		var source=DID.forKey(bob.getAccountKey());
+		var genesis=RoomLattice.createGenesis(alice,"Research",creator,source);
+		assertEquals(creator,genesis.getValue().get(RoomLattice.CREATOR));
+		assertEquals(source,genesis.getValue().get(Keywords.SOURCE));
+		assertThrows(IllegalArgumentException.class,() -> new RoomLattice(genesis,(actor,key) -> true));
+		DIDKeyAuthorizer creators=(did,key) -> creator.equals(did) && alice.getAccountKey().equals(key);
+		var named=new RoomLattice(genesis,creators,(actor,key) -> false);
+		var local=new Room(new Root<>(),named);
+		var manager=new Room(new Root<>(),named);
+		manager.updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("New name"))
+			.assoc(Keywords.SOURCE,creator).assoc(RoomLattice.CREATOR,source));
+		local.merge(manager.value());
+		assertEquals(local.initialName(),local.name());
+		local.adoptMetadata(manager.value());
+		assertEquals(manager.name(),local.name());
+		assertEquals(creator,local.creatorDID());
+		assertEquals(source,local.sourceDID());
+		assertThrows(IllegalArgumentException.class,() -> local.post(alice,"creator"));
+		assertThrows(IllegalArgumentException.class,() -> local.post(bob,"source"));
+		var changed=genesis.getValue().assoc(Keywords.SOURCE,creator);
+		var tampered=SignedData.create(alice.getAccountKey(),genesis.getSignature(),Ref.get(changed));
+		assertThrows(IllegalArgumentException.class,() -> new RoomLattice(tampered,creators,(a,k) -> true));
+	}
+
+	@Test void invalidDIDsAndUnauthorisedCreatorAreRejected() {
+		var url=Strings.create("did:convex:13#key");
+		assertThrows(IllegalArgumentException.class,() -> RoomLattice.createGenesis(alice,null,null,url));
+		assertThrows(IllegalArgumentException.class,() -> RoomLattice.createGenesis(alice,null,url,null));
+		var creation=RoomLattice.createGenesis(alice).getValue();
+		for (var invalid:List.of(creation.assoc(Keywords.SOURCE,url),creation.assoc(RoomLattice.CREATOR,Blob.EMPTY),
+				creation.assoc(Keywords.SOURCE,null),creation.assoc(RoomLattice.CREATOR,DID.forKey(bob.getAccountKey())))) {
+			assertThrows(IllegalArgumentException.class,() -> new RoomLattice(alice.signData(invalid),(a,k) -> true));
+		}
+	}
+
+	@Test void previousVectorGenesisKeepsItsSignatureAndPosts() {
+		var fields=RoomLattice.createGenesis(alice).getValue();
+		var old=Vectors.create(fields.get(Keywords.TYPE),fields.get(RoomLattice.NONCE));
+		for (var payload:List.of(old,old.append(Strings.create("Research")))) {
+			var genesis=alice.signData(payload);
+			var legacy=new RoomLattice(genesis,(a,k) -> true);
+			assertEquals(genesis,legacy.genesis());
+			assertEquals(genesis.getSignature().slice(48,64),legacy.roomID());
+			assertEquals(payload.count()==3?payload.get(2):null,legacy.initialName());
+			assertEquals(DID.forKey(alice.getAccountKey()),legacy.creatorDID());
+			assertNull(legacy.sourceDID());
+			var left=new Room(new Root<>(),legacy);
+			var id=left.post(alice,"hello");
+			var right=new Room(new Root<>(),legacy);
+			right.merge(left.value());
+			assertEquals(left.get(id),right.get(id));
+		}
 	}
 
 	@Test void onlyExplicitAdoptionImportsUnsignedMetadata() {
@@ -153,9 +220,9 @@ class RoomTest {
 	@Test void genesisRequiresCreatorSignatureAndRoomCreationPayload() {
 		var genesis=rule.genesis();
 		var forged=SignedData.create(bob.getAccountKey(),genesis.getSignature(),Ref.get(genesis.getValue()));
-		var creation=(AVector<?>)genesis.getValue();
-		var wrongDomain=alice.signData(Vectors.create(Strings.create("another domain"),creation.get(1)));
-		var wrongNonce=alice.signData(Vectors.create(creation.get(0),Blob.EMPTY));
+		var creation=(AHashMap<?,?>)genesis.getValue();
+		var wrongDomain=alice.signData(creation.assoc(Keywords.TYPE,Strings.create("another domain")));
+		var wrongNonce=alice.signData(creation.assoc(RoomLattice.NONCE,Blob.EMPTY));
 		for (var bad:List.of(forged,wrongDomain,wrongNonce,alice.signData(Blob.EMPTY))) {
 			assertThrows(IllegalArgumentException.class,() -> new RoomLattice(bad,(actor,key) -> true));
 		}

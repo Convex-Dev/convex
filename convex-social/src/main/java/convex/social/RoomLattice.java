@@ -4,6 +4,8 @@ import java.security.SecureRandom;
 import java.util.Objects;
 import java.util.function.BiPredicate;
 
+import convex.auth.did.DID;
+import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
@@ -36,6 +38,8 @@ import convex.lattice.generic.AValueLattice;
  */
 public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 	public static final Keyword POSTS=Keyword.intern("posts");
+	public static final Keyword CREATOR=Keyword.intern("creator");
+	public static final Keyword NONCE=Keyword.intern("nonce");
 	private static final AString CREATION=Strings.intern("convex-social-room-create-v1");
 	private static final AString CONTEXT=Strings.intern("convex-social-room-post-v1");
 	private static final int NONCE_BYTES=16;
@@ -45,25 +49,61 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 
 	private final SignedData<?> genesis;
 	private final AString initialName;
+	private final AString creatorDID;
+	private final AString sourceDID;
 	private final Blob roomID;
 	private final BiPredicate<AString,AccountKey> writers;
 	private final AHashMap<Keyword,ACell> empty;
 	private final Posts posts=new Posts();
 
 	/** Create an unnamed conversation. */
-	public static SignedData<AVector<ACell>> createGenesis(AKeyPair creator) {
-		return creator.signData(Vectors.create(CREATION,Blob.createRandom(RANDOM,NONCE_BYTES)));
+	public static SignedData<AHashMap<Keyword,ACell>> createGenesis(AKeyPair creator) {
+		return createGenesis(creator,null,null,null);
 	}
 
 	/** Create once per named conversation. Share the signed result with every replica. */
-	public static SignedData<AVector<ACell>> createGenesis(AKeyPair creator,String initialName) {
-		AString name=Strings.create(initialName);
-		if (!validName(name)) throw new IllegalArgumentException("Invalid initial room name");
-		return creator.signData(Vectors.create(CREATION,Blob.createRandom(RANDOM,NONCE_BYTES),name));
+	public static SignedData<AHashMap<Keyword,ACell>> createGenesis(AKeyPair creator,String initialName) {
+		return createGenesis(creator,initialName,null,null);
+	}
+
+	/**
+	 * Sign a fresh creation map. Null omits an optional field. The creator defaults
+	 * to the signing key's DID. A source names a suggested authority for metadata.
+	 */
+	public static SignedData<AHashMap<Keyword,ACell>> createGenesis(AKeyPair signer,String initialName,
+			AString creatorDID,AString sourceDID) {
+		AHashMap<Keyword,ACell> creation=Maps.of(Keywords.TYPE,CREATION,NONCE,Blob.createRandom(RANDOM,NONCE_BYTES));
+		if (initialName!=null) creation=creation.assoc(Keywords.NAME,Strings.create(initialName));
+		if (creatorDID!=null) creation=creation.assoc(CREATOR,creatorDID);
+		if (sourceDID!=null) creation=creation.assoc(Keywords.SOURCE,sourceDID);
+		validateCreation(creation);
+		return signer.signData(creation);
 	}
 
 	static boolean validName(ACell value) {
 		return value instanceof AString name && !name.isBlank();
+	}
+
+	private static void validateCreation(AHashMap<?,?> creation) {
+		if (!CREATION.equals(creation.get(Keywords.TYPE)) || !(creation.get(NONCE) instanceof Blob nonce)
+				|| nonce.count()!=NONCE_BYTES || (creation.containsKey(Keywords.NAME) && !validName(creation.get(Keywords.NAME)))) {
+			throw new IllegalArgumentException("Invalid room creation");
+		}
+		for (Keyword field:new Keyword[]{CREATOR,Keywords.SOURCE}) {
+			if (creation.containsKey(field) && (!(creation.get(field) instanceof AString did) || !DID.isCanonicalBase(did))) {
+				throw new IllegalArgumentException("Invalid room DID for "+field);
+			}
+		}
+	}
+
+	private static AHashMap<?,?> creationFields(ACell payload) {
+		if (payload instanceof AHashMap<?,?> map) return map;
+		// Read earlier vector records without rewriting the signed value or its ID.
+		if (payload instanceof AVector<?> v && (v.count()==2 || v.count()==3)) {
+			AHashMap<Keyword,ACell> fields=Maps.of(Keywords.TYPE,v.get(0),NONCE,v.get(1));
+			return v.count()==3?fields.assoc(Keywords.NAME,v.get(2)):fields;
+		}
+		throw new IllegalArgumentException("Invalid room creation payload");
 	}
 
 	/**
@@ -72,14 +112,24 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 	 * immutable authority view. Must be safe for concurrent use and retries.
 	 */
 	public RoomLattice(SignedData<?> genesis,BiPredicate<AString,AccountKey> writers) {
-		if (genesis==null || genesis.getAccountKey()==null || !(genesis.getValue() instanceof AVector<?> creation)
-				|| !(creation.count()==2 || (creation.count()==3 && validName(creation.get(2))))
-				|| !CREATION.equals(creation.get(0))
-				|| !(creation.get(1) instanceof Blob nonce) || nonce.count()!=NONCE_BYTES || !genesis.checkSignature()) {
+		this(genesis,DIDKeyAuthorizer.CONVEX,writers);
+	}
+
+	/** Use an authenticated authority snapshot for an explicit creator, independently of post writers. */
+	public RoomLattice(SignedData<?> genesis,DIDKeyAuthorizer creators,BiPredicate<AString,AccountKey> writers) {
+		if (genesis==null || genesis.getAccountKey()==null || !genesis.checkSignature()) {
 			throw new IllegalArgumentException("Invalid room genesis");
 		}
+		var creation=creationFields(genesis.getValue());
+		validateCreation(creation);
+		var creator=(AString)creation.get(CREATOR);
+		if (creator!=null && !creators.safeAuthorises(creator,genesis.getAccountKey())) {
+			throw new IllegalArgumentException("Unauthorised room creator");
+		}
 		this.genesis=genesis;
-		this.initialName=creation.count()==3?(AString)creation.get(2):null;
+		this.initialName=(AString)creation.get(Keywords.NAME);
+		this.creatorDID=creator==null?DID.forKey(genesis.getAccountKey()):creator;
+		this.sourceDID=(AString)creation.get(Keywords.SOURCE);
 		// Take the suffix of the verified Ed25519 signature in wire order.
 		var signature=genesis.getSignature();
 		this.roomID=signature.slice(signature.count()-ROOM_ID_BYTES,signature.count());
@@ -89,6 +139,8 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 
 	public SignedData<?> genesis() { return genesis; }
 	public AString initialName() { return initialName; }
+	public AString creatorDID() { return creatorDID; }
+	public AString sourceDID() { return sourceDID; }
 	public Blob roomID() { return roomID; }
 
 	static Blob postID(long time,SignedData<?> signed) {

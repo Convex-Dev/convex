@@ -31,7 +31,8 @@ class P2PRoomTest {
 	private final AKeyPair agent=AKeyPair.generate();
 	private final AKeyPair hostKey=AKeyPair.generate();
 	private final AKeyPair leafKey=AKeyPair.generate();
-	private final RoomLattice rule=new RoomLattice(RoomLattice.createGenesis(alice,"Research"),(actor,key) ->
+	private final RoomLattice rule=new RoomLattice(RoomLattice.createGenesis(alice,"Research",null,
+		DID.forKey(hostKey.getAccountKey())),(actor,key) ->
 		(key.equals(alice.getAccountKey()) || key.equals(agent.getAccountKey()))
 			&& DIDKeyAuthorizer.CONVEX.safeAuthorises(actor,key));
 
@@ -57,6 +58,8 @@ class P2PRoomTest {
 					.get(5,TimeUnit.SECONDS);
 				assertEquals(left.get(question),right.get(question));
 				assertEquals(Strings.create("Research"),right.name());
+				assertEquals(DID.forKey(alice.getAccountKey()),right.creatorDID());
+				assertEquals(DID.forKey(hostKey.getAccountKey()),right.sourceDID());
 				assertTrue(right.metadata().isEmpty());
 				var received=new CompletableFuture<Room.Post>();
 				try (var watch=left.getWatcher().watch((before,after) -> after.visitNewPosts(before,received::complete))) {
