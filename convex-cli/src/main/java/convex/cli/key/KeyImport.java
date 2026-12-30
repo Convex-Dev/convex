@@ -111,13 +111,14 @@ public class KeyImport extends AKeyCommand {
 			if (hex.count()!=AKeyPair.SEED_LENGTH) throw new CLIError(ExitCodes.DATAERR,"32 byte hex Ed25519 seed expected as input");
 			keyPair=AKeyPair.create(hex.toFlatBlob());
 		} else if ("bip39".equals(type)) {
+			if (BIP39.parsePath(path)==null) throw new CLIError(ExitCodes.USAGE,"Invalid key derivation path: "+path);
 			if (hex==null) {
 				// We attempt to interpret as BIP39 mnemonic
 				if (importPassphrase==null) {
 					importPassphrase=readPassword("Enter passphrase for imported BIP39 mnemonic: ");
 				}
 				// Note: BIP39.getSeed currently requires a String passphrase
-				hex=BIP39.getSeed(importText, new String(importPassphrase));
+				hex=BIP39.getSeed(importText.trim(), new String(importPassphrase));
 			}
 			keyPair=SLIP10.deriveKeyPair(hex, path);
 

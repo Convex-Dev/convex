@@ -188,10 +188,10 @@ public class KeyGenPanel extends JPanel {
 			Blob db;
 			this.derivationPath=BIP39.parsePath(derivationArea.getText());
 			if (derivationPath==null) {
-				db=mb;
-			} else {
-				db=SLIP10.derive(mb, derivationPath);
+				derivedKeyArea.setText("<invalid derivation path>");
+				throw new IllegalArgumentException("<invalid derivation path>");
 			}
+			db=SLIP10.derive(mb, derivationPath);
 			derivedKeyArea.setText(db.toHexString());
 			
 			privateKeyArea.setText(db.slice(0,32).toHexString());

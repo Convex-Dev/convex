@@ -517,24 +517,29 @@ public class BIP39 {
 	}
 
 	/**
-	 * Parse a string for a BNIP39 math like m/44/864/0/0/0
+	 * Parse a BIP32 derivation path like m/44/864/0/0/0: "m", then elements of plain
+	 * digits from 0 to 2147483647. Each may have an apostrophe, e.g. m/44'/864'/0'/0'/0',
+	 * which changes nothing because SLIP-10 hardens every Ed25519 path element.
 	 * @param path String containing a path
 	 * @return Path as an int[] array, or null if did not parse 
 	 */
 	public static int[] parsePath(String path) {
 		if (path==null) return null;
-		String[] es=path.split("/");
+		String[] es=path.split("/",-1); // keeps trailing empty elements, so they are rejected
 
 		// Must start with 'm', e.g. m/44/888/1/0/123
-		if ((es.length==0)||!"m".equals(es[0])) return null;
+		if (!"m".equals(es[0])) return null;
 
 		int n=es.length-1;
 		int[] proposedPath=new int[n];
 		for (int i=0; i<n; i++) {
+			String e=es[i+1];
+			if (!e.matches("[0-9]+'?")) return null;
+			if (e.endsWith("'")) e=e.substring(0,e.length()-1);
 			try {
-				proposedPath[i]=Integer.parseInt(es[i+1]);
-			} catch (NumberFormatException e) {
-				// Path elements must be integer indexes
+				proposedPath[i]=Integer.parseInt(e);
+			} catch (NumberFormatException ex) {
+				// Too large for a path element
 				return null;
 			}
 		}

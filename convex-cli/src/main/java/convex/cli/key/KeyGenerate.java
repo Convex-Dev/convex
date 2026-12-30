@@ -129,6 +129,11 @@ public class KeyGenerate extends AKeyCommand {
 			return;
 		}
 		
+		// Check before any mnemonic is written or key stored
+		if ("bip39".equals(type)&&(BIP39.parsePath(path)==null)) {
+			throw new CLIError(ExitCodes.USAGE,"Invalid key derivation path: "+path);
+		}
+
 		storeMixin.ensureKeyStore();
 
 		if (keyPassword==null) {

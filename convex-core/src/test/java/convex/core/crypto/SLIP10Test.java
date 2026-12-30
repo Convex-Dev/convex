@@ -110,6 +110,16 @@ public class SLIP10Test {
 		
 		AKeyPair kpd=SLIP10.deriveKeyPair(m, "m/44/864/0/0/0");
 		assertEquals(kpd,SLIP10.deriveKeyPair(m, new int[] {44,864,0,0,0}));
+		assertEquals(kpd,SLIP10.deriveKeyPair(m, "m/44'/864'/0'/0'/0'"));
+		assertEquals(kpd,SLIP10.deriveKeyPair(m, "m/44'/864'/0'/0/0"));
+		assertEquals(kpm,SLIP10.deriveKeyPair(m, "m"));
+		assertEquals(SLIP10.deriveKeyPair(m, Integer.MAX_VALUE),SLIP10.deriveKeyPair(m, "m/2147483647'"));
+
+		// Badly formed paths must fail, never give some other key
+		for (String bad: new String[] {null,"","/","44/864/0/0/0","M/44","m'","m/","m//","m//44","m/44/","/m/44","m/x","m/44h",
+				"m/'","m/44''","m/'44","m/-1","m/-2147483604","m/+44","m/2147483648","m/4294967340","m/44 "," m/44","m/ 44","m/44\n","m/\u0664\u0664","m/44\u2019"}) {
+			assertThrows(IllegalArgumentException.class,()->SLIP10.deriveKeyPair(m, bad));
+		}
 		assertNotEquals(kpd,SLIP10.deriveKeyPair(m, new int[] {45,864,0,0,0}));
 		assertNotEquals(kpd,SLIP10.deriveKeyPair(m, new int[] {44,864,0,0,1}));
 

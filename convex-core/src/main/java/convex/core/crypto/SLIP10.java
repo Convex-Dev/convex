@@ -87,8 +87,17 @@ public class SLIP10 {
 		return kp;
 	}
 	
+	/**
+	 * Derives an Ed25519 key pair from a BIP39 seed
+	 * @param bip39seed BIP39 seed value
+	 * @param path Derivation path, e.g. "m/44/864/0/0/0". Use "m" for the master key
+	 * @return Derived key pair
+	 * @throws IllegalArgumentException if the path is not valid
+	 */
 	public static AKeyPair deriveKeyPair(Blob bip39seed, String path) {
-		return deriveKeyPair(bip39seed,BIP39.parsePath(path));
+		int[] ixs=BIP39.parsePath(path);
+		if (ixs==null) throw new IllegalArgumentException("Invalid key derivation path: "+path);
+		return deriveKeyPair(bip39seed,ixs);
 	}
 
 	

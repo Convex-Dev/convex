@@ -103,6 +103,56 @@ public class KeyImportTest {
 		assertTrue(t2.getOutput().contains(accountKey.toHexString()));
 	}
 	
+	@Test
+	public void testBadDerivationPath() throws IOException {
+		CLTester imported=CLTester.run("key","import","-n","--type","bip39",
+			"--storepass", new String(KEYSTORE_PASSWORD),
+			"--keystore", KEYSTORE_FILENAME,
+			"--keypass",KEY_PASSWORD,
+			"--path","44/864/0/0/0",
+			"--text", "elder mail trick garage hour enjoy attack fringe problem motion poem security caught false penalty",
+			"--passphrase", "");
+		imported.assertExitCode(ExitCodes.USAGE);
+
+		// Must fail before a mnemonic is written
+		File mnemonic=new File(KEYSTORE_FILENAME+".mnemonic");
+		CLTester generated=CLTester.run("key","generate","-n",
+			"--storepass", new String(KEYSTORE_PASSWORD),
+			"--keystore", KEYSTORE_FILENAME,
+			"--keypass",KEY_PASSWORD,
+			"--path","m/44/x",
+			"--mnemonic-file",mnemonic.getPath(),
+			"--passphrase", "");
+		generated.assertExitCode(ExitCodes.USAGE);
+		assertTrue(!mnemonic.exists());
+	}
+
+	@Test
+	public void testMnemonicFileRoundTrip() throws IOException {
+		File mnemonic=new File(KEYSTORE_FILENAME+".backup");
+		try {
+			CLTester generated=CLTester.run("key","generate","-n",
+				"--storepass", new String(KEYSTORE_PASSWORD),
+				"--keystore", KEYSTORE_FILENAME,
+				"--keypass",KEY_PASSWORD,
+				"--mnemonic-file",mnemonic.getPath(),
+				"--passphrase", "");
+			generated.assertExitCode(ExitCodes.SUCCESS);
+
+			// The file ends with a newline, which must not change the key
+			CLTester imported=CLTester.run("key","import","-n","--type","bip39",
+				"--storepass", new String(KEYSTORE_PASSWORD),
+				"--keystore", KEYSTORE_FILENAME,
+				"--keypass",KEY_PASSWORD,
+				"-i",mnemonic.getPath(),
+				"--passphrase", "");
+			imported.assertExitCode(ExitCodes.SUCCESS);
+			assertEquals(generated.getOutput().trim(),imported.getOutput().trim());
+		} finally {
+			Files.deleteIfExists(mnemonic.toPath());
+		}
+	}
+
 	/**
 	 * BIP39 Import test
 	 * Example case generated using excellent tool: https://iancoleman.io/bip39/
