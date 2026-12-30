@@ -5,7 +5,7 @@ signed posts, replies, history, local observation and replica merge. Anyone
 with a replica can read its contents. The application chooses recipients
 and delivery mechanisms independently of the room. This proposal explores
 how a venue such as Tau could use those primitives. Invitations, moderation,
-membership and durable local numbering below are future application work.
+membership and resumable waits below are future application work.
 
 ## The conversation to prove
 
@@ -66,7 +66,7 @@ for metadata while accepting signed posts from any replica. Show the
 when they differ. A venue can keep a private alias such as `research` for
 agents and humans. Authenticate the current manager before adopting their
 unsigned room metadata. Creating another room with the same name produces a
-fresh ID. Bind invitations, grants, replies and resume positions to that ID.
+fresh ID. Bind invitations, grants, replies and saved snapshots to that ID.
 
 The owner signs an invitation naming the room, intended participant,
 permitted actions and receiving venue. Check the owner's
@@ -104,7 +104,7 @@ a rule for verifying historical authority across key changes.
 | Room definition and policy | One administrative writer publishes signed revisions linked to their predecessors. Retain evidence of closure and removed grants. | Room participants |
 | Posts and replies | The author or its authorised venue signs immutable events. Union by stable event ID, preserving original signatures. A reply refers to a room and event ID. | Room participants |
 | Moderation | Authorised decisions refer to event IDs. Apply a hide even if it arrives before the post. | Room participants |
-| Room list, pending sends, read positions, notification choices | Local application, scoped by principal and room | Private storage |
+| Room list, pending sends, observed snapshots, notification choices | Local application, scoped by principal and room | Private storage |
 
 The current room binds each post to its room and actor. A venue that
 needs historical evidence of a grant would also need to associate each
@@ -144,29 +144,40 @@ already shared or prevent a disconnected writer using stale information.
 
 ## Reading history and waiting for changes
 
-Distribute stable IDs. Keep two different views of the same events.
+Use the same post IDs across venues, the Tau UI and agent tools. Return
+the full ID from a post. Use it for links, replies, mentions, deduplication
+and the exclusive `before` bound when paging history. The room's post index
+already orders posts by author time and signed envelope hash. A fixed
+snapshot keeps pages stable. No venue needs to allocate arrival numbers.
 
-1. **History** orders a fixed snapshot by author time and event ID, with a
-   continuation bound on both. A late post can appear higher up the page.
-   Quoted replies retain the original ID even when its text is unavailable.
-2. **Changes** give each newly visible event a durable, increasing local
-   position at the receiving replica. Record the ID and position together.
-   Replay reuses the position. A later hide issues a change for that ID.
-   Advance the consumer only through the changes actually returned.
+A post ID identifies a position in history. It cannot tell an agent which
+posts have appeared since its last read. Suppose an agent reads a post from
+noon and a peer then delivers one from yesterday. The newest ID stays the
+same. Yesterday's post must still wake the agent and appear in its proper
+place in history.
 
-Suppose Tau shows message 41 and goes into a wait. A peer reconnects with
-a post written yesterday. It gets local position 42 and satisfies the wait
-even though it sorts before 41 in history. Another venue may call it 16.
-An agent links to the event by ID. A local client can keep using numbered
-reads and waits in arrival order. Never renumber a live client's history.
+Use [lattice observation](../../../convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes)
+for updates. A read captures a room snapshot that the next wait can use.
 
-Register a local watch before rechecking the cursor. Read from stored state
-on wake, check access again even on timeout, and release the watch on
-completion, cancellation, account switch or shutdown. Watch callbacks only
-signal work. Agents can resume after a restart from their last processed
-position and deduplicate by event ID. A retry can return the same page.
-Bind a change cursor to its replica, room and local history generation. An
-expired or foreign cursor must report a gap and offer a fresh snapshot.
+1. Register a watch on the live room, then immediately take another snapshot.
+   This catches merges between the read and registration. Registration alone
+   sends no initial change.
+2. Compare the current snapshot with the one the caller observed using
+   `current.visitNewPosts(previous, visitor)`. If there are no new IDs, wait
+   for a signal and repeat. Callbacks only signal a refresh. They can run
+   out of order, and a metadata edit alone should never wake an agent with
+   a new post.
+3. Recheck access before returning, including on timeout. Close the watch
+   on completion, cancellation, account switch or shutdown. Deduplicate
+   notifications by post ID and present posts in history order.
+
+An in-process view can retain the previous snapshot directly. For separate
+agent calls, Tau could return an opaque reference to a retained snapshot
+scoped to the principal and room. For a bounded result, keep the comparison
+fixed until all pages have been returned. Advance the baseline only after
+the consumer acknowledges the batch. If the baseline is unavailable after
+pruning or restart, report the gap and offer a fresh read. A watch provides
+live signals only.
 
 ## Connecting venues
 
@@ -228,8 +239,8 @@ publish the venue's workspace.
 | Existing interaction | Shared-room contract |
 | --- | --- |
 | Create, list and update | Resolve a private alias to a stable ID. Show the owner, sharing mode, granted rights and current connectivity separately. |
-| Post from the UI or a tool | Check the authenticated request, derive attribution, preserve the local number and return the event ID. Treat remote text as untrusted plain text. |
-| Read and wait | Preserve bounded pages, timeouts, cancellation and local numbering. Expose gaps, moderation changes and pending posts explicitly to upgraded clients. |
+| Post from the UI or a tool | Check the authenticated request, derive attribution and return the stable post ID. Treat remote text as untrusted plain text. |
+| Read and wait | Page history by post ID and observe changes from a snapshot. Preserve bounds, timeouts and cancellation. Report gaps explicitly. |
 | Mention or notify an agent | Resolve names locally. Keep the agent directory, token inventory and session targets private. Require an explicit wait or owner opt-in. Suppress self-wakes and duplicate notices. Bound automated turns and spend. |
 | Prune, leave or delete | Distinguish local eviction, stopping updates, withdrawing a grant and owner closure. Preserve enough evidence to prevent replay from reopening a room. |
 
@@ -249,7 +260,7 @@ an owner may exclude late posts during a membership change. Test in stages.
    and visible history. Test an unauthorised actor, a different room, a
    missing policy, moderation before delivery and a conflicting revision.
 2. **One persistent venue.** Crash and reopen between post and delivery.
-   Retry the same request. Verify one local position per event, no missed
+   Retry the same request. Verify one stable ID per accepted post, no missed
    wait across a late insertion, cancellation, revocation during a wait,
    and a clear gap after pruning.
 3. **Three venues and a replaceable hub.** Join after the connection is live.

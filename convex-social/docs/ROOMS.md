@@ -179,7 +179,9 @@ order reflects authors' clocks and can put a reply before its parent.
   the original envelope.
 * `getWatcher().watch((before, after) -> ...)` observes local commits.
   `after.visitNewPosts(before, visitor)` includes posts that sort before the
-  previous newest post. A timestamp alone cannot resume a conversation.
+  previous newest post. Even the newest post ID can stay unchanged.
+  To wait after a read, register the watch and immediately compare a fresh
+  snapshot with the one used for the read. Repeat on each refresh signal.
   Keep callbacks short, close the watch when done and follow the
   [watch semantics](../../convex-core/docs/LATTICE_APPLICATIONS.md#watching-local-changes).
 

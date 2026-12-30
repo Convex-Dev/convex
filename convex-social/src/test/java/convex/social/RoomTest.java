@@ -24,6 +24,7 @@ import convex.core.data.Ref;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
+import convex.core.util.LatestUpdateQueue;
 import convex.etch.EtchStore;
 import convex.lattice.LatticeHost;
 import convex.lattice.MergeConflictException;
@@ -374,6 +375,43 @@ class RoomTest {
 		assertNotEquals(id,movedID);
 		assertEquals(source.get(id).text(),target.get(movedID).text());
 		assertNull(target.get(id));
+	}
+
+	@Test void snapshotAndWatchCatchPostsAcrossTheReadWaitGap() {
+		var live=replica();
+		var offline=replica();
+		var delayed=offline.post(bob,"offline");
+		time.set(20);
+		var latest=live.post(alice,"online");
+		var read=live.snapshot();
+		// A post arrives after the read, before the consumer registers its wait.
+		live.merge(offline.value());
+		var refresh=new LatestUpdateQueue<Boolean>();
+		var changes=new ArrayList<Blob>();
+		try (var watch=live.getWatcher().watch((before,after) -> refresh.offer(true))) {
+			assertNull(refresh.poll());
+			var current=live.snapshot();
+			assertEquals(latest,current.history(null,1).getFirst().id());
+			current.visitNewPosts(read,p -> changes.add(p.id()));
+			assertEquals(List.of(delayed),changes);
+
+			// Coalesced notifications only signal a refresh. Compare the two snapshots.
+			time.set(15);
+			var earlier=offline.post(bob,"also offline");
+			live.merge(offline.value());
+			live.updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("New name")));
+			time.set(30);
+			var newer=live.post(alice,"next");
+			assertEquals(Boolean.TRUE,refresh.poll());
+			assertNull(refresh.poll());
+			var refreshed=live.snapshot();
+			changes.clear();
+			refreshed.visitNewPosts(current,p -> changes.add(p.id()));
+			assertEquals(2,changes.size());
+			assertTrue(changes.containsAll(List.of(earlier,newer)));
+			live.merge(offline.value());
+			assertNull(refresh.poll());
+		}
 	}
 
 	@Test void liveChangesIncludeLatePostsAndIgnoreReplay() {
