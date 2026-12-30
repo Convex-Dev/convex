@@ -69,8 +69,12 @@ The signed statement includes a fresh nonce. The union of valid entries
 preserves concurrent posts without requiring any replica to sign the result.
 
 Use a fresh cursor or one holding previously admitted state for this room.
-Send untrusted values through merge. A fork's `sync()` reconciles with its
-parent. The host controls persistence. See [RoomTest](../src/test/java/convex/social/RoomTest.java)
+Send untrusted values through merge. Fork sync and transaction commit
+reconcile already accepted posts by ID against their common starting state.
+If the host evicts an old post while a fork adds a reply, publishing the
+reply leaves the old post out. A later delivery can restore it.
+
+The host controls persistence. See [RoomTest](../src/test/java/convex/social/RoomTest.java)
 for reopening a room from Etch. History grows with the conversation.
 The application must bound acquisition, storage and posting rates. Removing
 a local entry cannot retract it from another copy.

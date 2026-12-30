@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
+import convex.core.data.ACell;
 import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Ref;
@@ -142,6 +144,56 @@ class RoomTest {
 		draft.sync();
 		assertEquals(4,a.count());
 		assertEquals(1,changes.size());
+	}
+
+	@Test void forkPublishesOnlyItsChangesAndPreservesLocalEviction() {
+		var storage=new Root<Index<Blob,ACell>>();
+		var live=new Room(storage,rule);
+		var old=live.post(alice,"old");
+		var original=live.envelope(old);
+		var draft=live.fork();
+		var added=draft.post(alice,"from draft");
+		var concurrent=live.post(bob,"concurrent");
+		storage.update(index -> index.dissoc(old));
+		draft.sync();
+		assertNull(live.get(old));
+		assertNotNull(live.get(added));
+		assertNotNull(live.get(concurrent));
+		assertEquals(live.value(),draft.value());
+		// Eviction is local. An explicit later delivery can restore the post.
+		live.mergeAt(original,old);
+		assertNotNull(live.get(old));
+	}
+
+	@Test void reconciliationDoesNotRepeatAdmission() {
+		var checks=new AtomicInteger();
+		var live=new Room(new Root<>(),new RoomLattice(rule.roomID(),(actor,key) -> {
+			checks.incrementAndGet();
+			return DIDKeyAuthorizer.CONVEX.safeAuthorises(actor,key);
+		}));
+		var draft=live.fork();
+		var shared=draft.post(alice,"same entry on both sides");
+		live.mergeAt(draft.envelope(shared),shared);
+		live.post(bob,"other");
+		draft.post(alice,"own");
+		int before=checks.get();
+		draft.sync();
+		assertEquals(before,checks.get());
+		assertEquals(3,live.count());
+	}
+
+	@Test void transactionAndForkShareTheRoomReconciler() {
+		var live=replica();
+		var draft=live.fork();
+		var own=draft.post(alice,"offline");
+		var other=live.transact(room -> room.post(bob,"online"));
+		var expected=live.reconciler().merge(null,draft.value(),live.value());
+		assertSame(live.value(),live.reconciler().merge(null,null,live.value()));
+		assertSame(draft.value(),live.reconciler().merge(null,draft.value(),null));
+		assertEquals(expected,draft.sync());
+		assertEquals(live.value(),draft.value());
+		assertNotNull(live.get(own));
+		assertNotNull(live.get(other));
 	}
 
 	@Test void reopenOfflineAndMergeStoredEvidence() throws Exception {

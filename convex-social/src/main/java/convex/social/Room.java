@@ -16,7 +16,11 @@ import convex.core.data.AccountKey;
 import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.SignedData;
+import convex.core.lang.RT;
+import convex.core.util.Utils;
+import convex.lattice.ALatticeComponent;
 import convex.lattice.LatticeComponent;
+import convex.lattice.TransactionalComponent;
 import convex.lattice.Watcher;
 import convex.lattice.cursor.AForkableCursor;
 
@@ -25,7 +29,8 @@ import convex.lattice.cursor.AForkableCursor;
  * contains only its posts. Anyone with a replica can read the whole value.
  * Bind a distinct storage location to each room ID.
  */
-public final class Room extends LatticeComponent<Index<Blob,ACell>> {
+public final class Room extends ALatticeComponent<Index<Blob,ACell>>
+		implements TransactionalComponent<Index<Blob,ACell>,Room> {
 	public static final int MAX_TEXT_BYTES=32*1024;
 
 	/** A readable post. The actor is the subject of the signer's statement. */
@@ -40,8 +45,8 @@ public final class Room extends LatticeComponent<Index<Blob,ACell>> {
 
 	/** Supply an epoch-millisecond clock for new posts. */
 	public Room(AForkableCursor<Index<Blob,ACell>> cursor,RoomLattice rule,LongSupplier clock) {
-		super(rule,cursor);
-		this.rule=rule;
+		super(cursor);
+		this.rule=Objects.requireNonNull(rule);
 		this.clock=Objects.requireNonNull(clock);
 	}
 
@@ -52,12 +57,29 @@ public final class Room extends LatticeComponent<Index<Blob,ACell>> {
 	@Override public Room snapshot() { return rebind(storage.snapshot()); }
 	@Override public Room fork() { return rebind(storage.fork()); }
 	@Override public Watcher<Room> getWatcher() { return Watcher.create(storage,this::rebind); }
-	@Override public RoomLattice getLattice() { return rule; }
+
+	/** The incoming delivery rule, also usable in a composed application root. */
+	public RoomLattice getLattice() { return rule; }
+
+	/** Publish only the edits since the common base, preserving local retention decisions. */
+	@Override protected Index<Blob,ACell> reconcile(Index<Blob,ACell> base,
+			Index<Blob,ACell> own,Index<Blob,ACell> other) {
+		if (Utils.equals(own,base)) return other;
+		if (Utils.equals(other,base)) return own;
+		// Already admitted posts are immutable. Both sides changing the same ID
+		// means the same addition or the same removal. Keep the destination's copy.
+		return reconcileEntries(base,own,other,(was,mine,theirs) -> theirs);
+	}
 
 	/** Incorporate a complete replica or a page. Only signed entries for this room can be added. */
 	@Override public Index<Blob,ACell> merge(ACell incoming) {
-		if (!(incoming instanceof Index<?,?>)) return storage.getOrDefault(null);
-		return super.merge(incoming);
+		Index<Blob,ACell> page=RT.ensureIndex(incoming);
+		if (page==null) return storage.getOrDefault(null);
+		return storage.updateAndGet(held -> rule.merge(held,page));
+	}
+
+	@Override protected Index<Blob,ACell> mergeAtPath(ACell value,ACell... path) {
+		return merge(LatticeComponent.reduce(rule,value,path));
 	}
 
 	/** Post as the signing key's own did:key identity. */
