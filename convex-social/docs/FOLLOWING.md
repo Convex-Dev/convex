@@ -76,16 +76,17 @@ extensions and do not grant authority.
 ## Replication meaning
 
 Only active follows belonging to locally registered social users affect the default
-P2P desired set. The node retains the union of:
+P2P desired set. The node selects owners for admission and publication from
+the union of:
 
 - its local users;
 - explicit operator pins;
 - those users' direct active follows.
 
-This is one-hop retention, not transitive graph crawling. Materialisation is shared
-across local users, while timeline visibility remains per user. Unfollowing stops
-future admission and replication when no other local user or pin still requires the
-target. It does not assert deletion of the remote user's public data.
+The node follows one hop. Local users share the replica and choose their own
+timeline inputs. When the last interest goes away, the next publication
+omits the owner and further incoming updates are excluded. The existing local
+copy can remain. Local registrations and pins must be restored on restart.
 
 ## API example
 
@@ -95,8 +96,12 @@ AString bobDid = DID.forKey(bobKey.getAccountKey());
 
 Social alice = node.social(aliceDid, aliceKey);
 alice.user(aliceDid).follows().follow(bobDid);
-alice.sync();
+node.getNodeServer().getHost().sync();
 ```
+
+This publishes Alice's change. Following Bob after a peer connects does
+not itself request Bob's existing posts. See
+[default replication policy](SOCIAL_DESIGN.md#default-replication-policy).
 
 Use `P2PNode.social(did, keyPair)` for a rotating DID with an authorizer configured
 for the relevant authenticated state or DID document.

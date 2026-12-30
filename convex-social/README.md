@@ -14,8 +14,8 @@ retention around this application lattice.
 > Follows use a stamped LWP collection containing a DID-keyed map of LWW records, so
 > separate devices can update different targets without losing either edit. Unfollow is
 > represented by the winning inactive record for its target.
-> `did:key`, pinned `did:convex` and authenticated `did:web`/`alsoKnownAs` bindings are
-> supported through `DIDKeyAuthorizer`; see
+> `DIDKeyAuthorizer` checks `did:key` directly. For `did:convex` or `did:web`,
+> supply an authenticated view of the authorised keys. See
 > [Social Lattice Design](docs/SOCIAL_DESIGN.md).
 > A `did:key` user is stable and non-recoverable: losing its private key means creating
 > a new social user rather than replacing the key behind the existing DID.
@@ -165,17 +165,16 @@ For a node that also wants convex-core's application regions (`:data`, `:fs`, `:
 KeyedLattice root = Lattice.ROOT.addLattice(Social.KEY_SOCIAL, Social.SOCIAL_LATTICE);
 ```
 
-A `Social` region is normally connected beneath the node's application component.
-This preserves the component hierarchy and delegates persistence to the generic root
-host without making the social branch depend on `NodeServer`:
+A live Social view edits the host's working state. On a fork, call the fork's
+`sync()` first to publish into its parent. To publish the host root to the
+node's propagation groups, sync the host or arrange a scheduled host sync.
 
 ```java
-P2PApplication application = node.getApplication();
 AKeyPair userKeyPair = AKeyPair.generate();
 AString myDid = DID.forKey(userKeyPair.getAccountKey());
 Social social = node.social(myDid, userKeyPair);
 social.user(myDid).feed().post("Hello");
-application.sync();
+node.getNodeServer().getHost().sync();
 ```
 
 `P2PNode.social` also registers the DID as local, so its own slot and direct active
@@ -189,6 +188,9 @@ key updates existing views without replacing the DID.
 
 See [docs/SOCIAL_DESIGN.md](docs/SOCIAL_DESIGN.md) for the full lattice architecture and
 [docs/FOLLOWING.md](docs/FOLLOWING.md) for the following encoding and merge rules.
+The [shared rooms proposal](docs/proposals/ROOMS.md) reviews the current P2P
+integration and describes how people and agents could collaborate across nodes.
+Rooms are still under discussion.
 
 ## License
 

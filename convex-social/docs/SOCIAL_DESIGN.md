@@ -5,8 +5,11 @@ Convex Social is a public, lattice-native application region hosted by
 `SignedData` value is an authentication method for that DID, not the user's
 durable identifier, and it is independent of the node's P2P transport key.
 
-CAD024 governs lattice composition and signed ownership. CAD043, CAD038 and
-CAD004 govern DID resolution, owner authorisation and key rotation.
+[CAD024](https://docs.convex.world/docs/cad/data_lattice) governs lattice composition.
+[CAD043](https://docs.convex.world/docs/cad/did),
+[CAD038](https://docs.convex.world/docs/cad/lattice_auth) and
+[CAD004](https://docs.convex.world/docs/cad/accounts) govern DID resolution,
+owner authorisation and key rotation.
 
 ## Root shape
 
@@ -28,10 +31,16 @@ generic compatibility fallback.
 `DIDKeyAuthorizer` is the shared key-validation infrastructure. It supports:
 
 - `did:key` directly;
-- numeric `did:convex` against a pinned Convex state;
-- `did:web` and other authenticated DID documents through `alsoKnownAs`
-  `did:key` aliases;
+- numeric `did:convex` against a pinned Convex state and selected names with
+  `DIDKeyAuthorizer.forState(state, names)`;
+- application-supplied bindings for `did:web` and other indirect DIDs;
 - bounded caching of resolved snapshot bindings.
+
+For a DID document, resolve and authenticate it outside merge, check the
+subject and use `DIDDocuments.authenticationKeys` to obtain the keys for
+the authority snapshot. An `alsoKnownAs` alias alone grants no signing
+authority. For a mutable name, check continuity of the underlying subject
+when refreshing the snapshot.
 
 A `did:key` identity cannot rotate: losing the private key means creating a new
 social user. Use `did:convex` or `did:web` when key rotation is required.
@@ -123,12 +132,14 @@ desired = L union P union (union F(u) for u in L)
 The expansion is deliberately one hop. A followed user's own follows do not
 recursively expand the set.
 
-`P2PNode` applies the desired set at both publication and inbound admission. It
-bootstraps only `:p2p`, `:id`, and complete signed `[:social <desired-did>]`
-owner slots. It does not pull a peer's complete root. An unsolicited social owner
-outside the desired set is rejected and is not added to the published replica.
-Previously stored unreachable Etch cells may remain until normal store reclamation;
-logical retention is defined by the projected root.
+`P2PNode` applies the desired set at both publication and inbound admission. On
+peer admission it requests `:p2p`, `:id`, and complete signed
+`[:social <desired-did>]` owner slots. Changing the set later does not trigger
+another bootstrap. An unsolicited owner outside the set is excluded from
+incoming merges and from the next projected publication. Projection leaves
+previously acquired owners in the working root. See the
+[P2P guide](../../convex-p2p/docs/DISCOVERY.md#fetching-a-publishers-data)
+for the limits of a pull or publication filter.
 
 Every admitted owner slot must:
 
