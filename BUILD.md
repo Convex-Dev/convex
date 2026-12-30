@@ -236,11 +236,11 @@ Static security analysis for the Java codebase (tests run separately in `build.y
 Run by hand on `master` with the version to release (step 6). Runs the extended
 suite on JDK 25, then creates the version tag and a GitHub Release with
 `convex.jar`, its SHA-256 checksum, an SBOM and a signed build-provenance
-attestation. Step 10 publishes the Docker image separately.
+attestation. A second job then publishes the Docker image through `docker.yml`.
 
 ### Docker (`docker.yml`)
 
-Manual-dispatch only: builds a Docker image and pushes it to Docker Hub under the given tag, and also as `latest` when that box is ticked. Use after each release (step 10), for snapshot builds or for ad-hoc re-publishing.
+Builds a Docker image and pushes it to Docker Hub under the given tag, and also as `latest` when asked. The release workflow calls it for each release; run it by hand for snapshot builds or to publish an image again.
 
 - Snapshot: go to Actions > Docker > Run workflow, set tag to `snapshot`
 - Or via CLI: `gh workflow run docker.yml --ref <branch-or-tag> -f tag=<tag>`, adding `-f latest=true` to move `latest` too
@@ -390,7 +390,7 @@ release tags being moved or deleted, so a tag is final once created.
 
 ### 7. Confirm GitHub Release is live
 
-**Wait for the release workflow to complete successfully** before proceeding. Check at:
+**Wait for the workflow's `release` job to complete successfully** before proceeding (its `docker` job runs on; see step 10). Check at:
 
 https://github.com/Convex-Dev/convex/releases
 
@@ -404,7 +404,8 @@ Do **not** proceed to Maven Central until the GitHub Release is confirmed live.
 
 #### If the release workflow fails
 
-A failed run creates no tag and no release. Fix code failures on `develop`,
+If the `release` job fails, there is no tag and no release (for the `docker` job,
+see step 10). Fix code failures on `develop`,
 repeat the QA checks in step 3, merge the tested candidate into the existing
 release worktree, rebuild as in step 5 and repeat step 6.
 A failure outside the commit, such as a runner fault, needs only
@@ -448,14 +449,15 @@ git add pom.xml '**/pom.xml' && git commit -m "Prepare for next development cycl
 - Add new `## [0.8.5-SNAPSHOT] - Unreleased` section to `CHANGELOG.md` with empty `### Added` / `### Changed` / `### Fixed` subsections.
 - Commit and push `develop`.
 
-### 10. Publish the Docker image
+### 10. Check the Docker image
 
-The release workflow does not publish Docker images. Once the tag exists, build the
-image from it and push it under the release version and `latest`, which the
-website's Downloads page names:
+The release workflow's `docker` job publishes the image under the release version and
+`latest`. Check that both are new on
+[Docker Hub](https://hub.docker.com/r/convexlive/convex/tags). If the job failed, the
+release itself stands; re-run only the failed job:
 
 ```bash
-gh workflow run docker.yml --ref 0.8.4 -f tag=0.8.4 -f latest=true
+gh run rerun <run-id> --failed
 ```
 
 ## Docker

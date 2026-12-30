@@ -1,7 +1,6 @@
 # .github/workflows/docker.yml
-# Manually builds and pushes a Docker image to Docker Hub, for a release tag or
-# a snapshot. Releases do not publish images: BUILD.md (release step 10) runs
-# this from the release tag with `latest` ticked.
+# Builds a Docker image and pushes it to Docker Hub. release.yml calls it for each
+# release; run it by hand for a snapshot or to publish an image again.
 #
 # Do NOT add a `release: [published]` trigger here: releases created with the
 # workflow GITHUB_TOKEN do not fire workflow events, so it would never run.
@@ -18,6 +17,19 @@ on:
         description: 'Also push the same image as latest'
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      latest:
+        type: boolean
+        default: false
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: true
+      DOCKERHUB_TOKEN:
+        required: true
 
 jobs:
   docker:

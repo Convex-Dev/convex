@@ -3,8 +3,8 @@
 #   gh workflow run release.yml --ref master -f version=<version>
 # It builds and tests that commit, then creates the tag and a GitHub Release
 # with convex.jar (plus SHA-256 checksum, SBOM and a signed build-provenance
-# attestation) as its last step, so a failed run leaves no tag. Docker images
-# are published separately, through docker.yml.
+# attestation) as its last step, so if that job fails there is no tag. The docker
+# job then publishes the image from the same commit, through docker.yml.
 #
 # The jar's provenance attestation is verifiable with:
 #   gh attestation verify convex.jar -R Convex-Dev/convex
@@ -128,3 +128,17 @@ jobs:
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Runs only once the release exists. If it fails, re-run just this job: the
+  # release job cannot run twice for one version.
+  docker:
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/docker.yml
+    with:
+      tag: ${{ inputs.version }}
+      latest: true
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
