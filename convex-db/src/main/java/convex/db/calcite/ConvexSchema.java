@@ -6,11 +6,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 
-import org.apache.calcite.schema.Schema;
 import org.apache.calcite.schema.Table;
 import org.apache.calcite.schema.impl.AbstractSchema;
 
-import convex.db.calcite.pgcatalog.PgCatalogSchema;
 import convex.db.lattice.DatabaseView;
 import convex.db.lattice.SchemaCatalog;
 import convex.db.lattice.SQLDatabase;
@@ -25,6 +23,7 @@ public class ConvexSchema extends AbstractSchema {
 
 	private final SQLDatabase database;
 	private final SchemaCatalog catalog;
+	private final SchemaCatalog.TableFactory factory;
 	private final DatabaseView view;
 	private final DatabaseWriter writer;
 	private final IndexDdl indexDdl;
@@ -40,6 +39,7 @@ public class ConvexSchema extends AbstractSchema {
 	public ConvexSchema(SQLDatabase database, String name) {
 		this.database = database;
 		this.catalog = null;
+		this.factory = ConvexTable::new;
 		this.view = database.tables();
 		this.writer = null;
 		this.indexDdl = null;
@@ -64,13 +64,14 @@ public class ConvexSchema extends AbstractSchema {
 
 	/** A table DDL grant is independent of both writes and index DDL. */
 	public ConvexSchema(DatabaseView view, DatabaseWriter writer, IndexDdl indexDdl, TableDdl tableDdl, String name) {
-		this(view, writer, indexDdl, tableDdl, name, null);
+		this(view, writer, indexDdl, tableDdl, name, null, ConvexTable::new);
 	}
 
 	private ConvexSchema(DatabaseView view, DatabaseWriter writer, IndexDdl indexDdl, TableDdl tableDdl, String name,
-			SchemaCatalog catalog) {
+			SchemaCatalog catalog, SchemaCatalog.TableFactory factory) {
 		this.database = null;
 		this.catalog = catalog;
+		this.factory = factory;
 		this.view = Objects.requireNonNull(view);
 		boolean readOnly = view instanceof DatabaseView.Forkable db && db.isReadOnly();
 		this.writer = readOnly ? null : writer;
@@ -82,8 +83,8 @@ public class ConvexSchema extends AbstractSchema {
 	static ConvexSchema mount(SchemaCatalog catalog, String name, boolean readOnly) {
 		var mount = catalog.mount(name);
 		if (mount == null) return null;
-		if (readOnly || catalog.isReadOnly()) return new ConvexSchema(mount.view(), null, null, null, name, catalog);
-		return new ConvexSchema(mount.view(), mount.writer(), mount.indexes(), mount.tables(), name, catalog);
+		if (readOnly || catalog.isReadOnly()) return new ConvexSchema(mount.view(), null, null, null, name, catalog, mount.factory());
+		return new ConvexSchema(mount.view(), mount.writer(), mount.indexes(), mount.tables(), name, catalog, mount.factory());
 	}
 
 	public SchemaCatalog catalog() { return catalog; }
@@ -104,7 +105,8 @@ public class ConvexSchema extends AbstractSchema {
 
 	/** Strip write grants without changing the live read source. */
 	public ConvexSchema readOnly() {
-		return database != null ? new ConvexSchema(database.readOnly(), name) : new ConvexSchema(view, name);
+		return database != null ? new ConvexSchema(database.readOnly(), name)
+				: new ConvexSchema(view, null, null, null, name, catalog, factory);
 	}
 
 	/** Open a JDBC transaction on this mount with exactly the existing grants. */
@@ -194,13 +196,6 @@ public class ConvexSchema extends AbstractSchema {
 		return tableMap;
 	}
 
-	@Override
-	protected Map<String, Schema> getSubSchemaMap() {
-		Map<String, Schema> subSchemas = new HashMap<>();
-		subSchemas.put("pg_catalog", new PgCatalogSchema(this));
-		return subSchemas;
-	}
-
 	/**
 	 * Gets the underlying SQLSchema instance.
 	 *
@@ -264,6 +259,6 @@ public class ConvexSchema extends AbstractSchema {
 	 * @return The ConvexTable
 	 */
 	public ConvexTable getConvexTable(String tableName) {
-		return new ConvexTable(this, tableName);
+		return factory.create(this, tableName);
 	}
 }

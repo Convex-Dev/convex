@@ -18,6 +18,10 @@ import org.apache.calcite.sql.type.SqlTypeName;
  * <p>Provides database information for PostgreSQL compatibility.
  */
 public class PgDatabaseTable extends AbstractTable implements ScannableTable {
+	private final String database;
+
+	public PgDatabaseTable() { this("convex"); }
+	PgDatabaseTable(String name) { database = name; }
 
 	@Override
 	public RelDataType getRowType(RelDataTypeFactory typeFactory) {
@@ -35,11 +39,10 @@ public class PgDatabaseTable extends AbstractTable implements ScannableTable {
 
 	@Override
 	public Enumerable<Object[]> scan(DataContext root) {
-		// Return a single "convex" database
 		List<Object[]> rows = new ArrayList<>();
 		rows.add(new Object[]{
 			16384,          // oid
-			"convex",       // datname
+			database,       // datname
 			10,             // datdba (owner)
 			6,              // encoding (UTF8)
 			"en_US.UTF-8",  // datcollate

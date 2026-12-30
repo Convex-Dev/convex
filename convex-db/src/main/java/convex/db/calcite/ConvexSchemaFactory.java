@@ -61,6 +61,12 @@ public class ConvexSchemaFactory implements SchemaFactory {
 	static final class QueryContext implements DelegatingContext {
 		private final DataContext source;
 		private final SchemaCatalog catalog;
+		private CatalogMetadata metadata;
+
+		synchronized CatalogMetadata metadata() {
+			if (metadata == null) metadata = new CatalogMetadata(this);
+			return metadata;
+		}
 		private final Map<String, ConvexSchema> schemas = new ConcurrentHashMap<>();
 		// Aliases of one application view share a read. Separate providers
 		// may be value-equal while granting different access.

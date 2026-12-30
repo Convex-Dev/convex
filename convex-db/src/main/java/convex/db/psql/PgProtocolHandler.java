@@ -3,6 +3,7 @@ package convex.db.psql;
 import convex.core.crypto.TLS;
 import convex.core.util.Cleanup;
 import convex.db.calcite.StalePlanException;
+import convex.db.calcite.pgcatalog.PgCatalogSchema;
 import convex.db.jdbc.ConvexConnection;
 import convex.db.psql.msg.*;
 import io.netty.buffer.ByteBuf;
@@ -22,7 +23,6 @@ import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.net.ssl.SSLContext;
@@ -36,6 +36,10 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private static final AtomicInteger processIdCounter = new AtomicInteger(1000);
 
 	private static final Pattern CURRENT_SCHEMA = Pattern.compile("(?i)\\bcurrent_schema\\s*\\(\\s*\\)");
+	private static final Pattern CURRENT_DATABASE = Pattern.compile("(?i)\\bcurrent_database\\s*\\(\\s*\\)");
+	private static final Pattern USER_NAME = Pattern.compile("(?i)\\b(?:current_user|session_user)\\b");
+	private static final Pattern VERSION = Pattern.compile("(?i)\\bversion\\s*\\(\\s*\\)");
+	private static final Pattern BACKEND_PID = Pattern.compile("(?i)\\bpg_backend_pid\\s*\\(\\s*\\)");
 	private static final Pattern PARAMETER = Pattern.compile("(?<![\\p{L}\\p{N}_$])\\$\\d+");
 
 	/** The ::type casts removed by rewriteQuery, matched as whole type names */
@@ -50,6 +54,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private final String requiredPassword;
 	private final SSLContext sslContext;
 	private final boolean allowPlaintext;
+	private final boolean pgCatalog;
 
 	private Connection connection;
 	private String user;
@@ -96,6 +101,12 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	 */
 	public PgProtocolHandler(Supplier<Connection> connectionSupplier, String requiredUser, String requiredPassword,
 			SSLContext sslContext, boolean allowPlaintext) {
+		this(connectionSupplier, requiredUser, requiredPassword, sslContext, allowPlaintext, true);
+	}
+
+	PgProtocolHandler(Supplier<Connection> connectionSupplier, String requiredUser, String requiredPassword,
+			SSLContext sslContext, boolean allowPlaintext, boolean pgCatalog) {
+		this.pgCatalog = pgCatalog;
 		this.connectionSupplier = connectionSupplier;
 		this.requiredUser = (requiredUser == null || requiredUser.isEmpty()) ? null : requiredUser;
 		this.requiredPassword = requiredPassword;
@@ -244,6 +255,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		try {
 			connection = connectionSupplier.get();
 			if (connection != null && connection.isWrapperFor(ConvexConnection.class)) {
+				if (pgCatalog) PgCatalogSchema.install(connection, database);
 				searchPath = new PgSearchPath(connection, user, startupPath);
 			}
 		} catch (Exception e) {
@@ -439,12 +451,6 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private void executeQuery(ChannelHandlerContext ctx, String sql, boolean describeRows, short[] resultFormats) throws SQLException {
 		sql = rewriteQuery(sql);
 
-		// Null means return empty result (e.g., for system catalog queries)
-		if (sql == null) {
-			write(ctx, CommandComplete.select(0));
-			return;
-		}
-
 		try (Statement stmt = connection.createStatement()) {
 			boolean hasResultSet = stmt.execute(sql);
 
@@ -473,86 +479,18 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		}
 	}
 
-	/**
-	 * Rewrites PostgreSQL-specific SQL to Calcite-compatible syntax.
-	 * Returns null if the query should return an empty result set.
-	 *
-	 * <p>WARNING: This method contains numerous hacks to work around Calcite's
-	 * lack of native PostgreSQL syntax support. Each hack is marked with a TODO
-	 * indicating the proper solution.
-	 */
+	/** Adapt PostgreSQL session expressions and optional catalogue syntax before Calcite parses the query. */
 	private String rewriteQuery(String sql) {
-		if (sql == null) return sql;
-
 		sql = sql.trim();
-		String lowerSql = PgSqlScanner.code(sql).toLowerCase(java.util.Locale.ROOT);
-
-		// TODO: Remove hack needed to handle PostgreSQL regex operators (!~, ~, ~*, !~*)
-		// Proper fix: Register custom Calcite operators for POSIX regex matching,
-		// or use Calcite Babel parser which has built-in PostgreSQL dialect support
-		if (hasRegexOperator(sql)) {
-			return null; // Return empty result for regex queries
+		if (pgCatalog && PgSqlScanner.code(sql).toLowerCase(java.util.Locale.ROOT).contains("pg_catalog")) {
+			sql = PgCatalogSql.translate(sql);
 		}
-
-		// TODO: Remove hack needed to handle queries for unimplemented pg_catalog tables
-		// Proper fix: Implement virtual tables for pg_constraint, pg_index, pg_proc,
-		// pg_views, pg_settings, pg_am, pg_roles, and pg_stat*
-		if (lowerSql.contains("pg_constraint") ||
-			lowerSql.contains("pg_index") ||
-			lowerSql.contains("pg_proc") ||
-			lowerSql.contains("pg_views") ||
-			lowerSql.contains("pg_settings") ||
-			lowerSql.contains("pg_am") ||
-			lowerSql.contains("pg_roles") ||
-			lowerSql.contains("pg_stat")) {
-			return null; // Signal to return empty result
-		}
-
 		sql = PgSqlScanner.replaceCode(sql, CURRENT_SCHEMA, "CURRENT_SCHEMA");
-
-		// TODO: Remove hack needed to handle CURRENT_DATABASE function
-		// Proper fix: Register CURRENT_DATABASE as a Calcite ScalarFunction that
-		// returns the database name from session context
-		sql = sql.replaceAll("(?i)CURRENT_DATABASE\\s*\\(\\s*\\)",
-			Matcher.quoteReplacement(sqlStringLiteral(database)));
-
-		// TODO: Remove hack needed to handle CURRENT_USER keyword
-		// Proper fix: Register CURRENT_USER as a Calcite ScalarFunction that
-		// returns the authenticated username from session context
-		sql = sql.replaceAll("(?i)\\bCURRENT_USER\\b", "'convex'");
-
-		// TODO: Remove hack needed to handle SESSION_USER keyword
-		// Proper fix: Register SESSION_USER as a Calcite ScalarFunction that
-		// returns the session username from session context
-		sql = sql.replaceAll("(?i)\\bSESSION_USER\\b", "'convex'");
-
-		// TODO: Remove hack needed to handle version() function
-		// Proper fix: Register version() as a Calcite ScalarFunction that
-		// returns appropriate version string
-		sql = sql.replaceAll("(?i)\\bversion\\s*\\(\\s*\\)", "'PostgreSQL 15.0 (Convex SQL)'");
-
-		// TODO: Remove hack needed to handle pg_backend_pid() function
-		// Proper fix: Register pg_backend_pid() as a Calcite ScalarFunction that
-		// returns the connection's process ID from session context
-		sql = sql.replaceAll("(?i)pg_backend_pid\\s*\\(\\s*\\)", String.valueOf(processId));
-
-		// TODO: Remove hack needed to handle PostgreSQL cast syntax (::type)
-		// Proper fix: Use Calcite Babel parser with PostgreSQL conformance,
-		// which natively supports :: cast syntax
-		sql = stripCasts(sql);
-
-		return sql;
-	}
-
-	/**
-	 * Tests whether SQL uses a PostgreSQL regex operator (~, ~*, !~, !~*).
-	 * Quoted literals and identifiers are ignored, so a '~' inside a string
-	 * value does not count as an operator.
-	 */
-	static boolean hasRegexOperator(String sql) {
-		String code = PgSqlScanner.code(sql);
-		return code.contains("!~") || code.contains("~*") ||
-			(code.contains("~") && !code.contains("~=") && !code.contains("~~"));
+		sql = PgSqlScanner.replaceCode(sql, CURRENT_DATABASE, sqlStringLiteral(database));
+		sql = PgSqlScanner.replaceCode(sql, USER_NAME, "'convex'");
+		sql = PgSqlScanner.replaceCode(sql, VERSION, "'PostgreSQL 15.0 (Convex SQL)'");
+		sql = PgSqlScanner.replaceCode(sql, BACKEND_PID, String.valueOf(processId));
+		return stripCasts(sql);
 	}
 
 	/**
@@ -795,11 +733,6 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		String sql = rewriteQuery(stmt.query());
 		int[] paramTypes = stmt.paramTypes();
 
-		if (sql == null) {
-			write(ctx, CommandComplete.select(0));
-			return;
-		}
-
 		String jdbcSql = jdbcSql(sql);
 		boolean kept = jdbcStatements.containsKey(stmt);
 		PreparedStatement pstmt = keptStatement(stmt, jdbcSql);
@@ -911,7 +844,6 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 			if (command != null) return command.tag().equals("SHOW") ? PATH_DESCRIPTION : null;
 		}
 		String sql = rewriteQuery(stmt.query());
-		if (sql == null) return null;
 		String jdbcSql = jdbcSql(sql);
 		if (!returnsRows(jdbcSql)) return null;
 		return describe(keptStatement(stmt, jdbcSql));

@@ -10,7 +10,6 @@ import java.util.regex.Pattern;
 
 import org.apache.calcite.avatica.util.Casing;
 
-import convex.db.calcite.pgcatalog.PgCatalogSchema;
 import convex.db.jdbc.ConvexConnection;
 
 /** PostgreSQL session setting. Keep configured names even while a schema is absent. */
@@ -29,9 +28,6 @@ final class PgSearchPath {
 		connection = jdbc.unwrap(ConvexConnection.class);
 		lower = connection.config().unquotedCasing() == Casing.TO_LOWER;
 		this.user = user;
-		String name = lower ? "pg_catalog" : "PG_CATALOG";
-		var root = connection.getRootSchema();
-		if (root.getSubSchema(name) == null) root.add(name, PgCatalogSchema.root(lower));
 		initial = startup == null ? null : identifiers(startup);
 		apply(initial);
 		session = current;

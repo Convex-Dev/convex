@@ -6,6 +6,8 @@ import java.util.Objects;
 import java.util.Set;
 
 import convex.core.data.ACell;
+import convex.db.calcite.ConvexSchema;
+import convex.db.calcite.ConvexTable;
 import convex.db.calcite.DatabaseWriter;
 import convex.db.calcite.IndexDdl;
 import convex.db.calcite.TableDdl;
@@ -16,8 +18,21 @@ import convex.db.calcite.TableDdl;
  * independently. All grants must operate on this catalogue's current state.
  */
 public interface SchemaCatalog {
-	record Mount(DatabaseView view, DatabaseWriter writer, IndexDdl indexes, TableDdl tables) {
-		public Mount { Objects.requireNonNull(view); }
+	/** Construct Calcite metadata against the actual mount being planned or read. */
+	@FunctionalInterface
+	interface TableFactory {
+		ConvexTable create(ConvexSchema schema, String table);
+	}
+
+	record Mount(DatabaseView view, DatabaseWriter writer, IndexDdl indexes, TableDdl tables, TableFactory factory) {
+		public Mount(DatabaseView view, DatabaseWriter writer, IndexDdl indexes, TableDdl tables) {
+			this(view, writer, indexes, tables, ConvexTable::new);
+		}
+
+		public Mount {
+			Objects.requireNonNull(view);
+			Objects.requireNonNull(factory);
+		}
 	}
 
 	Set<String> schemaNames();

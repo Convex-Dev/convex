@@ -51,6 +51,8 @@ public class PgTypeTable extends AbstractTable implements ScannableTable {
 			.add("typelem", SqlTypeName.INTEGER)
 			.add("typarray", SqlTypeName.INTEGER)
 			.add("typnotnull", SqlTypeName.BOOLEAN)
+			.add("typbasetype", SqlTypeName.INTEGER)
+			.add("typtypmod", SqlTypeName.INTEGER)
 			.build();
 	}
 
@@ -83,12 +85,30 @@ public class PgTypeTable extends AbstractTable implements ScannableTable {
 	private Object[] row(int oid, String name, int namespace, int len, char type, char category,
 						 int relid, int elem, int array, boolean notnull) {
 		return new Object[]{oid, name, namespace, (short) len, String.valueOf(type),
-			String.valueOf(category), relid, elem, array, notnull};
+			String.valueOf(category), relid, elem, array, notnull, 0, -1};
 	}
 
-	/**
-	 * Maps a SQL type name to a PostgreSQL OID.
-	 */
+	/** Display names for the PostgreSQL types projected from Convex columns. */
+	public static String formatType(DataContext context, int oid, int modifier) {
+		return switch (oid) {
+			case OID_BOOL -> "boolean";
+			case OID_BYTEA -> "bytea";
+			case OID_INT8 -> "bigint";
+			case OID_INT2 -> "smallint";
+			case OID_INT4 -> "integer";
+			case OID_TEXT -> "text";
+			case OID_FLOAT4 -> "real";
+			case OID_FLOAT8 -> "double precision";
+			case OID_VARCHAR -> "character varying" + (modifier < 4 ? "" : "(" + (modifier - 4) + ")");
+			case OID_DATE -> "date";
+			case OID_TIMESTAMP -> "timestamp" + (modifier < 0 ? "" : "(" + modifier + ")") + " without time zone";
+			case OID_NUMERIC -> modifier < 4 ? "numeric"
+					: "numeric(" + ((modifier - 4) >>> 16) + "," + ((modifier - 4) & 0x7ff) + ")";
+			default -> null;
+		};
+	}
+
+	/** Maps a SQL type name to a PostgreSQL OID. */
 	public static int getOid(SqlTypeName sqlType) {
 		return switch (sqlType) {
 			case BOOLEAN -> OID_BOOL;

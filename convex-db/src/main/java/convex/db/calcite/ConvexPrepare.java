@@ -10,7 +10,6 @@ import java.util.function.UnaryOperator;
 import org.apache.calcite.adapter.enumerable.EnumerableConvention;
 import org.apache.calcite.adapter.enumerable.EnumerableRel;
 import org.apache.calcite.adapter.java.JavaTypeFactory;
-import org.apache.calcite.avatica.util.Casing;
 import org.apache.calcite.avatica.Meta;
 import org.apache.calcite.config.CalciteConnectionConfig;
 import org.apache.calcite.interpreter.BindableConvention;
@@ -42,7 +41,6 @@ import org.apache.calcite.tools.Program;
 import org.apache.calcite.tools.Programs;
 
 import convex.db.calcite.convention.ConvexRel;
-import convex.db.calcite.pgcatalog.PgCatalogSchema;
 import convex.db.calcite.rel.ConvexExists;
 import convex.db.calcite.rel.ConvexIndexScan;
 import convex.db.calcite.rel.ConvexResultConverter;
@@ -119,16 +117,12 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 	private static final class PathReader extends CalciteCatalogReader {
 		static CalciteCatalogReader forContext(CalciteCatalogReader reader, Context context) {
 			var path = ConvexMeta.searchPath(context.getDataContext());
-			// Only wire sessions mount this system schema at the root. Its implicit
-			// position affects lookup, never CURRENT_SCHEMA or CREATE TABLE.
-			String pg = context.config().unquotedCasing() == Casing.TO_LOWER ? "pg_catalog" : "PG_CATALOG";
-			var root = context.getRootSchema();
-			if (ConvexMeta.explicitMount(root.plus(), pg) && root.getSubSchema(pg, true).schema instanceof PgCatalogSchema) {
+			var implicit = ConvexMeta.implicitCatalogs(context.getRootSchema());
+			if (!implicit.isEmpty()) {
 				if (path == null) path = context.getDefaultSchemaPath();
-				if (!path.contains(pg)) {
-					path = new ArrayList<>(path);
-					path.add(0, pg);
-				}
+				implicit.removeAll(path);
+				implicit.addAll(path);
+				path = implicit;
 			}
 			return path == null ? reader : new PathReader(reader, path, context);
 		}

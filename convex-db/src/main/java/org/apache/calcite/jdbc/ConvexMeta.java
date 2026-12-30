@@ -18,6 +18,7 @@ import org.apache.calcite.schema.SchemaPlus;
 
 import convex.db.calcite.CatalogMetadata;
 import convex.db.calcite.CatalogRoot;
+import convex.db.calcite.CatalogSchema;
 import convex.db.calcite.ConvexSchema;
 import convex.db.calcite.PointQueryPlans;
 import convex.db.lattice.TableView;
@@ -125,6 +126,14 @@ public class ConvexMeta extends CalciteMetaImpl {
 	/** Only schemas from the directory share its snapshot. An explicit mount takes precedence in Calcite. */
 	public static boolean explicitMount(SchemaPlus root, String name) {
 		return CalciteSchema.from(root).subSchemaMap.containsKey(name, true);
+	}
+
+	public static List<String> implicitCatalogs(CalciteSchema root) {
+		var names = new ArrayList<String>();
+		root.subSchemaMap.map().forEach((name, sub) -> {
+			if (sub.schema instanceof CatalogSchema catalog && catalog.implicit()) names.add(name);
+		});
+		return names;
 	}
 
 	public static Set<String> mountedNames(SchemaPlus root) {

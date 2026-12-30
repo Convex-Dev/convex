@@ -2,6 +2,8 @@ package convex.db.psql;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -20,6 +22,10 @@ public final class PgSqlScanner {
 
 	/** Replace a token in code, leaving literals, quoted identifiers and comments alone. */
 	static String replaceCode(String sql, Pattern pattern, String replacement) {
+		return replaceCode(sql, pattern, match -> replacement);
+	}
+
+	static String replaceCode(String sql, Pattern pattern, Function<Matcher,String> replacement) {
 		var call = pattern.matcher(sql);
 		if (!call.find()) return sql;
 		var result = new StringBuilder();
@@ -28,7 +34,7 @@ public final class PgSqlScanner {
 			int end = skip(sql, i);
 			if (end > i) i = end;
 			else if (call.region(i, sql.length()).useTransparentBounds(true).lookingAt()) {
-				result.append(sql, start, i).append(replacement);
+				result.append(sql, start, i).append(replacement.apply(call));
 				start = i = call.end();
 			} else i++;
 		}
@@ -82,6 +88,20 @@ public final class PgSqlScanner {
 			}
 		}
 		return code.toString();
+	}
+
+	/** As code(), preserving character positions for edits to the original statement. */
+	static String mask(String sql) {
+		var code = sql.toCharArray();
+		for (int i = 0; i < sql.length();) {
+			int end = skip(sql, i);
+			if (end == i) i++;
+			else {
+				java.util.Arrays.fill(code, i, end, ' ');
+				i = end;
+			}
+		}
+		return new String(code);
 	}
 
 	private static void add(List<String> statements, String statement) {

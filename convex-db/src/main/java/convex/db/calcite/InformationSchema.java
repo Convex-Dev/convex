@@ -1,32 +1,15 @@
 package convex.db.calcite;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.function.BiConsumer;
 
-import org.apache.calcite.DataContext;
-import org.apache.calcite.linq4j.Enumerable;
-import org.apache.calcite.linq4j.Linq4j;
-import org.apache.calcite.rel.type.RelDataType;
-import org.apache.calcite.rel.type.RelDataTypeFactory;
-import org.apache.calcite.schema.ScannableTable;
-import org.apache.calcite.schema.Table;
-import org.apache.calcite.schema.impl.AbstractSchema;
-import org.apache.calcite.schema.impl.AbstractTable;
 import org.apache.calcite.sql.type.SqlTypeName;
 
 import convex.db.lattice.TableView;
 
 /** Read-only SQL metadata over the executing statement's visible tables. */
-public final class InformationSchema extends AbstractSchema {
-	private final Map<String, Table> tables = new LinkedHashMap<>();
-	private final boolean lower;
-
+public final class InformationSchema extends CatalogSchema {
 	public InformationSchema(boolean lower) {
-		this.lower = lower;
+		super(lower);
 		add("SCHEMATA", "CATALOG_NAME SCHEMA_NAME SCHEMA_OWNER", (metadata, rows) -> {
 			for (String name : metadata.schemaNames()) rows.add(new Object[]{null, name, null});
 		});
@@ -85,42 +68,6 @@ public final class InformationSchema extends AbstractSchema {
 						numeric && type.hasPrecision() ? type.precision() : null,
 						numeric && type.hasScale() ? type.scale() : null});
 			}
-		}
-	}
-
-	private String name(String value) { return lower ? value.toLowerCase(Locale.ROOT) : value; }
-
-	private void add(String table, String fields, BiConsumer<CatalogMetadata, List<Object[]>> collect) {
-		tables.put(name(table), new View(fields, collect));
-	}
-
-	@Override protected Map<String, Table> getTableMap() { return tables; }
-	@Override public boolean isMutable() { return false; }
-
-	private final class View extends AbstractTable implements ScannableTable {
-		private final Map<String, SqlTypeName> fields = new LinkedHashMap<>();
-		private final BiConsumer<CatalogMetadata, List<Object[]>> collect;
-
-		View(String columns, BiConsumer<CatalogMetadata, List<Object[]>> collect) {
-			this.collect = collect;
-			for (String field : columns.split(" ")) {
-				var parts = field.split(":");
-				fields.put(name(parts[0]), parts.length == 1 ? SqlTypeName.VARCHAR : SqlTypeName.valueOf(parts[1]));
-			}
-		}
-
-		@Override public TableType getJdbcTableType() { return TableType.SYSTEM_TABLE; }
-
-		@Override public RelDataType getRowType(RelDataTypeFactory factory) {
-			var builder = factory.builder();
-			fields.forEach((column, type) -> builder.add(column, type).nullable(true));
-			return builder.build();
-		}
-
-		@Override public Enumerable<Object[]> scan(DataContext context) {
-			var rows = new ArrayList<Object[]>();
-			collect.accept(new CatalogMetadata(context), rows);
-			return Linq4j.asEnumerable(rows);
 		}
 	}
 }

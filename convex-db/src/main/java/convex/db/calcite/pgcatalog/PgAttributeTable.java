@@ -12,6 +12,7 @@ import org.apache.calcite.schema.ScannableTable;
 import org.apache.calcite.schema.impl.AbstractTable;
 import org.apache.calcite.sql.type.SqlTypeName;
 
+import convex.db.calcite.CatalogMetadata;
 import convex.db.calcite.ConvexColumnType;
 import convex.db.calcite.ConvexSchema;
 import convex.db.psql.PgType;
@@ -41,6 +42,8 @@ public class PgAttributeTable extends AbstractTable implements ScannableTable {
 			.add("attnotnull", SqlTypeName.BOOLEAN)  // not null constraint
 			.add("attisdropped", SqlTypeName.BOOLEAN) // column is dropped
 			.add("atttypmod", SqlTypeName.INTEGER)   // type modifier (e.g., varchar length)
+			.add("attidentity", SqlTypeName.VARCHAR)
+			.add("attgenerated", SqlTypeName.VARCHAR)
 			.build();
 	}
 
@@ -53,21 +56,33 @@ public class PgAttributeTable extends AbstractTable implements ScannableTable {
 			var columns = binding.columnNames();
 			var types = ConvexColumnType.forBinding(binding);
 			for (int i = 0; i < columns.length; i++) {
-				var type = types[i];
-				int typeOid = PgTypeTable.getOid(type.getSqlTypeName());
-				int typeMod = switch (type.getSqlTypeName()) {
-					case CHAR, VARCHAR -> type.hasPrecision() ? type.getPrecision() + 4 : -1;
-					case DECIMAL -> PgType.numericTypeModifier(type.getPrecision(), Math.max(0, type.getScale()));
-					case TIMESTAMP -> type.getPrecision();
-					default -> -1;
-				};
-				rows.add(new Object[]{
-					relation.oid(), columns[i], typeOid, (short) (i + 1), (short) PgType.typeLength(typeOid),
-					!binding.nullable(i), false, typeMod
-				});
+				rows.add(attribute(relation.oid(), i, columns[i], types[i], !binding.nullable(i)));
 			}
 		}
-
+		if (root != null) {
+			for (var index : PgCatalog.of(CatalogMetadata.of(root)).indexes) {
+				var binding = index.owner().table().getBinding();
+				var columns = binding.columnNames();
+				var types = ConvexColumnType.forBinding(binding);
+				int position = 0;
+				for (var column : index.info().columns()) {
+					int i = column.ordinal();
+					rows.add(attribute(index.oid(), position++, columns[i], types[i], !binding.nullable(i)));
+				}
+			}
+		}
 		return Linq4j.asEnumerable(rows);
+	}
+
+	private static Object[] attribute(int relation, int position, String name, ConvexColumnType type, boolean required) {
+		int oid = PgTypeTable.getOid(type.getSqlTypeName());
+		int modifier = switch (type.getSqlTypeName()) {
+			case CHAR, VARCHAR -> type.hasPrecision() ? type.getPrecision() + 4 : -1;
+			case DECIMAL -> PgType.numericTypeModifier(type.getPrecision(), Math.max(0, type.getScale()));
+			case TIMESTAMP -> type.getPrecision();
+			default -> -1;
+		};
+		return new Object[]{relation, name, oid, (short) (position + 1), (short) PgType.typeLength(oid),
+				required, false, modifier, "", ""};
 	}
 }

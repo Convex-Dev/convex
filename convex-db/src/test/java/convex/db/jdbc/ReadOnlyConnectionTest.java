@@ -102,19 +102,22 @@ class ReadOnlyConnectionTest {
 		var reads = new AtomicLong();
 		var reader = db.readOnly().rebind(ReadOnlyCursor.computed(
 				() -> reads.getAndIncrement() == 0 ? before : db.value()));
-		try (var c = ConvexDriver.connect(reader); var query = c.prepareStatement("""
-				SELECT t.v, p."reltuples" FROM t CROSS JOIN "pg_catalog"."pg_class" p
-				WHERE t.id = ? AND p."relname" = 'T'
+		try (var c = ConvexDriver.connect(reader)) {
+			convex.db.calcite.pgcatalog.PgCatalogSchema.install(c, "test");
+			try (var query = c.prepareStatement("""
+				SELECT t.v, p.reltuples FROM t CROSS JOIN pg_catalog.pg_class p
+				WHERE t.id = ? AND p.relname = 'T'
 				""")) {
-			query.setLong(1, 1);
-			reads.set(0);
-			try (var result = query.executeQuery()) {
-				assertTrue(result.next());
-				assertEquals(10, result.getLong(1));
-				assertEquals(1, result.getInt(2));
-				assertFalse(result.next());
+				query.setLong(1, 1);
+				reads.set(0);
+				try (var result = query.executeQuery()) {
+					assertTrue(result.next());
+					assertEquals(10, result.getLong(1));
+					assertEquals(1, result.getInt(2));
+					assertFalse(result.next());
+				}
+				assertEquals(1, reads.get());
 			}
-			assertEquals(1, reads.get());
 		}
 	}
 

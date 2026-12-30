@@ -66,6 +66,7 @@ public class PgServer {
 	private final SSLContext sslContext;
 	private final boolean allowPlaintext;
 	private final Supplier<Connection> connectionSupplier;
+	private final boolean pgCatalog;
 
 	private EventLoopGroup bossGroup;
 	private EventLoopGroup workerGroup;
@@ -84,6 +85,7 @@ public class PgServer {
 		this.allowTrustAuth = builder.allowTrustAuth;
 		this.sslContext = builder.sslContext;
 		this.allowPlaintext = builder.allowPlaintext;
+		this.pgCatalog = builder.pgCatalog;
 
 		boolean hasPassword = password != null && !password.isEmpty();
 		if (!loopbackBind && !hasPassword && !allowTrustAuth) {
@@ -141,7 +143,7 @@ public class PgServer {
 					protected void initChannel(SocketChannel ch) {
 						ch.pipeline().addLast(
 							new PgMessageDecoder(sslContext != null),
-							new PgProtocolHandler(connectionSupplier, username, password, sslContext, allowPlaintext)
+							new PgProtocolHandler(connectionSupplier, username, password, sslContext, allowPlaintext, pgCatalog)
 						);
 					}
 				})
@@ -313,6 +315,13 @@ public class PgServer {
 		private boolean allowPlaintext = false;
 		private Supplier<Connection> connectionSupplier = null;
 		private boolean readOnly = false;
+		private boolean pgCatalog = true;
+
+		/** Install PostgreSQL discovery views on each Convex connection. Enabled by default. */
+		public Builder pgCatalog(boolean enabled) {
+			pgCatalog = enabled;
+			return this;
+		}
 
 		/**
 		 * Sets the network interface/address to bind. Default is {@value PgServer#DEFAULT_BIND_HOST}.

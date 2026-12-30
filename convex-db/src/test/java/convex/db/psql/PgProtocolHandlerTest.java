@@ -68,21 +68,10 @@ public class PgProtocolHandlerTest {
 	}
 
 	@Test
-	public void testHasRegexOperator() {
-		assertTrue(PgProtocolHandler.hasRegexOperator("SELECT * FROM t WHERE name ~ '^A'"));
-		assertTrue(PgProtocolHandler.hasRegexOperator("SELECT * FROM t WHERE name ~* '^a'"));
-		assertTrue(PgProtocolHandler.hasRegexOperator("SELECT * FROM t WHERE name !~ '^A'"));
-		assertTrue(PgProtocolHandler.hasRegexOperator("SELECT * FROM t WHERE name !~* '^a'"));
-
-		assertFalse(PgProtocolHandler.hasRegexOperator("SELECT * FROM t WHERE id = 1"));
-		assertFalse(PgProtocolHandler.hasRegexOperator("SELECT * FROM t WHERE name ~~ 'A%'"));
-
-		// A '~' inside a literal or quoted identifier is not an operator
-		assertFalse(PgProtocolHandler.hasRegexOperator("SELECT * FROM t WHERE path = '~/data'"));
-		assertFalse(PgProtocolHandler.hasRegexOperator("SELECT * FROM t WHERE s = 'it''s ~* here'"));
-		assertFalse(PgProtocolHandler.hasRegexOperator("SELECT \"a~b\" FROM t"));
-
-		// ... but an operator alongside such a literal still counts
-		assertTrue(PgProtocolHandler.hasRegexOperator("SELECT * FROM t WHERE path = '~/data' AND name ~ 'x'"));
+	void catalogueSyntaxRespectsLiteralsAndQuotedNames() {
+		String text = "SELECT 'pg_catalog.pg_index ~ ''^pg_''', \"result\", 'OPERATOR(pg_catalog.=)' /* where */";
+		assertEquals(text, PgCatalogSql.translate(text));
+		assertEquals("SELECT * FROM pg_catalog.pg_class WHERE relname NOT LIKE 'pg!_%' ESCAPE '!'",
+				PgCatalogSql.translate("SELECT * FROM pg_catalog.pg_class WHERE relname OPERATOR(pg_catalog.!~) '^pg_'"));
 	}
 }

@@ -1,92 +1,83 @@
 package convex.db.calcite.pgcatalog;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 
 import org.apache.calcite.DataContext;
-import org.apache.calcite.linq4j.Enumerable;
-import org.apache.calcite.rel.type.RelDataType;
-import org.apache.calcite.rel.type.RelDataTypeFactory;
-import org.apache.calcite.schema.ScannableTable;
-import org.apache.calcite.schema.Table;
-import org.apache.calcite.schema.impl.AbstractSchema;
-import org.apache.calcite.schema.impl.AbstractTable;
+import org.apache.calcite.avatica.util.Casing;
+import org.apache.calcite.jdbc.CalciteConnection;
 
 import convex.db.calcite.CatalogMetadata;
+import convex.db.calcite.CatalogSchema;
 import convex.db.calcite.ConvexSchema;
-import convex.db.lattice.TableView;
+import convex.db.calcite.pgcatalog.PgCatalog.Relation;
 
-/**
- * Virtual pg_catalog schema providing PostgreSQL system catalog tables.
- *
- * <p>This enables PostgreSQL client tools (DBeaver, DataGrip, Metabase, etc.)
- * to introspect the database structure.
- */
-public class PgCatalogSchema extends AbstractSchema {
-
+/** Optional PostgreSQL projections of the executing connection's catalogue. */
+public class PgCatalogSchema extends CatalogSchema {
 	private final ConvexSchema convexSchema;
-	private final Map<String, Table> tableMap;
 
-	public PgCatalogSchema(ConvexSchema convexSchema) {
-		this.convexSchema = convexSchema;
-		this.tableMap = new HashMap<>();
-		tableMap.put("pg_type", new PgTypeTable());
-		tableMap.put("pg_namespace", new PgNamespaceTable());
-		tableMap.put("pg_class", new PgClassTable(convexSchema));
-		tableMap.put("pg_attribute", new PgAttributeTable(convexSchema));
-		tableMap.put("pg_database", new PgDatabaseTable());
-		tableMap.put("pg_tables", new PgTablesTable(convexSchema));
-	}
+	public PgCatalogSchema(ConvexSchema schema) { this(true, schema, "convex"); }
 
-	/** Root catalogue for wire clients. Match the connection's identifier policy. */
-	public static PgCatalogSchema root(boolean lower) {
-		var catalog = new PgCatalogSchema(null);
-		if (!lower) {
-			var tables = Map.copyOf(catalog.tableMap);
-			catalog.tableMap.clear();
-			tables.forEach((name, table) -> catalog.tableMap.put(name.toUpperCase(Locale.ROOT), new UpperCaseTable((ScannableTable) table)));
-		}
-		return catalog;
-	}
-
-	private static final class UpperCaseTable extends AbstractTable implements ScannableTable {
-		private final ScannableTable source;
-
-		UpperCaseTable(ScannableTable source) { this.source = source; }
-
-		@Override public RelDataType getRowType(RelDataTypeFactory factory) {
-			var builder = factory.builder();
-			for (var field : source.getRowType(factory).getFieldList()) {
-				builder.add(field.getName().toUpperCase(Locale.ROOT), field.getType());
+	private PgCatalogSchema(boolean lower, ConvexSchema schema, String database) {
+		super(lower);
+		this.convexSchema = schema;
+		add("pg_type", new PgTypeTable());
+		add("pg_namespace", new PgNamespaceTable());
+		add("pg_class", new PgClassTable(schema));
+		add("pg_attribute", new PgAttributeTable(schema));
+		add("pg_database", new PgDatabaseTable(database));
+		add("pg_tables", new PgTablesTable(schema));
+		add("pg_description", "objoid:INTEGER classoid:INTEGER objsubid:INTEGER description", (m, rows) -> {});
+		add("pg_attrdef", "oid:INTEGER adrelid:INTEGER adnum:SMALLINT adbin", (m, rows) -> {});
+		add("pg_am", "oid:INTEGER amname amtype", (m, rows) -> {
+			rows.add(new Object[]{PgCatalog.BTREE, "btree", "i"});
+			rows.add(new Object[]{PgCatalog.UNSPECIFIED, "convex", "i"});
+		});
+		add("pg_indexes", "schemaname tablename indexname tablespace indexdef", (m, rows) -> {
+			for (var i : PgCatalog.of(m).indexes) {
+				rows.add(new Object[]{i.owner().schema(), i.owner().name(), i.name(), null, i.definition()});
 			}
-			return builder.build();
-		}
-
-		@Override public Enumerable<Object[]> scan(DataContext root) { return source.scan(root); }
+		});
+		add("pg_index", "indexrelid:INTEGER indrelid:INTEGER indnatts:SMALLINT indnkeyatts:SMALLINT "
+				+ "indisunique:BOOLEAN indisprimary:BOOLEAN indisclustered:BOOLEAN indisvalid:BOOLEAN "
+				+ "indisready:BOOLEAN indkey:INTEGER[] indoption:INTEGER[] indpred indexprs", (m, rows) -> {
+			for (var i : PgCatalog.of(m).indexes) {
+				short count = (short) i.info().columns().size();
+				rows.add(new Object[]{i.oid(), i.owner().oid(), count, count, i.info().unique(), i.info().primary(),
+						false, true, true, i.keys(), i.options(), null, null});
+			}
+		});
+		add("pg_constraint", "oid:INTEGER conname connamespace:INTEGER contype conrelid:INTEGER conindid:INTEGER "
+				+ "conkey:INTEGER[] condeferrable:BOOLEAN condeferred:BOOLEAN convalidated:BOOLEAN confrelid:INTEGER", (m, rows) -> {
+			for (var i : PgCatalog.of(m).indexes) {
+				if (i.info().primary()) rows.add(new Object[]{i.oid(), i.name(), i.owner().namespace(), "p",
+						i.owner().oid(), i.oid(), i.keys(), false, false, true, 0});
+			}
+		});
+		function("pg_get_indexdef", PgCatalog.class, "indexDefinition", int.class);
+		function("pg_get_expr", PgCatalog.class, "expression", String.class, int.class);
+		function("pg_table_is_visible", PgCatalog.class, "tableVisible", int.class);
+		function("pg_get_userbyid", PgCatalog.class, "owner", int.class);
+		function("format_type", PgTypeTable.class, "formatType", int.class, int.class);
+		function("pg_get_indexdef", PgCatalog.class, "indexDefinition", int.class, int.class, boolean.class);
 	}
 
-	record Relation(int oid, int namespace, String schema, String name, TableView table) {
-		boolean hasIndex() {
-			return !table.indexes().isEmpty();
-		}
+	public static PgCatalogSchema root(boolean lower) { return new PgCatalogSchema(lower, null, "convex"); }
+
+	public static void install(Connection connection, String database) throws SQLException {
+		var c = connection.unwrap(CalciteConnection.class);
+		boolean lower = c.config().unquotedCasing() == Casing.TO_LOWER;
+		var schema = new PgCatalogSchema(lower, null, database == null ? "convex" : database);
+		schema.mount(connection, "pg_catalog");
 	}
 
-	/** All virtual catalogues enumerate the same names in the same order, with no shared counters. */
+	@Override public boolean implicit() { return true; }
+
 	static List<Relation> relations(DataContext context, ConvexSchema schema) {
-		if (context != null) {
-			var metadata = new CatalogMetadata(context);
-			var namespaces = PgNamespaceTable.namespaces(metadata);
-			var relations = new ArrayList<Relation>();
-			for (var table : metadata.relations(null, null)) {
-				relations.add(new Relation(16385 + relations.size(), namespaces.get(table.schema()),
-						table.schema(), table.name(), table.table()));
-			}
-			return relations;
-		}
+		if (context != null) return PgCatalog.of(CatalogMetadata.of(context)).relations;
 		if (schema == null) return List.of();
 		var view = schema.getView();
 		String[] names = view.getTableNames().clone();
@@ -99,15 +90,5 @@ public class PgCatalogSchema extends AbstractSchema {
 		return relations;
 	}
 
-	@Override
-	protected Map<String, Table> getTableMap() {
-		return tableMap;
-	}
-
-	/**
-	 * Gets the underlying Convex schema for table introspection.
-	 */
-	public ConvexSchema getConvexSchema() {
-		return convexSchema;
-	}
+	public ConvexSchema getConvexSchema() { return convexSchema; }
 }

@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.sql.SQLTransactionRollbackException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -31,6 +32,7 @@ import convex.db.ConvexDB;
 import convex.db.jdbc.ConvexDriver;
 import convex.db.lattice.DatabaseView;
 import convex.db.lattice.RowLWW;
+import convex.db.lattice.SchemaCatalog;
 import convex.db.lattice.SQLDatabase;
 import convex.db.lattice.TableView;
 import convex.lattice.ALatticeComponent;
@@ -55,6 +57,7 @@ class DatabaseWriterTest {
 
 		Items() { this(Cursors.root(Vectors.empty())); }
 		Items(AForkableCursor<AVector<AVector<ACell>>> cursor) { super(cursor); }
+		boolean isReadOnly() { return storage().isReadOnly(); }
 		@Override public Items rebind(AForkableCursor<AVector<AVector<ACell>>> cursor) { return new Items(cursor); }
 		@Override public String[] getTableNames() { return new String[] {"ITEMS"}; }
 		@Override public TableView getTableView(String name) {
@@ -136,8 +139,7 @@ class DatabaseWriterTest {
 		}
 	}
 
-	@Test void customTableSuppliesStoredColumnDuringPlanning() throws Exception {
-		var items = new Items();
+	private static SchemaCatalog.TableFactory generatedLabel() {
 		var initializer = new NullInitializerExpressionFactory() {
 			@Override public ColumnStrategy generationStrategy(RelOptTable table, int column) {
 				return column == 2 ? ColumnStrategy.STORED : super.generationStrategy(table, column);
@@ -148,13 +150,52 @@ class DatabaseWriterTest {
 						: super.newColumnDefaultValue(table, column, context);
 			}
 		};
+		return (schema, name) -> new ConvexTable(schema, name) {
+			@Override public <T> T unwrap(Class<T> type) {
+				return type == InitializerExpressionFactory.class ? type.cast(initializer) : super.unwrap(type);
+			}
+		};
+	}
+
+	@Test void catalogueRetainsProviderMetadataAcrossForksAndSnapshots() throws Exception {
+		record App(Items items) implements SchemaCatalog {
+			@Override public Set<String> schemaNames() { return Set.of("APP"); }
+			@Override public Mount mount(String name) {
+				return "APP".equals(name) ? new Mount(items, items, null, null, generatedLabel()) : null;
+			}
+			@Override public boolean isReadOnly() { return items.isReadOnly(); }
+			@Override public App snapshot() { return new App((Items) items.snapshot()); }
+			@Override public App fork() { return new App((Items) items.fork()); }
+			@Override public ACell sync() { return items.sync(); }
+			@Override public long statement(Statement action) throws SQLException {
+				App draft = fork();
+				long count = action.apply(draft);
+				draft.sync();
+				return count;
+			}
+		}
+		var app = new App(new Items());
+		try (var c = ConvexDriver.connect("APP", app); var s = c.createStatement()) {
+			c.setAutoCommit(false);
+			assertEquals(1, s.executeUpdate("INSERT INTO items VALUES (1,2)"));
+			assertThrows(SQLException.class, () -> s.executeUpdate("INSERT INTO items VALUES (1,3,NULL)"));
+			assertThrows(SQLException.class, () -> s.executeUpdate("INSERT INTO items VALUES (1,3,'explicit')"));
+			assertEquals(0, app.items().value().count());
+			c.commit();
+			assertEquals(Vectors.of(1, 2, "generated"), app.items().value().get(0));
+		}
+		try (var c = ConvexDriver.connect("APP", app.snapshot()); var s = c.createStatement();
+				var rows = s.executeQuery("SELECT label FROM items")) {
+			assertTrue(rows.next());
+			assertEquals("generated", rows.getString(1));
+		}
+	}
+
+	@Test void customTableSuppliesStoredColumnDuringPlanning() throws Exception {
+		var items = new Items();
 		var mount = new ConvexSchema(items, items, "APP") {
 			@Override public ConvexTable getConvexTable(String name) {
-				return new ConvexTable(this, name) {
-					@Override public <T> T unwrap(Class<T> type) {
-						return type == InitializerExpressionFactory.class ? type.cast(initializer) : super.unwrap(type);
-					}
-				};
+				return generatedLabel().create(this, name);
 			}
 		};
 		try (var c = ConvexDriver.connectView("APP", items, items); var s = c.createStatement()) {

@@ -232,6 +232,49 @@ extra columns used internally to distinguish rows. This metadata can
 change independently of the logical binding and of the access paths
 available to the current query.
 
+### Custom catalogue views
+
+Extend `convex.db.calcite.CatalogSchema` to provide a read-only view of
+the application's own metadata. Mount it once per connection before
+preparing client SQL. This example uses an upper-case connection.
+
+```java
+class Inventory extends CatalogSchema {
+    Inventory() {
+        super(false);
+        add("stock", "location item column_count:INTEGER", (metadata, rows) -> {
+            for (var table : metadata.relations(null, null)) {
+                rows.add(new Object[]{table.schema(), table.name(),
+                    table.table().getBinding().columnNames().length});
+            }
+        });
+    }
+}
+new Inventory().mount(connection, "inventory");
+```
+
+Query `SELECT * FROM inventory.stock`. The constructor flag selects
+lower-case identifiers when true. Fields default to `VARCHAR`. The
+overload taking a Calcite `ScannableTable` adapts an existing view.
+Override `implicit()` to include the catalogue in unqualified lookup.
+Mounting over an existing schema fails with SQLSTATE `42P06`.
+
+`CatalogMetadata` follows the executing statement's read scope, including
+the current transaction and each provider's `forQuery()` contract.
+Use `projection(MyDescription.class, MyDescription::new)` to share an
+immutable derived description across views in one SELECT. A scalar
+function registered with `function(...)` receives the current Calcite
+`DataContext` as its first Java argument. Use `CatalogMetadata.of(context)`
+to access that same description. No catalogue entries are persisted.
+
+For custom application tables, the optional fifth argument of
+`SchemaCatalog.Mount` is a `TableFactory`. Construct the `ConvexTable`
+against the supplied schema and stored table name. This allows a provider
+to expose Calcite metadata such as an `InitializerExpressionFactory` for
+generated columns. Return the factory on snapshot and fork mounts too.
+Include changes to generated-column semantics in the logical binding.
+The factory grants no additional writes or DDL.
+
 ### Schema search paths
 
 For ordered lookup across schemas on a JDBC connection, use
@@ -738,8 +781,39 @@ resolve again on next use, with the same result-type check as a table change.
 SET search_path TO audit, public
 ```
 
-The server searches `pg_catalog` implicitly first unless the path lists
-it explicitly. Its namespace, table and column views cover all visible
-application schemas. Use `INFORMATION_SCHEMA.INDEXES` for index discovery.
-Virtual PostgreSQL object IDs are useful for joins within a snapshot and
-can change after DDL.
+### PostgreSQL catalogue compatibility
+
+`PgServer` installs `pg_catalog` on Convex connections by default and
+searches it first unless the path lists it explicitly. Set
+`PgServer.builder().pgCatalog(false)` to disable both the views and their
+wire SQL translations. This also leaves the name free for an application
+schema. Embedded JDBC uses `INFORMATION_SCHEMA` by default. Code that used
+the former nested `"pg_catalog"` can opt in to the connection-wide views
+with `PgCatalogSchema.install(connection, "shop")` from
+`convex.db.calcite.pgcatalog`. The second argument is the database name
+reported by `pg_database`. Use the connection's usual identifier policy.
+
+The PostgreSQL views include `pg_database`, `pg_namespace`, `pg_class`,
+`pg_attribute`, `pg_type`, `pg_tables`, `pg_constraint`, `pg_index`,
+`pg_indexes` and `pg_am`. The following query lists indexes across schemas.
+
+```sql
+SELECT schemaname, tablename, indexname, indexdef
+FROM pg_catalog.pg_indexes
+ORDER BY schemaname, tablename, indexname
+```
+
+The pgJDBC tests cover `getSchemas`, `getTables`, `getColumns`,
+`getPrimaryKeys` and `getIndexInfo` through the wire server. The server
+translates a subset of PostgreSQL catalogue expressions into Calcite SQL,
+including the array expansion used by the driver to recover key positions.
+Unsupported queries can return SQL errors. Embedded JDBC uses Calcite syntax.
+
+The views describe Convex objects. Primary keys appear as constraints,
+and unique secondary indexes appear as indexes. Virtual OIDs are suitable
+for joins within a snapshot and may change after DDL. Owner names and
+access methods are display metadata. The application controls access.
+`pg_description` and `pg_attrdef` are empty because the shared binding
+does not expose comments or default expressions. PostgreSQL roles,
+planner statistics and general PostgreSQL dialect support are outside
+this discovery interface.

@@ -252,22 +252,22 @@ Results go to each client in the format it asks for: text, or binary for the typ
 decodes itself, as pgjdbc requests for numbers, timestamps and byte strings once a
 statement is prepared server-side.
 
-### Compatible Tools
+### Client discovery
 
-The PostgreSQL server works with:
-
-- **CLI**: psql
-- **GUI**: DBeaver, DataGrip, pgAdmin, Beekeeper Studio
-- **BI Tools**: Metabase, Superset, Grafana
-- **Drivers**: JDBC, psycopg2, node-postgres, Go pq
+The server installs [PostgreSQL catalogue views](docs/JDBC.md#postgresql-catalogue-compatibility)
+by default. The pgJDBC integration tests exercise discovery of schemas, tables,
+columns, primary keys and indexes, including composite keys and sort direction.
+Tools that issue their own PostgreSQL queries may need additional functions or
+catalogue fields. Use `PgServer.builder().pgCatalog(false)` to omit these views.
+Embedded JDBC connections can [mount their own catalogue](docs/JDBC.md#custom-catalogue-views).
 
 ### Limitations
 
 Some PostgreSQL-specific features are not yet supported:
 
-- Regex operators (`~`, `!~`, `~*`)
-- Some system catalog tables (pg_proc, pg_index, pg_constraint)
-- PostgreSQL-specific functions
+- General PostgreSQL regular expressions
+- Full system catalogue coverage, including `pg_proc`, privileges and statistics
+- PostgreSQL functions beyond the supported discovery and session functions
 - Serialisable transactions: a transaction reads a snapshot taken when it begins, and
   merges with concurrent changes at commit by the database's policy. `BEGIN`, `COMMIT`
   and `ROLLBACK` (and their `START TRANSACTION`, `END` and `ABORT` forms) run such a

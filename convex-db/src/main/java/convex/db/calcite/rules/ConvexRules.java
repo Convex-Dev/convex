@@ -245,6 +245,8 @@ public class ConvexRules {
 		@Override
 		public RelNode convert(RelNode rel) {
 			LogicalProject project = (LogicalProject) rel;
+			// Calcite must split OVER expressions into a Window before physical conversion.
+			if (project.containsOver()) return null;
 			if (project.getProjects().stream().anyMatch(ConvexRules::needsCalcite)) return null;
 			RelTraitSet traitSet = project.getTraitSet().replace(ConvexConvention.INSTANCE);
 			RelNode input = convert(project.getInput(),

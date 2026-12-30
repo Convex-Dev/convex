@@ -12,6 +12,7 @@ import org.apache.calcite.schema.ScannableTable;
 import org.apache.calcite.schema.impl.AbstractTable;
 import org.apache.calcite.sql.type.SqlTypeName;
 
+import convex.db.calcite.CatalogMetadata;
 import convex.db.calcite.ConvexSchema;
 
 /**
@@ -41,6 +42,8 @@ public class PgClassTable extends AbstractTable implements ScannableTable {
 			.add("relhasindex", SqlTypeName.BOOLEAN)
 			.add("relpersistence", SqlTypeName.CHAR) // 'p' = permanent
 			.add("relnatts", SqlTypeName.SMALLINT)   // number of columns
+			.add("relam", SqlTypeName.INTEGER)
+			.add("relpages", SqlTypeName.INTEGER)
 			.build();
 	}
 
@@ -54,8 +57,15 @@ public class PgClassTable extends AbstractTable implements ScannableTable {
 			rows.add(new Object[]{
 				relation.oid(), relation.name(), relation.namespace(),
 				0, 10, "r", (double) table.getRowCount(),
-				relation.hasIndex(), "p", (short) binding.columnNames().length
+				relation.hasIndex(), "p", (short) binding.columnNames().length, 0, 0
 			});
+		}
+		if (root != null) {
+			for (var i : PgCatalog.of(CatalogMetadata.of(root)).indexes) {
+				rows.add(new Object[]{i.oid(), i.name(), i.owner().namespace(), 0, 10, "i",
+						(double) i.owner().table().getRowCount(), false, "p", (short) i.info().columns().size(),
+						i.accessMethod(), 0});
+			}
 		}
 
 		return Linq4j.asEnumerable(rows);
