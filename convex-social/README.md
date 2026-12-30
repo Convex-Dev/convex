@@ -49,6 +49,7 @@ See [Reading domain state](docs/SOCIAL_DESIGN.md#reading-domain-state).
 
 - Owner-signed feeds — only a key authorised for the owner can post
 - Shared rooms with signed posts and replies, offline merge and local watches
+- A [private room collection](docs/ROOMS.md#managing-multiple-rooms) with independent writer, relay, sharing and metadata permissions
 - Signed follow/unfollow records with per-target LWW merge
 - Timeline helper for merging selected feeds by timestamp
 - Owner-scoped pull primitives through the P2P node substrate

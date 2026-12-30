@@ -17,6 +17,9 @@ serve, so one dependency gives you a complete node.
 
 See [Discovery and interaction](docs/DISCOVERY.md) for reading peer data, observing
 routes and fetching a publisher's signed application data through a hub.
+For chat, [P2PRooms](../convex-social/docs/ROOMS.md#managed-delivery)
+connects an application's private Social room collection to encrypted
+point messages, authenticated pulls and propagation group access rules.
 
 ## Lattice structure
 

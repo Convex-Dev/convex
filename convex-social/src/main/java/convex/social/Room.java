@@ -102,11 +102,15 @@ public final class Room extends ALatticeComponent<AHashMap<Keyword,ACell>>
 	public void updateMetadata(UnaryOperator<AHashMap<ACell,ACell>> edit) {
 		storage.update(held -> {
 			var next=edit.apply(metadata(held));
-			if (next==null || (next.containsKey(Keywords.NAME) && !RoomLattice.validName(next.get(Keywords.NAME)))) {
-				throw new IllegalArgumentException("Invalid room metadata or name");
-			}
+			checkMetadata(next);
 			return (held==null?rule.zero():held).assoc(Keywords.METADATA,next);
 		});
+	}
+
+	private static void checkMetadata(AHashMap<?,?> next) {
+		if (next==null || (next.containsKey(Keywords.NAME) && !RoomLattice.validName(next.get(Keywords.NAME)))) {
+			throw new IllegalArgumentException("Invalid room metadata or name");
+		}
 	}
 
 	/**
@@ -114,11 +118,17 @@ public final class Room extends ALatticeComponent<AHashMap<Keyword,ACell>>
 	 * its source and freshness. Checks the exact genesis. Imports no posts.
 	 */
 	public void adoptMetadata(ACell managerRecord) {
+		var next=managerMetadata(managerRecord);
+		storage.update(held -> rule.local(held).assoc(Keywords.METADATA,next));
+	}
+
+	AHashMap<?,?> managerMetadata(ACell managerRecord) {
 		if (!(managerRecord instanceof AHashMap<?,?> record) || !rule.genesis().equals(record.get(Keywords.GENESIS))
 				|| !(record.get(Keywords.METADATA) instanceof AHashMap<?,?> map)) {
 			throw new IllegalArgumentException("Expected metadata for this room");
 		}
-		updateMetadata(previous -> RT.ensureHashMap(map));
+		checkMetadata(map);
+		return map;
 	}
 
 	private Index<Blob,ACell> posts() {

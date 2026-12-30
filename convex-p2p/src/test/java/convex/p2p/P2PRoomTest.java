@@ -3,6 +3,7 @@ package convex.p2p;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import convex.lattice.generic.KeyedLattice;
 import convex.node.NodeConfig;
 import convex.social.Room;
 import convex.social.RoomLattice;
+import convex.social.Rooms;
 
 /** Two application choices for the same room, neither requiring social follows. */
 class P2PRoomTest {
@@ -61,6 +63,15 @@ class P2PRoomTest {
 				assertEquals(DID.forKey(alice.getAccountKey()),right.creatorDID());
 				assertEquals(DID.forKey(hostKey.getAccountKey()),right.sourceDID());
 				assertTrue(right.metadata().isEmpty());
+				var subscriptions=new Rooms(new Root<>());
+				var subscription=subscriptions.join(rule.genesis());
+				subscription.setWriter(alice.getAccountKey(),true);
+				var delivery=new P2PRooms(leaf,subscriptions);
+				assertFalse(delivery.pull(subscription.roomID(),peer,Keywords.APP,APP).get(5,TimeUnit.SECONDS));
+				subscription.setReceiveFrom(hostKey.getAccountKey(),true);
+				assertTrue(delivery.pull(subscription.roomID(),peer,Keywords.APP,APP).get(5,TimeUnit.SECONDS));
+				assertEquals(left.get(question),subscription.room().get(question));
+				assertTrue(subscription.room().metadata().isEmpty());
 				var received=new CompletableFuture<Room.Post>();
 				try (var watch=left.getWatcher().watch((before,after) -> after.visitNewPosts(before,received::complete))) {
 					var reply=right.post(DID.forKey(agent.getAccountKey()),agent::signData,"done",question);
@@ -69,6 +80,80 @@ class P2PRoomTest {
 					assertEquals(left.entriesBefore(null,2),right.entriesBefore(null,2));
 					assertEquals(Strings.create("Host label"),left.name());
 				}
+			}
+		}
+	}
+
+	@Test void managedPointMessagesRouteOnlyToJoinedRooms() throws Exception {
+		var origin=new Rooms(new Root<>());
+		var receiver=new Rooms(new Root<>());
+		var source=origin.join(rule.genesis());
+		source.setWriter(alice.getAccountKey(),true);
+		var destination=receiver.join(rule.genesis());
+		var unrelated=receiver.create(agent,"Research");
+		var id=source.roomID();
+		var peer=hostKey.getAccountKey();
+		var recipient=leafKey.getAccountKey();
+		var group=P2PRooms.groupPolicy(destination);
+		assertFalse(group.allowsPush(null));
+		assertFalse(group.allowsRead(peer));
+		assertFalse(group.allowsUpdates(peer));
+		destination.setWriter(alice.getAccountKey(),true);
+		source.room().updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("Host label")));
+		var first=source.room().post(alice,"hello");
+		try (var a=new MemoryStore(); var b=new MemoryStore()) {
+			var host=P2PNode.create(a,NodeConfig.localNetwork(),hostKey,P2PLattice.ROOT).serveAllInbound();
+			var leaf=P2PNode.create(b,NodeConfig.port(-1),leafKey,P2PLattice.ROOT);
+			try (var ah=host.getNodeServer().getHost(); var bh=leaf.getNodeServer().getHost(); host; leaf) {
+				var sender=new P2PRooms(host,origin);
+				var inbox=new P2PRooms(leaf,receiver);
+				var queue=new LinkedBlockingQueue<P2PNode.ReceivedMessage>();
+				leaf.setMessageHandler(queue::offer);
+				host.launch();
+				leaf.launch();
+				leaf.connect(peer,host.getHostAddress()).get(5,TimeUnit.SECONDS);
+				host.whenInboundConnectionUpgraded(recipient).get(5,TimeUnit.SECONDS);
+				assertFalse(sender.sendPage(id,recipient,null,10));
+				source.setShareWith(recipient,true);
+				assertTrue(sender.sendPage(id,recipient,null,10));
+				var page=queue.poll(5,TimeUnit.SECONDS);
+				assertNotNull(page);
+				assertFalse(inbox.receive(page));
+				destination.setReceiveFrom(peer,true);
+				assertTrue(group.shouldAuthenticate(peer));
+				assertTrue(group.allowsPush(peer));
+				assertFalse(group.allowsRead(peer));
+				assertFalse(inbox.receive(new P2PNode.ReceivedMessage(page.id(),peer,recipient,page.value(),false)));
+				assertFalse(inbox.receive(new P2PNode.ReceivedMessage(page.id(),peer,peer,page.value(),true)));
+				source.room().post(alice,"newer");
+				assertTrue(sender.sendPost(id,recipient,first));
+				assertTrue(inbox.receive(queue.poll(5,TimeUnit.SECONDS)));
+				assertNotNull(destination.room().get(first));
+				assertTrue(inbox.receive(page));
+				assertTrue(inbox.receive(page));
+				assertEquals(source.room().get(first),destination.room().get(first));
+				assertEquals(1,destination.room().count());
+				assertTrue(destination.room().metadata().isEmpty());
+				assertEquals(0,unrelated.room().count());
+				assertTrue(sender.sendMetadata(id,recipient));
+				var metadata=queue.poll(5,TimeUnit.SECONDS);
+				assertFalse(inbox.receive(metadata));
+				assertFalse(inbox.adoptMetadata(metadata));
+				destination.followSource(peer,DIDKeyAuthorizer.CONVEX);
+				assertTrue(inbox.adoptMetadata(metadata));
+				assertEquals(source.room().name(),destination.room().name());
+				destination.setShareWith(peer,true);
+				assertTrue(group.allowsRead(peer));
+				assertTrue(group.allowsUpdates(peer));
+				destination.setReceiveFrom(peer,false);
+				assertFalse(inbox.receive(page));
+				assertFalse(group.allowsPush(peer));
+				assertTrue(receiver.leave(id));
+				assertFalse(group.allowsRead(peer));
+				assertFalse(inbox.receive(page));
+				assertNull(receiver.get(id));
+				assertNull(ah.value().get(Keywords.APP));
+				assertNull(bh.value().get(Keywords.APP));
 			}
 		}
 	}

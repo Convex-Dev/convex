@@ -228,6 +228,13 @@ provides ongoing synchronisation or revokes data already disclosed.
 
 ## A path for Tau
 
+Use the [private Rooms collection](../ROOMS.md#managing-multiple-rooms)
+for each principal's managed conversations. Map Tau rights onto writer
+and peer grants after authenticating the caller. Bind
+[P2PRooms](../ROOMS.md#managed-delivery) to the existing node and
+dispatch verified messages from the venue's handler. Keep local aliases,
+token attribution and notification targets with Tau.
+
 Keep existing rooms local by default. Create a new shared room explicitly
 and preview who can read it. Copying any existing history is a separate
 choice. Keep the venue's durable room state independent of the lifetime of

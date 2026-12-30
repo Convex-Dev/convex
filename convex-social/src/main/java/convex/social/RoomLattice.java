@@ -43,7 +43,7 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 	private static final AString CREATION=Strings.intern("convex-social-room-create-v1");
 	private static final AString CONTEXT=Strings.intern("convex-social-room-post-v1");
 	private static final int NONCE_BYTES=16;
-	private static final int ROOM_ID_BYTES=16;
+	static final int ROOM_ID_BYTES=16;
 	private static final SecureRandom RANDOM=new SecureRandom();
 	private static final int POST_ID_BYTES=Long.BYTES+Hash.LENGTH;
 

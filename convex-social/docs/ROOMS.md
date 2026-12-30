@@ -6,6 +6,63 @@ value can read it.** The embedding application decides who gets a replica,
 where it lives and how to keep it up to date. A room has no readers list,
 network connection or dependency on a user's public feed.
 
+## Managing multiple rooms
+
+Use [Rooms](../src/main/java/convex/social/Rooms.java) as the private
+collection for one application or principal. Bind it to a local cursor
+holding an `Index<Blob,ACell>`, keyed by the 16-byte room ID. Each
+[RoomManager](../src/main/java/convex/social/RoomManager.java) manages one
+room and its local grants. Keep this index and its store out of served roots.
+Only send the selected room data.
+
+```java
+var rooms = new Rooms(new Root<>());
+var alice = AKeyPair.generate();
+var project = rooms.create(alice, "Research");
+var id = project.roomID();
+var first = project.room().post(alice, "Ready?");
+
+var subscribers = new Rooms(new Root<>());
+var copy = subscribers.join(project.genesis());
+copy.setWriter(alice.getAccountKey(), true);
+project.setShareWith(subscriberKey, true);
+copy.setReceiveFrom(publisherKey, true);
+// The transport authenticates publisherKey before delivery.
+copy.receive(publisherKey, project.postFor(subscriberKey, first));
+assert copy.room().get(first).equals(project.room().get(first));
+```
+
+* `create` grants the local creating key its own writer identity. `join`
+  verifies and pins a genesis, initially granting nobody access. Rejoining
+  an existing room preserves its posts and grants. Use the constructor
+  accepting a creator authoriser for indirect DIDs.
+* `get(id)` returns a live manager or null. Iterate `count()` and `idAt(i)`
+  on one `rooms.snapshot()` for a consistent listing. Names can repeat.
+  `leave(id)` removes the local room and its grants. Delivery cannot join
+  a room. Leaving has no effect on other copies.
+* Inspect `writers()`, `receiveFrom()`, `shareWith()` and `metadataSource()`.
+  `setWriter(actor, key, true)` explicitly trusts a key for one actor.
+  The key-only overload derives its `did:key`. Pass false to remove a grant.
+  Peers may relay other writers' posts. A relay needs a separate writer
+  grant to post as itself. Revocation leaves accepted history intact.
+* `setMetadataSource(peer)` pins a sender for explicit metadata adoption.
+  `followSource(peer, authorizer)` first verifies the key against the
+  genesis source DID. Refresh the pin after key rotation. Pass null to
+  `setMetadataSource` to stop trusting remote metadata.
+* The local `room()` view is for trusted application code. Pass remote
+  records and pages to `receive(authenticatedPeer, record)`. A true return
+  means the peer and room matched. An invalid, unauthorised or replayed
+  post adds nothing. Use `adoptMetadata` separately after checking freshness.
+
+The collection supports watches, forks and transactions. Changes to
+different rooms combine independently. Concurrent edits within a room
+use its three-way reconciler. A concurrent policy change and post in
+the same slot conflict so admission can be retried against the new grants.
+Use the collection as the transaction boundary when changing permissions
+and content together. Persist its cursor through the application host.
+See [RoomsTest](../src/test/java/convex/social/RoomsTest.java) for reopening
+the collection with Etch.
+
 ## Start offline
 
 Create the signed genesis once. Save it with the application's room
@@ -203,6 +260,40 @@ The application must bound acquisition, storage and posting rates. Removing
 a local entry cannot retract it from another copy.
 
 ## Sharing a room
+
+### Managed delivery
+
+[P2PRooms](../../convex-p2p/src/main/java/convex/p2p/P2PRooms.java) connects
+the local collection to a P2P node without replacing its message handler.
+
+```java
+var delivery = new P2PRooms(node, rooms);
+delivery.sendPost(id, subscriberKey, first);
+delivery.sendPage(id, subscriberKey, null, 20);
+```
+
+These sends check the sharing grant, use encrypted point messages and
+exclude local policy and metadata. A successful send means the first hop
+accepted the message. Dispatch verified node messages to `delivery.receive`
+on an application worker. It checks the destination, encryption, message
+type, room, incoming peer and post permissions. Use `sendMetadata` and
+`adoptMetadata` explicitly for a fresh metadata snapshot. Keep pages
+within the [point-message limit](../../convex-p2p/docs/POINTS_OF_PRESENCE.md#bounds-and-trust).
+
+For a peer serving a room record, `delivery.pull(id, peer, path)` checks the
+authenticated peer before fetching and again on delivery. It does not merge
+the peer's root into the local application. A dedicated propagation group can
+use `P2PRooms.groupPolicy(manager)` to check pushes against `receiveFrom`
+and reads and broadcasts against `shareWith`. These rules apply to the
+**whole group**. Give each audience a separate serving store, project only
+the intended room and retain writer validation on incoming merges. A group
+policy alone does not select or publish content.
+
+The application chooses recipients, when to send, how to catch up on
+reconnect and when to retry. A watch can signal new posts for `sendPost`
+by ID. Suppress repeat deliveries and bound pending work.
+
+### Direct composition
 
 The [P2P examples](../../convex-p2p/src/test/java/convex/p2p/P2PRoomTest.java)
 exercise two arrangements over TCP. Both use the same `RoomLattice`.

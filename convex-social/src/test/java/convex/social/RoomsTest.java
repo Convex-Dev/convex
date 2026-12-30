@@ -1,0 +1,154 @@
+package convex.social;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.io.File;
+import java.util.ArrayList;
+
+import org.junit.jupiter.api.Test;
+
+import convex.auth.did.DID;
+import convex.auth.did.DIDKeyAuthorizer;
+import convex.core.crypto.AKeyPair;
+import convex.core.cvm.Keywords;
+import convex.core.data.ACell;
+import convex.core.data.Blob;
+import convex.core.data.Index;
+import convex.core.data.Strings;
+import convex.etch.EtchStore;
+import convex.lattice.LatticeHost;
+import convex.lattice.MergeConflictException;
+import convex.lattice.cursor.Root;
+
+class RoomsTest {
+	private final AKeyPair alice=AKeyPair.createSeeded(931);
+	private final AKeyPair bob=AKeyPair.createSeeded(932);
+	private final AKeyPair relay=AKeyPair.createSeeded(933);
+	private final Rooms rooms=new Rooms(new Root<>());
+
+	@Test void privateCollectionPinsRoomsAndNeverJoinsOnDelivery() {
+		var first=rooms.create(alice,"Same");
+		var second=rooms.create(alice,"Same");
+		assertNotEquals(first.roomID(),second.roomID());
+		assertEquals(2,rooms.count());
+		var copy=rooms.snapshot();
+		assertNotNull(copy.get(copy.idAt(0)));
+		assertNotNull(copy.get(copy.idAt(1)));
+		assertThrows(UnsupportedOperationException.class,() -> rooms.merge(copy.value()));
+		var post=first.room().post(alice,"hello");
+		var genesis=first.room().getLattice().genesis();
+		assertNotNull(rooms.join(genesis).room().get(post));
+		assertEquals(0,second.room().count());
+		assertEquals(0,copy.get(first.roomID()).room().count());
+		assertTrue(rooms.leave(first.roomID()));
+		assertFalse(rooms.leave(first.roomID()));
+		assertNull(rooms.get(first.roomID()));
+		assertFalse(first.acceptsFrom(relay.getAccountKey()));
+		assertThrows(IllegalArgumentException.class,() -> first.room().post(alice,"gone"));
+		var rejoined=rooms.join(genesis);
+		assertFalse(rejoined.canPost(DID.forKey(alice.getAccountKey()),alice.getAccountKey()));
+		assertEquals(0,rejoined.room().count());
+	}
+
+	@Test void relayAndWriterPermissionsAreIndependent() {
+		var origin=rooms.create(alice,"Research");
+		var local=new Rooms(new Root<>()).join(origin.room().getLattice().genesis());
+		var peer=relay.getAccountKey();
+		var first=origin.room().post(alice,"one");
+		origin.room().updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("Local")));
+		assertNull(origin.pageFor(peer,null,20));
+		assertNull(origin.metadataFor(peer));
+		origin.setShareWith(peer,true);
+		var page=origin.pageFor(peer,null,20);
+		assertEquals(origin.room().getLattice().zero().assoc(RoomLattice.POSTS,origin.room().entriesBefore(null,20)),page);
+		assertFalse(local.receive(peer,page));
+		local.setReceiveFrom(peer,true);
+		assertTrue(local.receive(peer,page));
+		assertEquals(0,local.room().count());
+		local.setWriter(alice.getAccountKey(),true);
+		assertTrue(local.receive(peer,page));
+		assertNotNull(local.room().get(first));
+		assertFalse(local.receive(peer,rooms.create(bob,"Other").room().value()));
+		assertFalse(local.sharesWith(peer));
+		assertThrows(IllegalArgumentException.class,() -> local.room().post(relay,"relay"));
+		local.setWriter(alice.getAccountKey(),false);
+		origin.room().post(alice,"two");
+		local.receive(peer,origin.room().value());
+		assertEquals(1,local.room().count());
+		assertEquals(local.room().initialName(),local.room().name());
+		local.setReceiveFrom(peer,false);
+		assertFalse(local.receive(peer,page));
+		origin.setShareWith(peer,false);
+		assertNull(origin.pageFor(peer,null,1));
+	}
+
+	@Test void authorisedAgentAndExplicitMetadataSource() {
+		var peer=relay.getAccountKey();
+		var genesis=RoomLattice.createGenesis(alice,"Room",null,DID.forKey(peer));
+		var local=rooms.join(genesis);
+		var actor=Strings.create("research-agent");
+		local.setWriter(actor,bob.getAccountKey(),true);
+		local.room().post(actor,bob::signData,"answer",null);
+		assertThrows(IllegalArgumentException.class,() -> local.room().post(bob,"myself"));
+		var manager=new Rooms(new Root<>()).join(genesis);
+		manager.setShareWith(alice.getAccountKey(),true);
+		manager.room().updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("Updated")));
+		var record=manager.metadataFor(alice.getAccountKey());
+		assertFalse(record.containsKey(RoomLattice.POSTS));
+		assertFalse(local.adoptMetadata(peer,record));
+		assertThrows(IllegalArgumentException.class,() -> local.followSource(bob.getAccountKey(),DIDKeyAuthorizer.CONVEX));
+		local.followSource(peer,DIDKeyAuthorizer.CONVEX);
+		assertFalse(local.adoptMetadata(bob.getAccountKey(),record));
+		assertTrue(local.adoptMetadata(peer,record));
+		assertEquals(manager.room().name(),local.room().name());
+		assertEquals(1,local.room().count());
+		assertFalse(local.acceptsFrom(peer));
+		local.setMetadataSource(null);
+		assertFalse(local.trustsMetadataFrom(peer));
+	}
+
+	@Test void forksReconcileRoomsAndRespectPolicyChanges() {
+		var live=rooms.create(alice,"chat");
+		var events=new ArrayList<Blob>();
+		try (var watch=live.room().getWatcher().watch((a,b) -> b.visitNewPosts(a,p -> events.add(p.id())))) {
+			var draft=rooms.fork();
+			var first=draft.get(live.roomID()).room().post(alice,"first");
+			var second=live.room().post(alice,"second");
+			draft.create(bob,"other");
+			draft.sync();
+			assertEquals(2,rooms.count());
+			assertEquals(java.util.List.of(second,first),events);
+			draft.get(live.roomID()).room().post(alice,"pending");
+			live.setWriter(alice.getAccountKey(),false);
+			assertThrows(MergeConflictException.class,draft::sync);
+			assertEquals(2,live.room().count());
+		}
+	}
+
+	@Test void reopeningKeepsContentAndGrants() throws Exception {
+		File file;
+		Blob id;
+		var empty=Index.<Blob,ACell>none();
+		try (var store=EtchStore.createTemp("rooms"); var host=LatticeHost.open(empty,store)) {
+			file=store.getFile();
+			var local=new Rooms(host.cursor()).create(alice,"Stored");
+			id=local.roomID();
+			local.setReceiveFrom(relay.getAccountKey(),true);
+			local.setMetadataSource(relay.getAccountKey());
+			local.setShareWith(bob.getAccountKey(),true);
+			local.room().post(alice,"hello");
+			host.checkpoint();
+		}
+		try (var store=EtchStore.create(file); var host=LatticeHost.open(empty,store)) {
+			var local=new Rooms(host.cursor()).get(id);
+			assertTrue(local.acceptsFrom(relay.getAccountKey()));
+			assertFalse(local.sharesWith(relay.getAccountKey()));
+			assertEquals(relay.getAccountKey(),local.metadataSource());
+			assertEquals(java.util.Set.of(bob.getAccountKey()),local.shareWith());
+			assertEquals(java.util.Set.of(relay.getAccountKey()),local.receiveFrom());
+			assertEquals(java.util.Set.of(new RoomManager.Writer(DID.forKey(alice.getAccountKey()),alice.getAccountKey())),local.writers());
+			local.room().post(alice,"again");
+			assertEquals(2,local.room().count());
+		}
+	}
+}
