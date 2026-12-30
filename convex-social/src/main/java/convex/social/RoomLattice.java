@@ -228,10 +228,14 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 			(AString)post.get(5),(Blob)post.get(6));
 	}
 
+	static boolean validActor(ACell value) {
+		return value instanceof AString actor && actor.count()<=1024 && !actor.isBlank();
+	}
+
 	// [context room actor timestamp nonce text reply-to]. Replies may arrive first.
 	private boolean validPayload(AVector<?> post) {
 		return post.count()==7 && CONTEXT.equals(post.get(0)) && roomID.equals(post.get(1))
-				&& post.get(2) instanceof AString actor && actor.count()<=1024 && !actor.isBlank()
+				&& validActor(post.get(2))
 				&& AInteger.isLong(post.get(3)) && ((AInteger)post.get(3)).longValue()>=0
 				&& post.get(4) instanceof Blob nonce && nonce.count()==NONCE_BYTES
 				&& post.get(5) instanceof AString text && text.count()<=Room.MAX_TEXT_BYTES && !text.isBlank()

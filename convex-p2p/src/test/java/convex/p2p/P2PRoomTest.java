@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
@@ -86,7 +87,9 @@ class P2PRoomTest {
 
 	@Test void managedPointMessagesRouteOnlyToJoinedRooms() throws Exception {
 		var origin=new Rooms(new Root<>());
-		var receiver=new Rooms(new Root<>());
+		var venue=Strings.create("did:convex:42");
+		var binding=new AtomicReference<DIDKeyAuthorizer>((did,key) -> venue.equals(did) && hostKey.getAccountKey().equals(key));
+		var receiver=new Rooms(new Root<>()).withAuthorities(binding::get);
 		var source=origin.join(rule.genesis());
 		source.setWriter(alice.getAccountKey(),true);
 		var destination=receiver.join(rule.genesis());
@@ -119,7 +122,7 @@ class P2PRoomTest {
 				var page=queue.poll(5,TimeUnit.SECONDS);
 				assertNotNull(page);
 				assertFalse(inbox.receive(page));
-				destination.setSource(peer,true);
+				destination.setSource(venue,true);
 				assertTrue(group.shouldAuthenticate(peer));
 				assertTrue(group.allowsPush(peer));
 				assertFalse(group.allowsRead(peer));
@@ -142,14 +145,22 @@ class P2PRoomTest {
 				destination.followSource(peer,DIDKeyAuthorizer.CONVEX);
 				assertTrue(inbox.adoptMetadata(metadata));
 				assertEquals(source.room().name(),destination.room().name());
-				destination.setShare(peer,true);
+				destination.setShare(venue,true);
 				assertTrue(group.allowsRead(peer));
 				assertTrue(group.allowsUpdates(peer));
-				destination.setSource(peer,false);
+				var rotated=agent.getAccountKey();
+				binding.set((did,key) -> venue.equals(did) && rotated.equals(key));
 				assertFalse(inbox.receive(page));
 				assertFalse(group.allowsPush(peer));
-				assertTrue(receiver.leave(id));
 				assertFalse(group.allowsRead(peer));
+				assertFalse(group.allowsUpdates(peer));
+				assertTrue(group.allowsPush(rotated));
+				assertTrue(group.allowsRead(rotated));
+				assertTrue(group.allowsUpdates(rotated));
+				destination.setSource(venue,false);
+				assertFalse(group.allowsPush(rotated));
+				assertTrue(receiver.leave(id));
+				assertFalse(group.allowsRead(rotated));
 				assertFalse(inbox.receive(page));
 				assertNull(receiver.get(id));
 				assertNull(ah.value().get(Keywords.APP));

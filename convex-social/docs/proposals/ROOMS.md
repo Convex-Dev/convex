@@ -94,8 +94,11 @@ local unless disclosure was agreed.
 Use the same checks for local authoring, replay, whole-room merge and delivery
 of one event. Check the signature, its authority, the actor's right for that
 operation, the room binding and the payload. Resolve external identity state
-outside merge. The first trial can pin direct keys. Supporting rotation needs
-a rule for verifying historical authority across key changes.
+outside merge. The [room manager](../ROOMS.md#writers-venues-and-key-rotation)
+accepts direct keys, current DID bindings and actor-specific venue grants.
+Tau can use a separate delegation for each local agent. A new subscriber
+needs an agreed source of historical authority to admit posts signed with
+keys that have since been retired.
 
 ## What a venue might compose around a room
 

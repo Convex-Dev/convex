@@ -39,19 +39,54 @@ assert copy.room().get(first).equals(project.room().get(first));
 * `get(id)` returns a live manager or null. Use `rooms.entries()` for a
   consistent listing of active rooms. Names can repeat. `leave(id)` removes
   the local room and grants. It cannot retract a participant's copy.
-* Inspect `writers()`, `sources()`, `shares()` and `metadataSource()`.
-  `setWriter(actor, key, true)` explicitly trusts a key for one actor.
-  The key-only overload derives its `did:key`. Pass false to remove a grant.
-  Peers may relay other writers' posts. A relay needs a separate writer
-  grant to post as itself. Revocation leaves accepted history intact.
-* `setMetadataSource(peer)` pins a sender for explicit metadata adoption.
-  `followSource(peer, authorizer)` first verifies the key against the
-  genesis source DID. Refresh the pin after key rotation. Pass null to
-  `setMetadataSource` to stop trusting remote metadata.
+* Inspect `writers()`, `sources()`, `shares()` and `metadataSource()` as
+  canonical base DIDs. Passing an `AccountKey` to a setter pins its
+  `did:key`. Pass false to remove a grant. Peers may relay other writers'
+  posts. A relay needs a separate writer grant to post as itself.
+* Metadata stays local by default. Use `setMetadataSource(did)` to choose
+  one trusted sender or `followSource()` to follow the genesis source DID.
+  To pin a single key after verifying it against that source, use
+  `followSource(peer, authorizer)`. Pass null to `setMetadataSource` to
+  stop trusting remote metadata.
 * The local `room()` view is for trusted application code. Pass remote
   records and pages to `receive(authenticatedPeer, record)`. A true return
   means the peer and room matched. An invalid, unauthorised or replayed
   post adds nothing. Use `adoptMetadata` separately after checking freshness.
+
+### Writers, venues and key rotation
+
+Use `setWriter(did, true)` for an actor signing under their own DID.
+For a venue attesting to one actor, use `setDelegate(actor, venueDID, true)`.
+This lets the venue sign for that actor only. The actor may be a DID or
+a venue-local identifier. Inspect these grants with `delegates()` and
+revoke them separately with `setDelegate(actor, venueDID, false)`.
+`setWriter(actor, key, true)` pins the signer to that key, recording a
+delegation when the actor differs from the key's own DID.
+
+The default collection recognises direct keys. For indirect DIDs, supply
+authenticated [CAD038](https://docs.convex.world/docs/cad/lattice_auth)
+key bindings. For example, an application with authenticated CVM state can
+keep a current view separately from the one used to verify the genesis.
+
+```java
+var current = new AtomicReference<>(DIDKeyAuthorizer.forState(state));
+var rooms = new Rooms(new Root<>(), creators).withAuthorities(current::get);
+var manager = rooms.join(genesis);
+var venue = Strings.create("did:convex:42");
+manager.setSource(venue, true);
+manager.setDelegate(Strings.create("research-agent"), venue, true);
+current.set(DIDKeyAuthorizer.forState(newState));
+```
+
+Resolve identities outside merge and publish immutable snapshots. The
+supplier must be safe to call without I/O. Without `withAuthorities`, the
+constructor's authoriser also checks current grants. A live manager uses
+the current bindings for new decisions, including all posts in a received
+page under one snapshot. A `rooms.snapshot()` fixes the bindings as well
+as the data. Rotation leaves manager timestamps and admitted history
+intact. A new subscriber still needs authority for each historical signer
+whose posts it accepts. The transport authenticates the actual peer key
+and uses keys for routing.
 
 ### Private replication and backup
 
@@ -60,16 +95,17 @@ wraps the room it manages. A typical entry looks like this.
 
 ```clojure
 {:ts            1730000000000
- :writers       #{[actor signing-key]}
- :sources       #{publisher-key}
- :shares        #{subscriber-key}
- :metadata-from manager-key
+ :writers       #{"did:convex:13"}
+ :delegates     #{["research-agent" "did:convex:42"]}
+ :sources       #{"did:convex:42"}
+ :shares        #{"did:convex:57"}
+ :metadata-from "did:convex:42"
  :room          {:genesis ... :metadata {...} :posts ...}}
 ```
 
 `:sources` identifies peers allowed to supply posts. `:shares` identifies
-recipients. The optional `:metadata-from` pins one trusted metadata sender.
-These settings are independent of the creator's signed `:source` DID.
+recipients. Both `:delegates` and `:metadata-from` are optional. These
+settings are independent of the creator's signed `:source` DID.
 
 The manager's `:ts` orders its private settings as a unit. Creating, joining,
 leaving and changing a grant or metadata source stamp that entry. Posts,
@@ -100,7 +136,9 @@ restored.mergeReplica(backup);
   from bringing back the room or its grants. Include markers in a backup
   by saving `value()`. A later explicit join with a newer stamp can restore
   membership. Earlier unstamped managers with `:receive` and `:share` are
-  read at time zero and upgraded on a management edit.
+  read at time zero and upgraded on a management edit. Older key grants
+  read as `did:key` grants. Actor and key pairs retain their original
+  scope, including attestations for another actor.
 
 Only call `mergeReplica` after authenticating and authorising the private
 backup. It can install grants and rooms. Ordinary room peers use `receive`,
@@ -109,7 +147,7 @@ which has no such authority.
 The collection supports watches, forks and transactions. Use the collection
 as the transaction boundary when changing permissions and content together.
 Three-way reconciliation combines room edits and resolves competing grant
-sets by stamp. If writers or sources change while a draft edits posts, retry
+sets by stamp. If writers, delegates or sources change while a draft edits posts, retry
 admission against the new grants. See [RoomsTest](../src/test/java/convex/social/RoomsTest.java)
 for restore, conflicts and reopening with Etch.
 

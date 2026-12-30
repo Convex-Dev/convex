@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
@@ -20,6 +22,7 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Sets;
 import convex.core.data.Strings;
+import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.etch.EtchStore;
 import convex.lattice.LatticeHost;
@@ -61,8 +64,10 @@ class RoomsTest {
 		assertEquals(25,time.get());
 		var wrapper=(AHashMap<?,?>)local.value().get(id);
 		assertEquals(CVMLong.create(24),wrapper.get(Keyword.intern("ts")));
-		assertEquals(Sets.of(peer),wrapper.get(Keyword.intern("sources")));
-		assertEquals(Sets.of(peer),wrapper.get(Keyword.intern("shares")));
+		assertEquals(Sets.of(DID.forKey(alice.getAccountKey()),DID.forKey(peer)),wrapper.get(Keyword.intern("writers")));
+		assertEquals(Sets.of(DID.forKey(peer)),wrapper.get(Keyword.intern("sources")));
+		assertEquals(Sets.of(DID.forKey(peer)),wrapper.get(Keyword.intern("shares")));
+		assertEquals(DID.forKey(peer),wrapper.get(Keyword.intern("metadata-from")));
 		assertEquals(managed.room().value(),wrapper.get(RoomManager.ROOM));
 		var page=managed.pageFor(peer,null,10);
 		assertFalse(page.containsKey(RoomManager.TS));
@@ -159,7 +164,11 @@ class RoomsTest {
 	@Test void oldPrivateRecordsRetainTheirGrantsOnUpgrade() {
 		var manager=rooms.create(alice,"Legacy");
 		var peer=relay.getAccountKey();
-		var old=Maps.of(RoomManager.ROOM,manager.room().value(),Keyword.intern("writers"),Sets.empty(),
+		var actor=Strings.create("research-agent");
+		var author=DID.forKey(alice.getAccountKey());
+		var old=Maps.of(RoomManager.ROOM,manager.room().value(),Keyword.intern("writers"),
+			Sets.of(Vectors.create(author,alice.getAccountKey()),Vectors.create(actor,bob.getAccountKey())),
+			Keyword.intern("metadata-from"),peer,
 			Keyword.intern("receive"),Sets.of(peer),Keyword.intern("share"),Sets.of(peer));
 		Index<Blob,ACell> oldIndex=Index.create(manager.roomID(),old);
 		var local=new Rooms(Root.create(oldIndex));
@@ -167,12 +176,105 @@ class RoomsTest {
 		assertEquals(0,legacy.timestamp());
 		assertTrue(legacy.acceptsFrom(peer));
 		assertTrue(legacy.sharesWith(peer));
+		assertEquals(Set.of(author),legacy.writers());
+		assertEquals(Set.of(new RoomManager.Delegation(actor,DID.forKey(bob.getAccountKey()))),legacy.delegates());
+		assertTrue(legacy.canPost(actor,bob.getAccountKey()));
+		assertFalse(legacy.canPost(DID.forKey(bob.getAccountKey()),bob.getAccountKey()));
+		assertEquals(DID.forKey(peer),legacy.metadataSource());
 		assertSame(oldIndex,local.value());
+		var restored=new Rooms(new Root<>());
+		restored.mergeReplica(oldIndex);
+		assertEquals(legacy.delegates(),restored.get(manager.roomID()).delegates());
 		legacy.setShare(peer,false);
 		assertTrue(legacy.timestamp()>0);
 		assertTrue(legacy.acceptsFrom(peer));
 		assertFalse(legacy.sharesWith(peer));
 		assertFalse(((AHashMap<?,?>)local.value().get(manager.roomID())).containsKey(Keyword.intern("receive")));
+	}
+
+	@Test void liveAuthorityChangesApplyWithoutRewritingGrantsOrHistory() {
+		var author=Strings.create("did:convex:13");
+		var venue=Strings.create("did:convex:42");
+		var a=alice.getAccountKey();
+		var b=bob.getAccountKey();
+		var peer=relay.getAccountKey();
+		var current=new AtomicReference<DIDKeyAuthorizer>((did,key) ->
+			author.equals(did) && (a.equals(key) || b.equals(key)) || venue.equals(did) && peer.equals(key));
+		var local=rooms.withAuthorities(current::get);
+		var managed=local.join(RoomLattice.createGenesis(alice,"Room",null,venue));
+		managed.setWriter(author,true);
+		managed.setSource(venue,true);
+		managed.setShare(venue,true);
+		managed.followSource(peer,current.get());
+		assertEquals(DID.forKey(peer),managed.metadataSource());
+		managed.followSource();
+		assertEquals(venue,managed.metadataSource());
+		assertTrue(managed.canPost(author,b));
+		assertFalse(rooms.get(managed.roomID()).canPost(author,a));
+		var first=managed.room().post(author,alice::signData,"before",null);
+		var snapshot=local.snapshot().get(managed.roomID());
+		var before=local.value();
+		current.set((did,key) -> author.equals(did) && b.equals(key) || venue.equals(did) && a.equals(key));
+		assertTrue(snapshot.canPost(author,a));
+		assertTrue(snapshot.trustsMetadataFrom(peer));
+		assertTrue(snapshot.acceptsFrom(peer));
+		assertNotNull(snapshot.pageFor(peer,null,1));
+		assertFalse(managed.canPost(author,a));
+		assertFalse(managed.receive(peer,snapshot.room().value()));
+		assertFalse(managed.trustsMetadataFrom(peer));
+		assertNull(managed.pageFor(peer,null,1));
+		assertTrue(managed.trustsMetadataFrom(a));
+		assertFalse(managed.adoptMetadata(peer,snapshot.room().value()));
+		assertNotNull(managed.pageFor(a,null,1));
+		assertSame(before,local.value());
+		assertThrows(IllegalArgumentException.class,() -> managed.room().post(author,alice::signData,"stale",null));
+		var next=managed.room().post(author,bob::signData,"after",null);
+		assertNotNull(managed.room().get(first));
+		assertEquals(snapshot.timestamp(),managed.timestamp());
+
+		var subscriber=new Rooms(new Root<>()).withAuthorities(current::get).join(managed.genesis());
+		subscriber.followSource();
+		assertTrue(subscriber.adoptMetadata(a,managed.room().value()));
+		subscriber.setSource(venue,true);
+		subscriber.setWriter(author,true);
+		assertTrue(subscriber.receive(a,managed.room().value()));
+		assertNull(subscriber.room().get(first));
+		assertNotNull(subscriber.room().get(next));
+	}
+
+	@Test void delegatedVenueCanOnlySpeakForTheGrantedActor() {
+		var venue=Strings.create("did:convex:42");
+		var actor=Strings.create("did:convex:13");
+		var peer=relay.getAccountKey();
+		var managed=rooms.withAuthorities(() -> (did,key) -> venue.equals(did) && peer.equals(key)).create(alice,"Room");
+		assertTrue(managed.delegates().isEmpty());
+		managed.setDelegate(actor,venue,true);
+		assertFalse(managed.canPost(venue,peer));
+		assertFalse(managed.canPost(actor,bob.getAccountKey()));
+		managed.room().post(actor,relay::signData,"attested",null);
+		managed.setDelegate(actor,venue,false);
+		assertFalse(managed.canPost(actor,peer));
+		assertTrue(managed.delegates().isEmpty());
+	}
+
+	@Test void grantsRejectMalformedIdentitiesAndKeepDirectKeysPinned() {
+		var managed=rooms.withAuthorities(() -> (did,key) -> true).create(alice,"Room");
+		var peer=relay.getAccountKey();
+		managed.setSource(peer,true);
+		assertFalse(managed.acceptsFrom(bob.getAccountKey()));
+		assertFalse(managed.canPost(DID.forKey(alice.getAccountKey()),peer));
+		var before=rooms.value();
+		var entry=(AHashMap<?,?>)before.get(managed.roomID());
+		for (var bad:Set.of(Strings.create("bob"),Strings.create("did:convex:13#key"),Strings.create("did:key:bad"))) {
+			assertThrows(IllegalArgumentException.class,() -> managed.setWriter(bad,true));
+			assertThrows(IllegalArgumentException.class,() -> managed.setSource(bad,true));
+			assertThrows(IllegalArgumentException.class,() -> managed.setShare(bad,true));
+			assertThrows(IllegalArgumentException.class,() -> managed.setMetadataSource(bad));
+			assertThrows(IllegalArgumentException.class,() -> managed.setDelegate(Strings.create("agent"),bad,true));
+			rooms.mergeReplica(Index.create(managed.roomID(),entry.assoc(RoomManager.TS,CVMLong.create(Long.MAX_VALUE))
+				.assoc(Keyword.intern("sources"),Sets.of(bad))));
+		}
+		assertSame(before,rooms.value());
 	}
 
 	@Test void privateCollectionPinsRoomsAndNeverJoinsOnDelivery() {
@@ -285,7 +387,7 @@ class RoomsTest {
 		var second=live.room().post(alice,"second");
 		fork.sync();
 		assertEquals(12,live.timestamp());
-		assertEquals(java.util.Set.of(relay.getAccountKey()),live.shares());
+		assertEquals(Set.of(DID.forKey(relay.getAccountKey())),live.shares());
 		assertNotNull(live.room().get(first));
 		assertNotNull(live.room().get(second));
 	}
@@ -308,10 +410,10 @@ class RoomsTest {
 			var local=new Rooms(host.cursor()).get(id);
 			assertTrue(local.acceptsFrom(relay.getAccountKey()));
 			assertFalse(local.sharesWith(relay.getAccountKey()));
-			assertEquals(relay.getAccountKey(),local.metadataSource());
-			assertEquals(java.util.Set.of(bob.getAccountKey()),local.shares());
-			assertEquals(java.util.Set.of(relay.getAccountKey()),local.sources());
-			assertEquals(java.util.Set.of(new RoomManager.Writer(DID.forKey(alice.getAccountKey()),alice.getAccountKey())),local.writers());
+			assertEquals(DID.forKey(relay.getAccountKey()),local.metadataSource());
+			assertEquals(Set.of(DID.forKey(bob.getAccountKey())),local.shares());
+			assertEquals(Set.of(DID.forKey(relay.getAccountKey())),local.sources());
+			assertEquals(Set.of(DID.forKey(alice.getAccountKey())),local.writers());
 			local.room().post(alice,"again");
 			assertEquals(2,local.room().count());
 		}

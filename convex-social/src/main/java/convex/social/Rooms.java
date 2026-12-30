@@ -34,6 +34,7 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 		implements TransactionalComponent<Index<Blob,ACell>,Rooms> {
 	private final DIDKeyAuthorizer creators;
 	private final Supplier<CVMLong> clock;
+	private final Supplier<DIDKeyAuthorizer> authorities;
 
 	public Rooms(AForkableCursor<Index<Blob,ACell>> cursor) {
 		this(cursor,DIDKeyAuthorizer.CONVEX);
@@ -45,9 +46,24 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 
 	/** Clock for private management edits only, shared by rebound views and forks. */
 	public Rooms(AForkableCursor<Index<Blob,ACell>> cursor,DIDKeyAuthorizer creators,Supplier<CVMLong> clock) {
+		this(cursor,creators,clock,() -> creators);
+	}
+
+	/**
+	 * Separate the creation-time authority from current writer and peer bindings.
+	 * The supplier must return an immutable authenticated snapshot without doing I/O.
+	 */
+	public Rooms(AForkableCursor<Index<Blob,ACell>> cursor,DIDKeyAuthorizer creators,Supplier<CVMLong> clock,
+			Supplier<DIDKeyAuthorizer> authorities) {
 		super(cursor);
 		this.creators=Objects.requireNonNull(creators);
 		this.clock=Objects.requireNonNull(clock);
+		this.authorities=Objects.requireNonNull(authorities);
+	}
+
+	/** Use current authority snapshots for this view and its managers. Storage is shared. */
+	public Rooms withAuthorities(Supplier<DIDKeyAuthorizer> authorities) {
+		return new Rooms(storage,creators,clock,authorities);
 	}
 
 	private static Supplier<CVMLong> defaultClock() {
@@ -56,7 +72,13 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 		return () -> CVMLong.create(last.updateAndGet(t -> Math.max(t+1,Utils.getCurrentTimestamp())));
 	}
 
-	@Override public Rooms rebind(AForkableCursor<Index<Blob,ACell>> cursor) { return new Rooms(cursor,creators,clock); }
+	@Override public Rooms rebind(AForkableCursor<Index<Blob,ACell>> cursor) {
+		if (cursor.isReadOnly()) {
+			var fixed=authorities.get();
+			return new Rooms(cursor,creators,clock,() -> fixed);
+		}
+		return new Rooms(cursor,creators,clock,authorities);
+	}
 	@Override public Rooms snapshot() { return rebind(storage.snapshot()); }
 	@Override public Rooms fork() { return rebind(storage.fork()); }
 	@Override public Watcher<Rooms> getWatcher() { return Watcher.create(storage,this::rebind); }
@@ -79,7 +101,7 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 		if (id==null || id.count()!=RoomLattice.ROOM_ID_BYTES) return null;
 		var slot=index().get(id);
 		if (slot==null || RoomManager.removed(slot)) return null;
-		var manager=new RoomManager(storage.path(id),genesis(slot),creators,clock);
+		var manager=new RoomManager(storage.path(id),genesis(slot),creators,clock,authorities);
 		if (!id.equals(manager.roomID())) throw new IllegalStateException("Mismatched room ID");
 		return manager;
 	}
@@ -106,7 +128,7 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 			if (!genesis.equals(genesis(previous))) throw new IllegalArgumentException("Room ID already in use");
 			return held;
 		});
-		return new RoomManager(storage.path(id),genesis,creators,clock);
+		return new RoomManager(storage.path(id),genesis,creators,clock,authorities);
 	}
 
 	/** Forget the room and its grants, retaining a marker for trusted private replicas. */
