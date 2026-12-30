@@ -15,6 +15,7 @@ import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
+import convex.core.data.Strings;
 import convex.core.store.MemoryStore;
 import convex.lattice.Regions;
 import convex.lattice.cursor.Root;
@@ -30,7 +31,7 @@ class P2PRoomTest {
 	private final AKeyPair agent=AKeyPair.generate();
 	private final AKeyPair hostKey=AKeyPair.generate();
 	private final AKeyPair leafKey=AKeyPair.generate();
-	private final RoomLattice rule=new RoomLattice(RoomLattice.createGenesis(alice),(actor,key) ->
+	private final RoomLattice rule=new RoomLattice(RoomLattice.createGenesis(alice,"Research"),(actor,key) ->
 		(key.equals(alice.getAccountKey()) || key.equals(agent.getAccountKey()))
 			&& DIDKeyAuthorizer.CONVEX.safeAuthorises(actor,key));
 
@@ -47,6 +48,7 @@ class P2PRoomTest {
 			try (var ah=host.getNodeServer().getHost(); var bh=leaf.getNodeServer().getHost(); host; leaf) {
 				Room left=publicRoom(host);
 				Room right=publicRoom(leaf);
+				left.updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("Host label")));
 				var question=left.post(alice,"status?");
 				host.launch();
 				leaf.launch();
@@ -54,12 +56,15 @@ class P2PRoomTest {
 				leaf.getNodeServer().pullPath(leaf.propagationGroup(),peer,Keywords.APP,APP)
 					.get(5,TimeUnit.SECONDS);
 				assertEquals(left.get(question),right.get(question));
+				assertEquals(Strings.create("Research"),right.name());
+				assertTrue(right.metadata().isEmpty());
 				var received=new CompletableFuture<Room.Post>();
 				try (var watch=left.getWatcher().watch((before,after) -> after.visitNewPosts(before,received::complete))) {
 					var reply=right.post(DID.forKey(agent.getAccountKey()),agent::signData,"done",question);
 					bh.sync();
 					assertEquals(right.get(reply),received.get(5,TimeUnit.SECONDS));
-					assertEquals(left.value(),right.value());
+					assertEquals(left.entriesBefore(null,2),right.entriesBefore(null,2));
+					assertEquals(Strings.create("Host label"),left.name());
 				}
 			}
 		}

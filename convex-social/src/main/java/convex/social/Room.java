@@ -6,9 +6,11 @@ import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.UnaryOperator;
 
 import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
+import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
@@ -22,13 +24,14 @@ import convex.core.lang.RT;
 import convex.core.util.Utils;
 import convex.lattice.ALatticeComponent;
 import convex.lattice.LatticeComponent;
+import convex.lattice.MergeConflictException;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.Watcher;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
- * An append-only conversation over an application-supplied cursor. The room
- * contains its signed creation record and posts. Anyone with a replica can read the whole value.
+ * A conversation with a signed creation record, unsigned metadata and
+ * append-only posts. Anyone with a replica can read the whole value.
  * Bind a distinct storage location to each room ID.
  */
 public final class Room extends ALatticeComponent<AHashMap<Keyword,ACell>>
@@ -65,11 +68,51 @@ public final class Room extends ALatticeComponent<AHashMap<Keyword,ACell>>
 
 	/** Store the room's identity before the first post. Opening a view alone writes nothing. */
 	public void initialise() {
+		storage.update(rule::local);
+	}
+
+	/** Name signed at creation, or null for an unnamed room. */
+	public AString initialName() { return rule.initialName(); }
+
+	/** The manager's current display name, falling back to the signed initial name. */
+	public AString name() {
+		var override=metadata().get(Keywords.NAME);
+		return override instanceof AString name?name:initialName();
+	}
+
+	/** Unsigned application data. Grant write access only to the current manager. */
+	public AHashMap<ACell,ACell> metadata() {
+		return metadata(storage.getOrDefault(null));
+	}
+
+	private AHashMap<ACell,ACell> metadata(AHashMap<Keyword,ACell> record) {
+		// Earlier records have no metadata field. ensureHashMap treats nil as empty.
+		var map=RT.ensureHashMap(rule.local(record).get(Keywords.METADATA));
+		if (map==null) throw new IllegalStateException("Invalid room metadata");
+		return map;
+	}
+
+	/** Atomic local management edit. The function may run more than once. */
+	public void updateMetadata(UnaryOperator<AHashMap<ACell,ACell>> edit) {
 		storage.update(held -> {
-			if (held==null) return rule.zero();
-			if (!rule.checkForeign(held)) throw new IllegalStateException("Invalid or mismatched room record");
-			return held;
+			var next=edit.apply(metadata(held));
+			if (next==null || (next.containsKey(Keywords.NAME) && !RoomLattice.validName(next.get(Keywords.NAME)))) {
+				throw new IllegalArgumentException("Invalid room metadata or name");
+			}
+			return (held==null?rule.zero():held).assoc(Keywords.METADATA,next);
 		});
+	}
+
+	/**
+	 * Replace metadata from a manager snapshot after the application has authorised
+	 * its source and freshness. Checks the exact genesis. Imports no posts.
+	 */
+	public void adoptMetadata(ACell managerRecord) {
+		if (!(managerRecord instanceof AHashMap<?,?> record) || !rule.genesis().equals(record.get(Keywords.GENESIS))
+				|| !(record.get(Keywords.METADATA) instanceof AHashMap<?,?> map)) {
+			throw new IllegalArgumentException("Expected metadata for this room");
+		}
+		updateMetadata(previous -> RT.ensureHashMap(map));
 	}
 
 	private Index<Blob,ACell> posts() {
@@ -87,7 +130,11 @@ public final class Room extends ALatticeComponent<AHashMap<Keyword,ACell>>
 		// Already admitted posts are immutable. Both sides changing the same ID
 		// means the same addition or the same removal. Keep the destination's copy.
 		var merged=reconcileEntries(prior,draft,destination,(was,mine,theirs) -> theirs);
-		return (other==null?rule.zero():other).assoc(RoomLattice.POSTS,merged);
+		var fields=reconcileEntries(metadata(base),metadata(own),metadata(other),(was,mine,theirs) -> {
+			if (!Utils.equals(mine,theirs)) throw new MergeConflictException("Concurrent edits to the same room metadata field");
+			return theirs;
+		});
+		return (other==null?rule.zero():other).assoc(RoomLattice.POSTS,merged).assoc(Keywords.METADATA,fields);
 	}
 
 	/** Incorporate a room record with the expected genesis. Deliver pages at the :posts path. */

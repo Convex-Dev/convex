@@ -28,7 +28,7 @@ import convex.lattice.generic.AUnionLattice;
 import convex.lattice.generic.AValueLattice;
 
 /**
- * A room record with a fixed signed genesis and a union of independently signed posts.
+ * A room record with a signed genesis, locally managed metadata and signed posts.
  * Each post key binds the author's time and the hash of the complete
  * envelope. Anyone holding two replicas can
  * combine them without signing. The embedding supplies the rule for which
@@ -44,14 +44,26 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 	private static final int POST_ID_BYTES=Long.BYTES+Hash.LENGTH;
 
 	private final SignedData<?> genesis;
+	private final AString initialName;
 	private final Blob roomID;
 	private final BiPredicate<AString,AccountKey> writers;
 	private final AHashMap<Keyword,ACell> empty;
 	private final Posts posts=new Posts();
 
-	/** Create once per conversation. Share the signed result with every replica. */
+	/** Create an unnamed conversation. */
 	public static SignedData<AVector<ACell>> createGenesis(AKeyPair creator) {
 		return creator.signData(Vectors.create(CREATION,Blob.createRandom(RANDOM,NONCE_BYTES)));
+	}
+
+	/** Create once per named conversation. Share the signed result with every replica. */
+	public static SignedData<AVector<ACell>> createGenesis(AKeyPair creator,String initialName) {
+		AString name=Strings.create(initialName);
+		if (!validName(name)) throw new IllegalArgumentException("Invalid initial room name");
+		return creator.signData(Vectors.create(CREATION,Blob.createRandom(RANDOM,NONCE_BYTES),name));
+	}
+
+	static boolean validName(ACell value) {
+		return value instanceof AString name && !name.isBlank();
 	}
 
 	/**
@@ -61,19 +73,22 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 	 */
 	public RoomLattice(SignedData<?> genesis,BiPredicate<AString,AccountKey> writers) {
 		if (genesis==null || genesis.getAccountKey()==null || !(genesis.getValue() instanceof AVector<?> creation)
-				|| creation.count()!=2 || !CREATION.equals(creation.get(0))
+				|| !(creation.count()==2 || (creation.count()==3 && validName(creation.get(2))))
+				|| !CREATION.equals(creation.get(0))
 				|| !(creation.get(1) instanceof Blob nonce) || nonce.count()!=NONCE_BYTES || !genesis.checkSignature()) {
 			throw new IllegalArgumentException("Invalid room genesis");
 		}
 		this.genesis=genesis;
+		this.initialName=creation.count()==3?(AString)creation.get(2):null;
 		// Take the suffix of the verified Ed25519 signature in wire order.
 		var signature=genesis.getSignature();
 		this.roomID=signature.slice(signature.count()-ROOM_ID_BYTES,signature.count());
 		this.writers=Objects.requireNonNull(writers);
-		this.empty=Maps.of(Keywords.GENESIS,genesis,POSTS,Index.none());
+		this.empty=Maps.of(Keywords.GENESIS,genesis,Keywords.METADATA,Maps.empty(),POSTS,Index.none());
 	}
 
 	public SignedData<?> genesis() { return genesis; }
+	public AString initialName() { return initialName; }
 	public Blob roomID() { return roomID; }
 
 	static Blob postID(long time,SignedData<?> signed) {
@@ -87,14 +102,19 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 	@Override public AHashMap<Keyword,ACell> zero() { return empty; }
 
 	@Override public boolean checkForeign(AHashMap<Keyword,ACell> value) {
+		// Untrusted metadata is never imported by ordinary delivery.
 		return value!=null && genesis.equals(value.get(Keywords.GENESIS)) && value.get(POSTS) instanceof Index<?,?>;
 	}
 
 	/** A local cursor cannot silently change rooms, even when both have no posts. */
-	Index<Blob,ACell> entries(AHashMap<Keyword,ACell> record) {
-		if (record==null) return Index.none();
+	AHashMap<Keyword,ACell> local(AHashMap<Keyword,ACell> record) {
+		if (record==null) return empty;
 		if (!checkForeign(record)) throw new IllegalStateException("Invalid or mismatched room record");
-		return RT.ensureIndex(record.get(POSTS));
+		return record;
+	}
+
+	Index<Blob,ACell> entries(AHashMap<Keyword,ACell> record) {
+		return RT.ensureIndex(local(record).get(POSTS));
 	}
 
 	@Override public AHashMap<Keyword,ACell> merge(AHashMap<Keyword,ACell> own,AHashMap<Keyword,ACell> other) {

@@ -17,7 +17,7 @@ or let the first post create the record.
 var alice = AKeyPair.generate();
 var agent = AKeyPair.generate();
 var allowed = Set.of(alice.getAccountKey(), agent.getAccountKey());
-var genesis = RoomLattice.createGenesis(alice);
+var genesis = RoomLattice.createGenesis(alice, "Research");
 var rule = new RoomLattice(genesis, (actor, key) ->
     allowed.contains(key) && DIDKeyAuthorizer.CONVEX.safeAuthorises(actor, key));
 
@@ -33,11 +33,12 @@ assert left.value().equals(right.value());
 
 ## Room identity
 
-The lattice value has two fields.
+The room record stores the signed creation, unsigned metadata and ordered posts.
 
 ```clojure
-{:genesis <creator-signed ["convex-social-room-create-v1" nonce]>
- :posts   <Index from post ID to signed post>}
+{:genesis  <creator-signed ["convex-social-room-create-v1" nonce "Research"]>
+ :metadata {:name "Research group" :description "Weekly planning"}
+ :posts    <Index from post ID to signed post>}
 ```
 
 `RoomLattice` verifies the creation signature and pins that exact genesis.
@@ -62,6 +63,45 @@ Creation alone grants no posting or moderation rights.
 
 Posts from earlier development builds using a 32-byte room ID or a
 truncated genesis hash need new signatures for the new room ID.
+
+## Names and management
+
+`initialName()` returns the name the creator signed. `name()` returns
+the current `:metadata` name when present and otherwise the initial name.
+Both names must be nonblank strings when supplied. The original
+`createGenesis(creator)` form omits the name. An unnamed room without
+an override returns null. Names need not be unique.
+
+The application decides who currently manages a room and authorises
+local edits. Management can change without the creator's key. The
+metadata map starts empty and can hold application fields. Anyone with
+the record can read them, so keep private aliases and secrets elsewhere.
+
+```java
+left.updateMetadata(m -> m.assoc(Keywords.NAME, Strings.create("Research group"))
+    .assoc(Keywords.DESCRIPTION, Strings.create("Weekly planning")));
+assert left.initialName().equals(Strings.create("Research"));
+assert left.name().equals(Strings.create("Research group"));
+right.merge(left.value());  // Keeps right's own metadata
+assert right.name().equals(right.initialName());
+
+// Here the application trusts left as the current manager.
+right.adoptMetadata(left.value());
+assert right.metadata().equals(left.metadata());
+left.updateMetadata(m -> m.dissoc(Keywords.NAME));  // Restore the signed name
+```
+
+Ordinary replication accepts signed posts and leaves metadata under local
+control, including on first delivery. Two replicas can agree on every post
+and display different names. `adoptMetadata` replaces the complete local map,
+including deletions, and imports no posts. It requires the exact genesis
+and an explicit metadata map. The application must authenticate the manager
+and check freshness before adoption. A signed post gives no authority over
+the accompanying metadata.
+
+The `updateMetadata` function may run more than once. In a fork or transaction,
+edits to different fields combine with each other and with concurrent posts.
+Incompatible changes to the same field raise `MergeConflictException`.
 
 ## Writers
 

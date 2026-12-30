@@ -27,15 +27,90 @@ import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.etch.EtchStore;
 import convex.lattice.LatticeHost;
+import convex.lattice.MergeConflictException;
 import convex.lattice.cursor.Root;
 
 class RoomTest {
 	private final AKeyPair alice=AKeyPair.createSeeded(921);
 	private final AKeyPair bob=AKeyPair.createSeeded(922);
 	private final AtomicLong time=new AtomicLong(10);
-	private final RoomLattice rule=new RoomLattice(RoomLattice.createGenesis(alice),DIDKeyAuthorizer.CONVEX::safeAuthorises);
+	private final RoomLattice rule=new RoomLattice(RoomLattice.createGenesis(alice,"Research"),DIDKeyAuthorizer.CONVEX::safeAuthorises);
 
 	private Room replica() { return new Room(new Root<>(),rule,time::get); }
+
+	@Test void initialNameIsSignedAndRenamingPreservesTheConversation() {
+		var room=replica();
+		assertEquals(Strings.create("Research"),room.initialName());
+		assertEquals(room.initialName(),room.name());
+		assertTrue(room.metadata().isEmpty());
+		assertNull(room.value());
+		assertThrows(IllegalArgumentException.class,() -> RoomLattice.createGenesis(alice,"  "));
+		var genesis=rule.genesis();
+		var payload=(AVector<?>)genesis.getValue();
+		var changed=Vectors.create(payload.get(0),payload.get(1),Strings.create("Changed"));
+		var tampered=SignedData.create(alice.getAccountKey(),genesis.getSignature(),Ref.get(changed));
+		assertThrows(IllegalArgumentException.class,() -> new RoomLattice(tampered,(a,k) -> true));
+		var invalid=alice.signData(Vectors.create(payload.get(0),payload.get(1),Strings.create(" ")));
+		assertThrows(IllegalArgumentException.class,() -> new RoomLattice(invalid,(a,k) -> true));
+
+		var id=room.post(bob,"hello");
+		var before=room.snapshot();
+		room.updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("Research group")));
+		assertEquals(Strings.create("Research group"),room.name());
+		assertEquals(before.name(),room.initialName());
+		assertEquals(genesis,room.value().get(Keywords.GENESIS));
+		assertSame(before.envelope(id),room.envelope(id));
+		assertThrows(IllegalArgumentException.class,() -> room.updateMetadata(m -> m.assoc(Keywords.NAME,Blob.EMPTY)));
+		room.updateMetadata(m -> m.dissoc(Keywords.NAME));
+		assertEquals(before.value(),room.value());
+	}
+
+	@Test void onlyExplicitAdoptionImportsUnsignedMetadata() {
+		var manager=replica();
+		manager.updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("Working group")));
+		var id=manager.post(alice,"agenda");
+		var local=replica();
+		local.merge(manager.value());
+		assertNotNull(local.get(id));
+		assertEquals(local.initialName(),local.name());
+		local.updateMetadata(m -> m.assoc(Keywords.DESCRIPTION,Strings.create("local")));
+		var held=local.metadata();
+		local.merge(manager.value());
+		local.mergeAt(manager.metadata(),Keywords.METADATA);
+		local.mergeAt(manager.entriesBefore(null,1),POSTS);
+		assertEquals(held,local.metadata());
+		var extra=manager.post(bob,"newer");
+		local.adoptMetadata(manager.value());
+		assertEquals(manager.metadata(),local.metadata());
+		assertNull(local.get(extra));
+		assertNotNull(local.get(id));
+		var record=manager.value();
+		assertThrows(IllegalArgumentException.class,() -> local.adoptMetadata(record.dissoc(Keywords.METADATA)));
+		assertThrows(IllegalArgumentException.class,() -> local.adoptMetadata(record.assoc(Keywords.METADATA,Blob.EMPTY)));
+		assertThrows(IllegalArgumentException.class,() -> local.adoptMetadata(
+			record.assoc(Keywords.GENESIS,RoomLattice.createGenesis(alice,"Research"))));
+		assertEquals(manager.metadata(),local.metadata());
+		manager.updateMetadata(m -> m.dissoc(Keywords.NAME));
+		local.adoptMetadata(manager.value());
+		assertEquals(local.initialName(),local.name());
+	}
+
+	@Test void metadataReconcilesByFieldAlongsidePosts() {
+		var live=replica();
+		live.updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("Old name")));
+		var draft=live.fork();
+		draft.updateMetadata(m -> m.dissoc(Keywords.NAME));
+		var post=draft.post(bob,"draft");
+		live.updateMetadata(m -> m.assoc(Keywords.DESCRIPTION,Strings.create("Updated")));
+		draft.sync();
+		assertEquals(live.initialName(),live.name());
+		assertEquals(Strings.create("Updated"),live.metadata().get(Keywords.DESCRIPTION));
+		assertNotNull(live.get(post));
+		draft.updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("Draft name")));
+		live.updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("Live name")));
+		assertThrows(MergeConflictException.class,draft::sync);
+		assertEquals(Strings.create("Live name"),live.name());
+	}
 
 	@Test void emptyRoomRetainsItsIdentity() {
 		var room=replica();
@@ -68,6 +143,9 @@ class RoomTest {
 		assertNull(encoding.cachedContentHash());
 		var opened=new RoomLattice(genesis,DIDKeyAuthorizer.CONVEX::safeAuthorises);
 		assertNull(encoding.cachedContentHash());
+		var legacy=new Room(Root.create(opened.zero().dissoc(Keywords.METADATA)),opened);
+		assertNull(legacy.name());
+		assertTrue(legacy.metadata().isEmpty());
 		var expected=genesis.getSignature().slice(48,64);
 		assertEquals(expected,opened.payload(DID.forKey(alice.getAccountKey()),10,"hello",null).get(1));
 	}
@@ -312,6 +390,7 @@ class RoomTest {
 				var host=LatticeHost.open(rule.zero(),store)) {
 			file=store.getFile();
 			var room=new Room(host.cursor(),rule);
+			room.updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("Stored")));
 			id=room.post(alice,"a".repeat(9000));
 			host.checkpoint();
 		}
@@ -322,6 +401,8 @@ class RoomTest {
 			assertEquals(rule.roomID(),restored.roomID());
 			assertEquals(restored.genesis().getSignature().slice(48,64),restored.roomID());
 			var saved=new Room(host.cursor(),restored);
+			assertEquals(Strings.create("Stored"),saved.name());
+			assertEquals(Strings.create("Research"),saved.initialName());
 			var other=replica();
 			other.merge(saved.value());
 			assertEquals(DID.forKey(alice.getAccountKey()),other.get(id).actor());

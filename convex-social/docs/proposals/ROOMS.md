@@ -58,8 +58,11 @@ provide fixtures for testing the missing transition.
 
 ## Who can speak for whom
 
-A venue can associate a stable room ID with an owner. A local name such as
-`research` can change. Creating another room with the same name produces a
+A venue can associate a stable room ID with an owner. Show the
+[signed initial name and current display name](../ROOMS.md#names-and-management)
+when they differ. A venue can keep a private alias such as `research` for
+agents and humans. Authenticate the current manager before adopting their
+unsigned room metadata. Creating another room with the same name produces a
 fresh ID. Bind invitations, grants, replies and resume positions to that ID.
 
 The owner signs an invitation naming the room, intended participant,
