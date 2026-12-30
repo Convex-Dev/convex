@@ -10,11 +10,13 @@ import java.util.function.LongSupplier;
 import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Blob;
 import convex.core.data.Index;
+import convex.core.data.Keyword;
 import convex.core.data.SignedData;
 import convex.core.lang.RT;
 import convex.core.util.Utils;
@@ -26,11 +28,11 @@ import convex.lattice.cursor.AForkableCursor;
 
 /**
  * An append-only conversation over an application-supplied cursor. The room
- * contains only its posts. Anyone with a replica can read the whole value.
+ * contains its signed creation record and posts. Anyone with a replica can read the whole value.
  * Bind a distinct storage location to each room ID.
  */
-public final class Room extends ALatticeComponent<Index<Blob,ACell>>
-		implements TransactionalComponent<Index<Blob,ACell>,Room> {
+public final class Room extends ALatticeComponent<AHashMap<Keyword,ACell>>
+		implements TransactionalComponent<AHashMap<Keyword,ACell>,Room> {
 	public static final int MAX_TEXT_BYTES=32*1024;
 
 	/** A readable post. The actor is the subject of the signer's statement. */
@@ -39,18 +41,18 @@ public final class Room extends ALatticeComponent<Index<Blob,ACell>>
 	private final RoomLattice rule;
 	private final LongSupplier clock;
 
-	public Room(AForkableCursor<Index<Blob,ACell>> cursor,RoomLattice rule) {
+	public Room(AForkableCursor<AHashMap<Keyword,ACell>> cursor,RoomLattice rule) {
 		this(cursor,rule,System::currentTimeMillis);
 	}
 
 	/** Supply an epoch-millisecond clock for new posts. */
-	public Room(AForkableCursor<Index<Blob,ACell>> cursor,RoomLattice rule,LongSupplier clock) {
+	public Room(AForkableCursor<AHashMap<Keyword,ACell>> cursor,RoomLattice rule,LongSupplier clock) {
 		super(cursor);
 		this.rule=Objects.requireNonNull(rule);
 		this.clock=Objects.requireNonNull(clock);
 	}
 
-	@Override public Room rebind(AForkableCursor<Index<Blob,ACell>> cursor) {
+	@Override public Room rebind(AForkableCursor<AHashMap<Keyword,ACell>> cursor) {
 		return new Room(cursor,rule,clock);
 	}
 
@@ -61,24 +63,41 @@ public final class Room extends ALatticeComponent<Index<Blob,ACell>>
 	/** The incoming delivery rule, also usable in a composed application root. */
 	public RoomLattice getLattice() { return rule; }
 
+	/** Store the room's identity before the first post. Opening a view alone writes nothing. */
+	public void initialise() {
+		storage.update(held -> {
+			if (held==null) return rule.zero();
+			if (!rule.checkForeign(held)) throw new IllegalStateException("Invalid or mismatched room record");
+			return held;
+		});
+	}
+
+	private Index<Blob,ACell> posts() {
+		return rule.entries(storage.getOrDefault(null));
+	}
+
 	/** Publish only the edits since the common base, preserving local retention decisions. */
-	@Override protected Index<Blob,ACell> reconcile(Index<Blob,ACell> base,
-			Index<Blob,ACell> own,Index<Blob,ACell> other) {
+	@Override protected AHashMap<Keyword,ACell> reconcile(AHashMap<Keyword,ACell> base,
+			AHashMap<Keyword,ACell> own,AHashMap<Keyword,ACell> other) {
+		var prior=rule.entries(base);
+		var draft=rule.entries(own);
+		var destination=rule.entries(other);
 		if (Utils.equals(own,base)) return other;
 		if (Utils.equals(other,base)) return own;
 		// Already admitted posts are immutable. Both sides changing the same ID
 		// means the same addition or the same removal. Keep the destination's copy.
-		return reconcileEntries(base,own,other,(was,mine,theirs) -> theirs);
+		var merged=reconcileEntries(prior,draft,destination,(was,mine,theirs) -> theirs);
+		return (other==null?rule.zero():other).assoc(RoomLattice.POSTS,merged);
 	}
 
-	/** Incorporate a complete replica or a page. Only signed entries for this room can be added. */
-	@Override public Index<Blob,ACell> merge(ACell incoming) {
-		Index<Blob,ACell> page=RT.ensureIndex(incoming);
-		if (page==null) return storage.getOrDefault(null);
-		return storage.updateAndGet(held -> rule.merge(held,page));
+	/** Incorporate a room record with the expected genesis. Deliver pages at the :posts path. */
+	@Override public AHashMap<Keyword,ACell> merge(ACell incoming) {
+		AHashMap<Keyword,ACell> record=RT.ensureHashMap(incoming);
+		if (record==null) return storage.getOrDefault(null);
+		return storage.updateAndGet(held -> rule.merge(held,record));
 	}
 
-	@Override protected Index<Blob,ACell> mergeAtPath(ACell value,ACell... path) {
+	@Override protected AHashMap<Keyword,ACell> mergeAtPath(ACell value,ACell... path) {
 		return merge(LatticeComponent.reduce(rule,value,path));
 	}
 
@@ -99,16 +118,15 @@ public final class Room extends ALatticeComponent<Index<Blob,ACell>>
 		var signed=signer.apply(payload);
 		if (signed==null || !payload.equals(signed.getValue())) throw new IllegalStateException("Room post signing failed");
 		Blob id=RoomLattice.postID(now,signed);
-		if (!rule.path(id).checkForeign(signed)) throw new IllegalArgumentException("Unauthorised room post");
-		storage.update(held -> (held==null?rule.zero():held).assoc(id,signed));
+		if (!rule.postRule(id).checkForeign(signed)) throw new IllegalArgumentException("Unauthorised room post");
+		storage.update(held -> (held==null?rule.zero():held).assoc(RoomLattice.POSTS,rule.entries(held).assoc(id,signed)));
 		return id;
 	}
 
 	/** The complete signed entry for this post, or null when unavailable. */
 	public SignedData<?> envelope(Blob id) {
 		if (!RoomLattice.validID(id)) throw new IllegalArgumentException("Invalid post ID");
-		var held=storage.getOrDefault(null);
-		return held==null?null:(SignedData<?>)held.get(id);
+		return (SignedData<?>)posts().get(id);
 	}
 
 	/** Reads a post, or null if it hasn't arrived. */
@@ -118,8 +136,7 @@ public final class Room extends ALatticeComponent<Index<Blob,ACell>>
 	}
 
 	public long count() {
-		var held=storage.getOrDefault(null);
-		return held==null?0:held.count();
+		return posts().count();
 	}
 
 	/** Newest first, strictly before the supplied ID. Use null for the latest page. */
@@ -137,19 +154,15 @@ public final class Room extends ALatticeComponent<Index<Blob,ACell>>
 	public Index<Blob,ACell> entriesBefore(Blob before,int limit) {
 		if (limit<0) throw new IllegalArgumentException("Negative page size");
 		if (before!=null && !RoomLattice.validID(before)) throw new IllegalArgumentException("Invalid post ID");
-		var held=storage.getOrDefault(null);
-		if (held==null) return rule.zero();
+		var held=posts();
 		long end=before==null?held.count():held.seek(before);
 		return held.slice(Math.max(0,end-limit),end);
 	}
 
 	/** Visit posts absent from an earlier snapshot, including late arrivals. */
 	public void visitNewPosts(Room earlier,Consumer<Post> visitor) {
-		if (!rule.roomID().equals(earlier.rule.roomID())) throw new IllegalArgumentException("Different room");
-		var before=earlier.storage.getOrDefault(null);
-		var after=storage.getOrDefault(null);
-		if (after==null) return;
-		(before==null?rule.zero():before).visitDifferences(after,null,(old,added) -> {
+		if (!rule.genesis().equals(earlier.rule.genesis())) throw new IllegalArgumentException("Different room");
+		earlier.posts().visitDifferences(posts(),null,(old,added) -> {
 			if (old==null && added!=null) visitor.accept(RoomLattice.read(added.getKey(),added.getValue()));
 		});
 	}

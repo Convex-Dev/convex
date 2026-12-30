@@ -1,6 +1,7 @@
 package convex.social;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static convex.social.RoomLattice.POSTS;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -13,9 +14,13 @@ import org.junit.jupiter.api.Test;
 import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
+import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
+import convex.core.data.AVector;
 import convex.core.data.Blob;
 import convex.core.data.Index;
+import convex.core.data.Keyword;
 import convex.core.data.Ref;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
@@ -28,9 +33,71 @@ class RoomTest {
 	private final AKeyPair alice=AKeyPair.createSeeded(921);
 	private final AKeyPair bob=AKeyPair.createSeeded(922);
 	private final AtomicLong time=new AtomicLong(10);
-	private final RoomLattice rule=new RoomLattice(RoomLattice.newID(),DIDKeyAuthorizer.CONVEX::safeAuthorises);
+	private final RoomLattice rule=new RoomLattice(RoomLattice.createGenesis(alice),DIDKeyAuthorizer.CONVEX::safeAuthorises);
 
 	private Room replica() { return new Room(new Root<>(),rule,time::get); }
+
+	@Test void emptyRoomRetainsItsIdentity() {
+		var room=replica();
+		assertNull(room.value());
+		room.initialise();
+		assertEquals(16,rule.roomID().count());
+		assertEquals(rule.genesis().getHash().slice(0,16),rule.roomID());
+		assertEquals(rule.genesis(),room.value().get(Keywords.GENESIS));
+		assertEquals(Index.none(),room.value().get(POSTS));
+		var other=replica();
+		other.merge(room.value());
+		assertEquals(room.value(),other.value());
+		var id=room.post(alice,"first");
+		room.initialise();
+		assertNotNull(room.get(id));
+		var wrong=room.value().assoc(Keywords.GENESIS,RoomLattice.createGenesis(alice));
+		other.merge(wrong);
+		other.merge(room.value().dissoc(Keywords.GENESIS));
+		other.merge(room.value().assoc(POSTS,Blob.EMPTY));
+		assertEquals(rule.zero(),other.value());
+		var misbound=new Room(Root.create(wrong),rule);
+		assertThrows(IllegalStateException.class,misbound::count);
+		assertThrows(IllegalStateException.class,() -> misbound.post(alice,"another"));
+		assertSame(wrong,misbound.value());
+	}
+
+	@Test void genesisRequiresCreatorSignatureAndRoomCreationPayload() {
+		var genesis=rule.genesis();
+		var forged=SignedData.create(bob.getAccountKey(),genesis.getSignature(),Ref.get(genesis.getValue()));
+		var creation=(AVector<?>)genesis.getValue();
+		var wrongDomain=alice.signData(Vectors.create(Strings.create("another domain"),creation.get(1)));
+		var wrongNonce=alice.signData(Vectors.create(creation.get(0),Blob.EMPTY));
+		for (var bad:List.of(forged,wrongDomain,wrongNonce,alice.signData(Blob.EMPTY))) {
+			assertThrows(IllegalArgumentException.class,() -> new RoomLattice(bad,(actor,key) -> true));
+		}
+		var closed=new Room(new Root<>(),new RoomLattice(genesis,(actor,key) -> false));
+		assertThrows(IllegalArgumentException.class,() -> closed.post(alice,"creator"));
+	}
+
+	@Test void timestampThenEnvelopeHashOrdersEveryReplicaAndPage() {
+		var a=replica();
+		var b=replica();
+		time.set(256);
+		var x=a.post(alice,"x");
+		var y=b.post(bob,"y");
+		time.set(65536);
+		var last=b.post(bob,"last");
+		time.set(255);
+		var first=a.post(alice,"first");
+		boolean xFirst=a.envelope(x).getHash().compareTo(b.envelope(y).getHash())<0;
+		var order=List.of(first,xFirst?x:y,xFirst?y:x,last);
+		var original=a.value();
+		a.merge(b.value());
+		b.merge(original);
+		assertEquals(a.value(),b.value());
+		var index=rule.entries(a.value());
+		for (int i=0;i<order.size();i++) assertEquals(order.get(i),index.entryAt(i).getKey());
+		var page=b.history(null,2);
+		var next=b.history(page.getLast().id(),2);
+		assertEquals(order.reversed(),List.of(page.getFirst().id(),page.getLast().id(),
+			next.getFirst().id(),next.getLast().id()));
+	}
 
 	@Test void independentWritersAndSameTimePosts() {
 		var a=replica();
@@ -43,7 +110,7 @@ class RoomTest {
 		relay.merge(b.value());
 		relay.merge(a.value());
 		a.merge(b.value());
-		b.mergeAt(a.envelope(first),first);
+		b.mergeAt(a.envelope(first),POSTS,first);
 		assertEquals(a.value(),b.value());
 		assertEquals(a.value(),relay.value());
 		assertSame(a.envelope(first),relay.envelope(first));
@@ -54,20 +121,20 @@ class RoomTest {
 		assertEquals(relay.history(null,3),List.of(page.get(0),page.get(1),more.getFirst()));
 		assertTrue(relay.history(more.getFirst().id(),1).isEmpty());
 		var copy=replica();
-		copy.merge(relay.entriesBefore(null,2));
-		copy.merge(relay.entriesBefore(page.getLast().id(),2));
+		copy.mergeAt(relay.entriesBefore(null,2),POSTS);
+		copy.mergeAt(relay.entriesBefore(page.getLast().id(),2),POSTS);
 		assertEquals(relay.value(),copy.value());
 	}
 
 	@Test void venueAttestsToAnAgentAndReplyCanArriveFirst() {
 		var agent=Strings.create("research-agent");
-		var writers=new RoomLattice(rule.roomID(),(actor,key) ->
+		var writers=new RoomLattice(rule.genesis(),(actor,key) ->
 			agent.equals(actor)?bob.getAccountKey().equals(key):DIDKeyAuthorizer.CONVEX.safeAuthorises(actor,key));
 		var a=new Room(new Root<>(),writers,time::get);
 		var question=a.post(alice,"result?");
 		var answer=a.post(agent,bob::signData,"42",question);
 		var b=new Room(new Root<>(),writers);
-		b.mergeAt(a.envelope(answer),answer);
+		b.mergeAt(a.envelope(answer),POSTS,answer);
 		assertNull(b.get(question));
 		assertEquals(new Room.Post(answer,agent,bob.getAccountKey(),10,Strings.create("42"),question),b.get(answer));
 		b.merge(a.value());
@@ -84,11 +151,11 @@ class RoomTest {
 		var signed=a.envelope(id);
 		var forged=SignedData.create(bob.getAccountKey(),signed.getSignature(),Ref.get(signed.getValue()));
 		var badID=RoomLattice.postID(10,forged);
-		var wrongRoom=new Room(new Root<>(),new RoomLattice(RoomLattice.newID(),(actor,key) -> true));
+		var wrongRoom=new Room(new Root<>(),new RoomLattice(RoomLattice.createGenesis(alice),(actor,key) -> true));
 		wrongRoom.merge(a.value());
-		wrongRoom.mergeAt(signed,id);
+		wrongRoom.mergeAt(signed,POSTS,id);
 		assertEquals(0,wrongRoom.count());
-		var restricted=new Room(new Root<>(),new RoomLattice(rule.roomID(),(actor,key) -> false));
+		var restricted=new Room(new Root<>(),new RoomLattice(rule.genesis(),(actor,key) -> false));
 		restricted.merge(a.value());
 		assertEquals(0,restricted.count());
 		var b=replica();
@@ -96,9 +163,9 @@ class RoomTest {
 		var malformed=alice.signData(Vectors.of("not a post"));
 		var malformedID=RoomLattice.postID(10,malformed);
 		var wrongTime=RoomLattice.postID(11,signed);
-		b.merge(Index.of(id,signed,badID,forged,malformedID,malformed,wrongTime,signed,Blob.EMPTY,signed));
-		b.mergeAt(malformed,id);
-		b.mergeAt(signed,wrongTime);
+		b.mergeAt(Index.of(id,signed,badID,forged,malformedID,malformed,wrongTime,signed,Blob.EMPTY,signed),POSTS);
+		b.mergeAt(malformed,POSTS,id);
+		b.mergeAt(signed,POSTS,wrongTime);
 		assertEquals(a.value(),b.value());
 		assertThrows(IllegalArgumentException.class,() -> b.post(alice," "));
 		assertThrows(IllegalArgumentException.class,() -> b.post(alice,"x".repeat(Room.MAX_TEXT_BYTES+1)));
@@ -113,13 +180,45 @@ class RoomTest {
 			alice.signData(post.assoc(5,Strings.create(" "))),alice.signData(post.assoc(6,Blob.EMPTY)));
 		for (var bad:incoming) {
 			var id=RoomLattice.postID(10,bad);
-			assertFalse(rule.path(id).checkForeign(bad));
-			a.mergeAt(bad,id);
-			a.merge(Index.of(id,bad));
+			assertFalse(rule.path(POSTS,id).checkForeign(bad));
+			a.mergeAt(bad,POSTS,id);
+			a.mergeAt(Index.of(id,bad),POSTS);
 			assertEquals(0,a.count());
 		}
 		assertThrows(IllegalArgumentException.class,() -> a.post(actor,bob::signData,"hello",null));
 		assertEquals(0,a.count());
+	}
+
+	@Test void copyingTheCreationNonceStillRequiresTheAuthorToSignForTheNewRoom() {
+		var source=replica();
+		var copied=bob.signData(rule.genesis().getValue());
+		var targetRule=new RoomLattice(copied,DIDKeyAuthorizer.CONVEX::safeAuthorises);
+		assertEquals(rule.genesis().getValue(),targetRule.genesis().getValue());
+		assertNotEquals(rule.roomID(),targetRule.roomID());
+		var target=new Room(new Root<>(),targetRule);
+		var original=rule.payload(DID.forKey(alice.getAccountKey()),10,"hello",null);
+		var signed=alice.signData(original);
+		var id=RoomLattice.postID(10,signed);
+		source.mergeAt(signed,POSTS,id);
+		assertNotNull(source.get(id));
+		target.merge(source.value());
+		target.merge(source.value().assoc(Keywords.GENESIS,copied));
+		target.mergeAt(source.entriesBefore(null,1),POSTS);
+		target.mergeAt(signed,POSTS,id);
+		assertEquals(0,target.count());
+		assertNull(target.value());
+
+		var moved=original.assoc(1,targetRule.roomID());
+		var altered=SignedData.create(alice.getAccountKey(),signed.getSignature(),Ref.get(moved));
+		target.mergeAt(altered,POSTS,RoomLattice.postID(10,altered));
+		assertEquals(0,target.count());
+
+		var authorised=alice.signData(moved);
+		var movedID=RoomLattice.postID(10,authorised);
+		target.mergeAt(authorised,POSTS,movedID);
+		assertNotEquals(id,movedID);
+		assertEquals(source.get(id).text(),target.get(movedID).text());
+		assertNull(target.get(id));
 	}
 
 	@Test void liveChangesIncludeLatePostsAndIgnoreReplay() {
@@ -132,7 +231,7 @@ class RoomTest {
 		var changes=new ArrayList<Room.Post>();
 		try (var watch=a.getWatcher().watch((before,after) -> after.visitNewPosts(before,changes::add))) {
 			a.merge(b.value());
-			a.mergeAt(b.envelope(earlier),earlier);
+			a.mergeAt(b.envelope(earlier),POSTS,earlier);
 			a.merge(b.value());
 		}
 		assertEquals(List.of(a.get(earlier)),changes);
@@ -147,33 +246,33 @@ class RoomTest {
 	}
 
 	@Test void forkPublishesOnlyItsChangesAndPreservesLocalEviction() {
-		var storage=new Root<Index<Blob,ACell>>();
+		var storage=new Root<AHashMap<Keyword,ACell>>();
 		var live=new Room(storage,rule);
 		var old=live.post(alice,"old");
 		var original=live.envelope(old);
 		var draft=live.fork();
 		var added=draft.post(alice,"from draft");
 		var concurrent=live.post(bob,"concurrent");
-		storage.update(index -> index.dissoc(old));
+		storage.update(record -> record.assoc(POSTS,rule.entries(record).dissoc(old)));
 		draft.sync();
 		assertNull(live.get(old));
 		assertNotNull(live.get(added));
 		assertNotNull(live.get(concurrent));
 		assertEquals(live.value(),draft.value());
 		// Eviction is local. An explicit later delivery can restore the post.
-		live.mergeAt(original,old);
+		live.mergeAt(original,POSTS,old);
 		assertNotNull(live.get(old));
 	}
 
 	@Test void reconciliationDoesNotRepeatAdmission() {
 		var checks=new AtomicInteger();
-		var live=new Room(new Root<>(),new RoomLattice(rule.roomID(),(actor,key) -> {
+		var live=new Room(new Root<>(),new RoomLattice(rule.genesis(),(actor,key) -> {
 			checks.incrementAndGet();
 			return DIDKeyAuthorizer.CONVEX.safeAuthorises(actor,key);
 		}));
 		var draft=live.fork();
 		var shared=draft.post(alice,"same entry on both sides");
-		live.mergeAt(draft.envelope(shared),shared);
+		live.mergeAt(draft.envelope(shared),POSTS,shared);
 		live.post(bob,"other");
 		draft.post(alice,"own");
 		int before=checks.get();
@@ -208,7 +307,10 @@ class RoomTest {
 		}
 		try (var store=EtchStore.create(file);
 				var host=LatticeHost.open(rule.zero(),store)) {
-			var saved=new Room(host.cursor(),rule);
+			var restored=new RoomLattice((SignedData<?>)host.cursor().get().get(Keywords.GENESIS),
+				DIDKeyAuthorizer.CONVEX::safeAuthorises);
+			assertEquals(rule.roomID(),restored.roomID());
+			var saved=new Room(host.cursor(),restored);
 			var other=replica();
 			other.merge(saved.value());
 			assertEquals(DID.forKey(alice.getAccountKey()),other.get(id).actor());

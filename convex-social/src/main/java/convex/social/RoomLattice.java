@@ -4,54 +4,75 @@ import java.security.SecureRandom;
 import java.util.Objects;
 import java.util.function.BiPredicate;
 
+import convex.core.crypto.AKeyPair;
+import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Blob;
 import convex.core.data.Hash;
 import convex.core.data.Index;
+import convex.core.data.Keyword;
+import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.impl.LongBlob;
 import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.lattice.ALattice;
 import convex.lattice.generic.AUnionLattice;
 import convex.lattice.generic.AValueLattice;
 
 /**
- * One room's union of independently signed posts. Each key binds the author's
- * time and the hash of the complete envelope. Anyone holding two replicas can
+ * A room record with a fixed signed genesis and a union of independently signed posts.
+ * Each post key binds the author's time and the hash of the complete
+ * envelope. Anyone holding two replicas can
  * combine them without signing. The embedding supplies the rule for which
  * keys may speak for which actors in this room.
  */
-public final class RoomLattice extends AUnionLattice<Blob,ACell,Index<Blob,ACell>> {
+public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
+	public static final Keyword POSTS=Keyword.intern("posts");
+	private static final AString CREATION=Strings.intern("convex-social-room-create-v1");
 	private static final AString CONTEXT=Strings.intern("convex-social-room-post-v1");
 	private static final int NONCE_BYTES=16;
+	private static final int ROOM_ID_BYTES=16;
 	private static final SecureRandom RANDOM=new SecureRandom();
-	private static final int ID_BYTES=Long.BYTES+Hash.LENGTH;
+	private static final int POST_ID_BYTES=Long.BYTES+Hash.LENGTH;
 
+	private final SignedData<?> genesis;
 	private final Blob roomID;
 	private final BiPredicate<AString,AccountKey> writers;
+	private final AHashMap<Keyword,ACell> empty;
+	private final Posts posts=new Posts();
 
-	/** A fresh room identifier, independent of names and hosting nodes. */
-	public static Blob newID() {
-		return Blob.createRandom(RANDOM,Hash.LENGTH);
+	/** Create once per conversation. Share the signed result with every replica. */
+	public static SignedData<AVector<ACell>> createGenesis(AKeyPair creator) {
+		return creator.signData(Vectors.create(CREATION,Blob.createRandom(RANDOM,NONCE_BYTES)));
 	}
 
 	/**
-	 * @param roomID A stable 32-byte identifier shared by all replicas
+	 * @param genesis The expected signed creation record. Creation confers no writer rights.
 	 * @param writers Checks actor and signing key against the application's
 	 * immutable authority view. Must be safe for concurrent use and retries.
 	 */
-	public RoomLattice(Blob roomID,BiPredicate<AString,AccountKey> writers) {
-		if (roomID==null || roomID.count()!=Hash.LENGTH) throw new IllegalArgumentException("Expected a 32-byte room ID");
-		this.roomID=roomID;
+	public RoomLattice(SignedData<?> genesis,BiPredicate<AString,AccountKey> writers) {
+		if (genesis==null || genesis.getAccountKey()==null || !(genesis.getValue() instanceof AVector<?> creation)
+				|| creation.count()!=2 || !CREATION.equals(creation.get(0))
+				|| !(creation.get(1) instanceof Blob nonce) || nonce.count()!=NONCE_BYTES || !genesis.checkSignature()) {
+			throw new IllegalArgumentException("Invalid room genesis");
+		}
+		this.genesis=genesis;
+		// The entire signed cell commits to the creator key, creation payload and signature.
+		this.roomID=genesis.getHash().slice(0,ROOM_ID_BYTES);
 		this.writers=Objects.requireNonNull(writers);
+		this.empty=Maps.of(Keywords.GENESIS,genesis,POSTS,Index.none());
 	}
 
+	public SignedData<?> genesis() { return genesis; }
 	public Blob roomID() { return roomID; }
 
 	static Blob postID(long time,SignedData<?> signed) {
@@ -59,17 +80,50 @@ public final class RoomLattice extends AUnionLattice<Blob,ACell,Index<Blob,ACell
 	}
 
 	static boolean validID(ACell id) {
-		return id instanceof Blob b && b.count()==ID_BYTES && b.longAt(0)>=0;
+		return id instanceof Blob b && b.count()==POST_ID_BYTES && b.longAt(0)>=0;
 	}
 
-	@Override public Index<Blob,ACell> zero() { return Index.none(); }
+	@Override public AHashMap<Keyword,ACell> zero() { return empty; }
 
-	@Override public boolean checkForeign(Index<Blob,ACell> value) { return value!=null; }
+	@Override public boolean checkForeign(AHashMap<Keyword,ACell> value) {
+		return value!=null && genesis.equals(value.get(Keywords.GENESIS)) && value.get(POSTS) instanceof Index<?,?>;
+	}
+
+	/** A local cursor cannot silently change rooms, even when both have no posts. */
+	Index<Blob,ACell> entries(AHashMap<Keyword,ACell> record) {
+		if (record==null) return Index.none();
+		if (!checkForeign(record)) throw new IllegalStateException("Invalid or mismatched room record");
+		return RT.ensureIndex(record.get(POSTS));
+	}
+
+	@Override public AHashMap<Keyword,ACell> merge(AHashMap<Keyword,ACell> own,AHashMap<Keyword,ACell> other) {
+		if (!checkForeign(other)) return own;
+		var held=entries(own);
+		Index<Blob,ACell> incoming=RT.ensureIndex(other.get(POSTS));
+		var merged=posts.merge(held,incoming);
+		// A rejected page or single post must not initialise an absent room.
+		if (own==null && !incoming.isEmpty() && merged.isEmpty()) return null;
+		return (own==null?empty:own).assoc(POSTS,merged);
+	}
 
 	@SuppressWarnings("unchecked")
 	@Override public <T extends ACell> ALattice<T> path(ACell key) {
+		return POSTS.equals(key)?(ALattice<T>)posts:null;
+	}
+
+	private final class Posts extends AUnionLattice<Blob,ACell,Index<Blob,ACell>> {
+		@Override public Index<Blob,ACell> zero() { return Index.none(); }
+		@Override public boolean checkForeign(Index<Blob,ACell> value) { return value!=null; }
+
+		@SuppressWarnings("unchecked")
+		@Override public <T extends ACell> ALattice<T> path(ACell key) {
+			return (ALattice<T>)postRule(key);
+		}
+	}
+
+	AValueLattice<ACell> postRule(ACell key) {
 		if (!validID(key)) return null;
-		return (ALattice<T>)new AValueLattice<ACell>() {
+		return new AValueLattice<>() {
 			@Override public ACell zero() { return null; }
 
 			@Override public boolean checkForeign(ACell value) {

@@ -12,7 +12,7 @@ import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
-import convex.core.data.Blob;
+import convex.core.data.AHashMap;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.store.MemoryStore;
@@ -30,13 +30,13 @@ class P2PRoomTest {
 	private final AKeyPair agent=AKeyPair.generate();
 	private final AKeyPair hostKey=AKeyPair.generate();
 	private final AKeyPair leafKey=AKeyPair.generate();
-	private final RoomLattice rule=new RoomLattice(RoomLattice.newID(),(actor,key) ->
+	private final RoomLattice rule=new RoomLattice(RoomLattice.createGenesis(alice),(actor,key) ->
 		(key.equals(alice.getAccountKey()) || key.equals(agent.getAccountKey()))
 			&& DIDKeyAuthorizer.CONVEX.safeAuthorises(actor,key));
 
 	private Room publicRoom(P2PNode node) {
 		var apps=new Regions(node.getCursor()).<Index<Keyword,ACell>,Regions>view(Keywords.APP,Regions::new);
-		return apps.<Index<Blob,ACell>,Room>view(APP,cursor -> new Room(cursor,rule));
+		return apps.<AHashMap<Keyword,ACell>,Room>view(APP,cursor -> new Room(cursor,rule));
 	}
 
 	@Test void lateJoinAndLiveReplyOverPropagationGroup() throws Exception {
@@ -70,8 +70,8 @@ class P2PRoomTest {
 			var host=P2PNode.create(a,NodeConfig.localNetwork(),hostKey,P2PLattice.ROOT).serveAllInbound();
 			var leaf=P2PNode.create(b,NodeConfig.port(-1),leafKey,P2PLattice.ROOT);
 			try (var ah=host.getNodeServer().getHost(); var bh=leaf.getNodeServer().getHost(); host; leaf) {
-				Room left=new Room(new Root<>(),rule);
-				Room right=new Room(new Root<>(),rule);
+				Room left=new Room(new Root<>(),rule,() -> 20);
+				Room right=new Room(new Root<>(),rule,() -> 10);
 				var first=left.post(alice,"a".repeat(9000));
 				var second=right.post(agent,"working offline");
 				var toHost=new CompletableFuture<ACell>();
@@ -88,10 +88,12 @@ class P2PRoomTest {
 				host.whenInboundConnectionUpgraded(leafKey.getAccountKey()).get(5,TimeUnit.SECONDS);
 				assertTrue(host.sendPrivateMessage(leafKey.getAccountKey(),left.entriesBefore(null,1)));
 				assertTrue(leaf.sendPrivateMessage(hostKey.getAccountKey(),right.entriesBefore(null,1)));
-				left.merge(toHost.get(5,TimeUnit.SECONDS));
-				right.merge(toLeaf.get(5,TimeUnit.SECONDS));
+				left.mergeAt(toHost.get(5,TimeUnit.SECONDS),RoomLattice.POSTS);
+				right.mergeAt(toLeaf.get(5,TimeUnit.SECONDS),RoomLattice.POSTS);
 				assertEquals(2,left.count());
 				assertEquals(left.value(),right.value());
+				assertEquals(second,left.entriesBefore(null,2).entryAt(0).getKey());
+				assertEquals(first,right.history(null,1).getFirst().id());
 				assertEquals(alice.getAccountKey(),right.get(first).signer());
 				assertEquals(agent.getAccountKey(),left.get(second).signer());
 				assertNull(ah.value().get(Keywords.APP));

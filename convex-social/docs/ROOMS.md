@@ -8,15 +8,17 @@ network connection or dependency on a user's public feed.
 
 ## Start offline
 
-Choose a stable 32-byte room ID once. Save it with the application's room
-configuration and use the same ID and writer rule at each replica. Use a
-new ID if a name is reused for a new conversation.
+Create the signed genesis once. Save it with the application's room
+configuration and share it with replicas along with the agreed writer rule.
+Opening a view writes nothing. Call `initialise()` to store an empty room,
+or let the first post create the record.
 
 ```java
 var alice = AKeyPair.generate();
 var agent = AKeyPair.generate();
 var allowed = Set.of(alice.getAccountKey(), agent.getAccountKey());
-var rule = new RoomLattice(RoomLattice.newID(), (actor, key) ->
+var genesis = RoomLattice.createGenesis(alice);
+var rule = new RoomLattice(genesis, (actor, key) ->
     allowed.contains(key) && DIDKeyAuthorizer.CONVEX.safeAuthorises(actor, key));
 
 var left = new Room(new Root<>(), rule);
@@ -25,9 +27,38 @@ Blob question = left.post(alice, "Ready?");
 right.merge(left.value());
 Blob answer = right.post(DID.forKey(agent.getAccountKey()),
     agent::signData, "Ready.", question);
-left.mergeAt(right.envelope(answer), answer);
+left.mergeAt(right.envelope(answer), RoomLattice.POSTS, answer);
 assert left.value().equals(right.value());
 ```
+
+## Room identity
+
+The lattice value has two fields.
+
+```clojure
+{:genesis <creator-signed ["convex-social-room-create-v1" nonce]>
+ :posts   <Index from post ID to signed post>}
+```
+
+`RoomLattice` verifies the creation signature and pins that exact genesis.
+`roomID()` returns the first 16 bytes of the signed cell's Convex hash.
+This covers the creator key, payload and signature, and stays constant
+as the post index grows.
+Each author signs this ID as part of the post. Reusing the random 16-byte
+creation nonce with another creator key produces a different ID. Moving a
+post to that room requires the author to sign again.
+
+Copying the entire genesis creates a replica of the same conversation.
+A venue should pin the expected genesis when accepting an invitation and
+recognise the same room under different local names. Anyone can copy or
+quote the text. The signature establishes where the author posted it.
+Creation alone grants no posting or moderation rights.
+
+The earlier development format stored a bare post index with a 32-byte
+room ID in each post. Those posts need new signatures to enter a room
+with a signed genesis.
+
+## Writers
 
 The writer rule checks **who may sign for the stated actor**. The example
 uses two self-certifying DIDs. A venue can also supply an authenticated
@@ -43,15 +74,21 @@ The component has no membership or revocation protocol.
 
 ## Reading and merging
 
+The room record holds an ordered `Index` under `:posts`. Its keys sort
+first by the author's epoch millisecond (eight bytes, big-endian), then
+by the hash of the signed envelope. Replicas with the same posts agree
+on their order even when posts arrive late or share a timestamp. This
+order reflects authors' clocks and can put a reply before its parent.
+
 * `post` returns a stable ID. `get(id)` and `envelope(id)` return null for a
-  missing post. A reply can arrive before its parent. Author time is a claim
-  and carries no ordering authority over other writers.
+  missing post. A reply can arrive before its parent.
 * `history(null, 20)` returns the latest posts first. Continue with the last
   post's ID as the exclusive bound. Page a `snapshot()` for a fixed history.
   `entriesBefore(before, limit)` selects the same entries as a mergeable
   Index in ascending key order. The lowest key continues towards older posts.
-* `merge` accepts a replica or a page. `mergeAt(envelope, id)` accepts one
-  entry. Both check the original signature, room, actor, content and ID.
+* `merge` accepts a complete room record. Use `mergeAt(page, RoomLattice.POSTS)`
+  for a page and `mergeAt(envelope, RoomLattice.POSTS, id)` for one entry.
+  All three check the original signature, room, actor, content and ID.
   Replaying an envelope is harmless. Calling `post` again creates another
   message, even for identical text at the same instant. Retry delivery with
   the original envelope.
@@ -63,9 +100,8 @@ The component has no membership or revocation protocol.
 
 Each entry carries one signed statement scoped to the room and format.
 Text must be nonblank and at most 32 KiB in UTF-8. Actor identifiers must
-be nonblank and at most 1,024 bytes. The post ID combines the author's
-millisecond timestamp with the hash of the complete signed envelope.
-The signed statement includes a fresh nonce. The union of valid entries
+be nonblank and at most 1,024 bytes. Each signed statement includes a
+fresh 16-byte post nonce. The union of valid entries
 preserves concurrent posts without requiring any replica to sign the result.
 
 Use a fresh cursor or one holding previously admitted state for this room.
@@ -92,7 +128,7 @@ var app = Keyword.intern("room-example");
 var root = P2PLattice.ROOT.addLattice(Keywords.APP, KeyedLattice.create(app, rule));
 var node = P2PNode.create(store, config, nodeKey, root);
 var apps = new Regions(node.getCursor()).<Index<Keyword,ACell>,Regions>view(Keywords.APP, Regions::new);
-var room = apps.<Index<Blob,ACell>,Room>view(app, cursor -> new Room(cursor, rule));
+var room = apps.<AHashMap<Keyword,ACell>,Room>view(app, cursor -> new Room(cursor, rule));
 ```
 
 The application chooses its inbound policy and peers. For initial history,
@@ -102,10 +138,10 @@ with `node.getNodeServer().getHost().sync()`. Use separate
 audiences. Every peer allowed to replicate the value can read its contents.
 
 **Point messages.** Keep the room on a separate cursor. The application can
-send a signed page with `node.sendPrivateMessage(destination, page)`. Check
+send a page of signed entries with `node.sendPrivateMessage(destination, page)`. Check
 the sender, destination, encryption status and intended room before passing
-the page to `room.merge`. Protecting delivery to a node still lets that
-node read the whole page. Only a forwarding relay is excluded from the
+the page to `room.mergeAt(page, RoomLattice.POSTS)`. Protecting delivery
+to a node still lets that node read the whole page. Only a forwarding relay is excluded from the
 plaintext. Size pages for the [encoded message limit](../../convex-p2p/docs/POINTS_OF_PRESENCE.md#bounds-and-trust).
 The application handles catch-up, retries and acknowledgements.
 
