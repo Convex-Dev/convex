@@ -3,10 +3,11 @@
 [![Maven Central](https://img.shields.io/maven-central/v/world.convex/convex-social.svg?label=Maven%20Central)](https://search.maven.org/search?q=world.convex)
 [![javadoc](https://javadoc.io/badge2/world.convex/convex-social/javadoc.svg)](https://javadoc.io/doc/world.convex/convex-social)
 
-A lattice-based, peer-to-peer social network built on Convex. The module currently
-provides DID-owned feed and follow state plus timeline construction primitives.
-`P2PNode` wires direct-follow replication, DID signer validation and selective
-retention around this application lattice.
+A lattice-based, peer-to-peer social network built on Convex. The module
+provides DID-owned feeds, follows and timelines, plus independent
+[shared rooms](docs/ROOMS.md) for people and agents. `P2PNode` wires
+direct-follow replication for public social state. Applications choose
+where to store each room and how to share it.
 
 > **Identity model:** canonical DIDs identify owners, follows, replies and timelines;
 > signing keys are authorised separately through standard Convex auth. The social value
@@ -47,6 +48,7 @@ explicit aggregation. Counts and predicates use zero/false for missing data.
 See [Reading domain state](docs/SOCIAL_DESIGN.md#reading-domain-state).
 
 - Owner-signed feeds — only a key authorised for the owner can post
+- Shared rooms with signed posts and replies, offline merge and local watches
 - Signed follow/unfollow records with per-target LWW merge
 - Timeline helper for merging selected feeds by timestamp
 - Owner-scoped pull primitives through the P2P node substrate
@@ -131,9 +133,9 @@ cursor to `Social.connect(cursor, authoriser, signer, clock)`. The no-policy
 
 ### Node integration
 
-Convex Social is an **application layered on P2P infrastructure**. It supplies one
-lattice region, `:social`; discovering peers, advertising node identity and moving values
-between nodes are convex-p2p's job, not its own.
+The public social graph uses the `:social` region. Rooms have no default
+network location. Applications can [compose a room](docs/ROOMS.md#sharing-a-room)
+with a propagation group or exchange its entries through P2P point messages.
 
 There is no separate "social node" to run. `convex-p2p` is a rollup package that bundles
 this region along with the P2P infrastructure and the node server, so its `P2PNode` is
@@ -188,9 +190,8 @@ key updates existing views without replacing the DID.
 
 See [docs/SOCIAL_DESIGN.md](docs/SOCIAL_DESIGN.md) for the full lattice architecture and
 [docs/FOLLOWING.md](docs/FOLLOWING.md) for the following encoding and merge rules.
-The [shared rooms proposal](docs/proposals/ROOMS.md) reviews the current P2P
-integration and describes how people and agents could collaborate across nodes.
-Rooms are still under discussion.
+See [Rooms](docs/ROOMS.md) for the room API and the
+[venue integration proposal](docs/proposals/ROOMS.md) for future work.
 
 ## License
 

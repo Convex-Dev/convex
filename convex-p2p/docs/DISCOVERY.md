@@ -485,6 +485,12 @@ Keep references out of `[:p2p :nodes]` to avoid feeding automatic discovery.
 
 ## Sending a message
 
+For a conversation that survives a disconnect, see
+[sharing a room](../../convex-social/docs/ROOMS.md#sharing-a-room).
+[P2PRoomTest](../src/test/java/convex/p2p/P2PRoomTest.java) uses the same
+Social component with a propagation group and with application-handled
+point messages.
+
 Relay selection uses the validated node records currently held by the
 application, including changes from an explicit `NodeServer.pullPath` or
 `mergeAt`. A caller can use updated routing hints without waiting for

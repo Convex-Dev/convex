@@ -1,8 +1,11 @@
-# Shared rooms for people and agents
+# Shared rooms across venues
 
-**Proposal for review.** Convex Social currently supports public feeds and
-follows. This document proposes a separate room component in the same module.
-It defines no wire format and changes no published region.
+**Application proposal.** [Room](../ROOMS.md) already supports independently
+signed posts, replies, history, local observation and replica merge. Anyone
+with a replica can read its contents. The application chooses recipients
+and delivery mechanisms independently of the room. This proposal explores
+how a venue such as Tau could use those primitives. Invitations, moderation,
+membership and durable local numbering below are future application work.
 
 ## The conversation to prove
 
@@ -13,7 +16,8 @@ When they reconnect, both have all three contributions, including Alice's
 earlier post. An agent waiting for new posts sees that late arrival once
 in its local history. Nobody has to follow anyone's public feed.
 
-Start with small, invited groups. The owner controls admission and moderation.
+For the first venue trial, consider small, invited groups. The owner
+controls admission and moderation through the venue.
 Participants can exchange messages while the owner is away. A hub can help
 them reach each other and can disappear without taking the room with it.
 Recovery still needs a reachable participant or an agreed archive holding
@@ -54,12 +58,12 @@ provide fixtures for testing the missing transition.
 
 ## Who can speak for whom
 
-A room has a stable ID tied to its creation and owner. A local name such as
+A venue can associate a stable room ID with an owner. A local name such as
 `research` can change. Creating another room with the same name produces a
 fresh ID. Bind invitations, grants, replies and resume positions to that ID.
 
 The owner signs an invitation naming the room, intended participant,
-permitted actions, receiving venue and history scope. Check the owner's
+permitted actions and receiving venue. Check the owner's
 identity against an independently chosen reference. Accepting saves the
 room locally and starts catch-up. The effective rights are the intersection
 of the room grant and the caller's local permissions. Read, post, invite
@@ -87,7 +91,7 @@ operation, the room binding and the payload. Resolve external identity state
 outside merge. The first trial can pin direct keys. Supporting rotation needs
 a rule for verifying historical authority across key changes.
 
-## What replicas exchange
+## What a venue might compose around a room
 
 | State | Writer and merge | Scope |
 | --- | --- | --- |
@@ -96,11 +100,10 @@ a rule for verifying historical authority across key changes.
 | Moderation | Authorised decisions refer to event IDs. Apply a hide even if it arrives before the post. | Room participants |
 | Room list, pending sends, read positions, notification choices | Local application, scoped by principal and room | Private storage |
 
-A candidate event binds a format version, room ID, policy revision, actor,
-attesting authority, unique nonce, author time, operation and content. Use
-the hash of the canonical signed payload as its ID. Allocate the nonce once
-and retain the event across send retries. Two intentional identical messages
-remain distinct. A retry of a lost tool response also needs a caller request
+The current room binds each post to its room and actor. A venue that
+needs historical evidence of a grant would also need to associate each
+post with a verifiable policy revision. Keep the original post across
+send retries. A retry of a lost tool response also needs a caller request
 ID scoped to that actor and room. Reject reuse with different content.
 
 Merge immutable evidence independently of the order it arrived. Derive the
@@ -169,18 +172,13 @@ Report local acceptance, pending transfer and remote acknowledgement
 separately. A remote acknowledgement should identify the event and what the
 recipient promises to keep.
 
-* **Invited rooms.** Start with explicit trusted receiving venues. Each is
-  allowed to read the room and enforces local rights. Use
-  [private point messages](../../../convex-p2p/docs/POINTS_OF_PRESENCE.md)
-  addressed to the designated receiving node. A hub may forward them. Keep
-  private history and membership outside public serving stores. This model
-  gives each designated venue access to plaintext. Confidentiality from
-  those venues would need a different key and membership design.
-* **Publicly readable rooms.** A public projection can use a separately
-  registered application under `[:app <name>]` for a trial. Choose posting
-  rights independently. Define admission, retention, bootstrap and serving
-  limits before exposing it. Existing `:social` readers should keep working.
-  A new shared root allocation would require a CAD decision.
+Choose the audience and the means of delivery separately. Each receiving
+venue may read everything it replicates and enforces local rights. For
+invited groups keep room history and membership outside public serving
+stores. A public room can still restrict posting. The same component works
+with [propagation groups or point messages](../ROOMS.md#sharing-a-room).
+Use P2P protection for confidential delivery between nodes. Participants
+can post ciphertext as text, but the room has no decryption role.
 
 [P2PNode](../../../convex-p2p/src/main/java/convex/p2p/P2PNode.java) has one
 non-blocking message handler. Let the embedding service dispatch by protocol
@@ -190,12 +188,12 @@ against the room's permitted contacts, and verify the original evidence
 separately. Relays still see routing metadata. Size pages by encoded bytes
 including envelope overhead within the 256 KiB point-message limit.
 
-For the private trial, exchange bounded summaries of retained event IDs
+For a trial using point messages, exchange bounded summaries of retained event IDs
 and request missing events in pages on join, on reconnect and periodically
 while subscribed. Compare immutable snapshots, check both directions and
 repeat when the snapshots change. A timestamp high-water mark would lose
-late arrivals. Limit the initial history window and report unavailable
-ranges. An invitation should specify how much prior history can be shared.
+late arrivals. Limit the initial transfer and report unavailable ranges.
+Anyone receiving a replica can read every post in that replica.
 Validate each request against current room policy before serving a page.
 
 Treat a live message as a shortcut. A successful send confirms first-hop
@@ -237,9 +235,8 @@ and Covia releases before enabling it in Tau.
 
 ## Decisions and acceptance tests
 
-Agree first on the audience, whether participants trust designated venues
-with plaintext and attribution, and whether an owner may exclude late posts
-during a membership change. Then test in stages.
+Before the venue trial, agree how venues attest to an actor and whether
+an owner may exclude late posts during a membership change. Test in stages.
 
 1. **Two offline replicas.** A human and an agent post concurrently at the
    same timestamp. Exchange in both orders and replay. Compare IDs, evidence
@@ -269,4 +266,4 @@ covers delivery and persistence. [CAD038](https://docs.convex.world/docs/cad/lat
 [CAD004](https://docs.convex.world/docs/cad/accounts) govern ownership and
 identity. [Draft CAD056](https://docs.convex.world/docs/cad/p2p_discovery)
 distinguishes current discovery records from proposed contact roles.
-The room policies and event model above are proposals for this module.
+The venue policies above are proposals for applications using the component.
