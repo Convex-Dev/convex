@@ -1,9 +1,11 @@
 package convex.core.data;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.ListIterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.IntFunction;
 import java.util.function.Predicate;
@@ -49,13 +51,96 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 	/** Builds a tree, rejecting source keys that compare equal. */
 	public static <K extends ACell,V extends ACell> BTree<K,V> create(
 			Map<? extends K,? extends V> source, Comparator<? super K> comparator) {
-		BTree<K,V> tree=BTree.empty(comparator);
-		for (var e:source.entrySet()) {
-			BTree<K,V> next=tree.assoc(e.getKey(),e.getValue());
-			if (next.count()==tree.count()) throw new IllegalArgumentException("Duplicate key under index comparator");
-			tree=next;
+		var entries=new ArrayList<>(source.entrySet());
+		entries.sort((a,b)->comparator.compare(a.getKey(),b.getKey()));
+		return fromSorted(entries,comparator);
+	}
+
+	/**
+	 * Pack a single traversal of strictly increasing entries in linear time.
+	 * Only the right edge is buffered. Reject duplicate or out-of-order keys.
+	 */
+	public static <K extends ACell,V extends ACell> BTree<K,V> fromSorted(
+			Iterable<? extends Map.Entry<? extends K,? extends V>> entries,Comparator<? super K> comparator) {
+		var builder=new Builder<K,V>(comparator);
+		for (var entry:entries) builder.add(entry);
+		return builder.build();
+	}
+
+	/** Single-use receiver for sorted entries, including entries from a difference visitor. */
+	public static final class Builder<K extends ACell,V extends ACell> {
+		private final Comparator<? super K> order;
+		private Level leaves=new Level(0);
+		private K previous;
+
+		public Builder(Comparator<? super K> comparator) {
+			order=Objects.requireNonNull(comparator);
 		}
-		return tree;
+
+		/** Add an entry strictly after the previous key. Preserve native references. */
+		public void add(Map.Entry<? extends K,? extends V> entry) {
+			if (leaves==null) throw new IllegalStateException("Builder already finished");
+			K key=entry.getKey();
+			if (leaves.size==0 ? order.compare(key,key)!=0 : order.compare(previous,key)>=0) {
+				throw new IllegalArgumentException("Expected strictly increasing keys");
+			}
+			leaves.add(entry instanceof MapEntry<?,?> pair ? pair : MapEntry.create(key,entry.getValue()));
+			previous=key;
+		}
+
+		/** Finish the last nodes and release the builder's references. */
+		public BTree<K,V> build() {
+			if (leaves==null) throw new IllegalStateException("Builder already finished");
+			var result=leaves.finish();
+			leaves=null;
+			previous=null;
+			return new BTree<>(result,order);
+		}
+	}
+
+	// Delay flushing a full node until a valid sibling is guaranteed. The
+	// final two nodes can then share a short tail without revisiting a child.
+	private static final class Level {
+		private final int height;
+		@SuppressWarnings("unchecked")
+		private final AVector<ACell>[] items=(AVector<ACell>[])new AVector<?>[MAX+MIN];
+		private int size;
+		private Level parent;
+
+		Level(int height) { this.height=height; }
+
+		void add(AVector<ACell> item) {
+			items[size++]=item;
+			if (size==items.length) flush(MAX);
+		}
+
+		private AVector<ACell> pack(int n) {
+			var children=column(n,i->items[i].getRef());
+			if (height==0) return children;
+			var keys=column(n,i->part(items[i],0).getElementRef(0));
+			long total=0;
+			ACell[] ends=new ACell[n];
+			for (int i=0;i<n;i++) {
+				total=Math.addExact(total,count(items[i]));
+				ends[i]=CVMLong.create(total);
+			}
+			return Vectors.create(keys,Vectors.create(ends),children,CVMLong.create(height));
+		}
+
+		private void flush(int n) {
+			if (parent==null) parent=new Level(height+1);
+			parent.add(pack(n));
+			size-=n;
+			System.arraycopy(items,n,items,0,size);
+		}
+
+		AVector<ACell> finish() {
+			if (size>MAX) flush(size/2);
+			var node=pack(size);
+			if (parent==null) return node;
+			parent.add(node);
+			return parent.finish();
+		}
 	}
 
 	/**
@@ -538,6 +623,20 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 			return redistribute(node,at,2,pair,width(pair)/2);
 		}
 		return replace(node,i,1,after,null);
+	}
+
+	/**
+	 * Join disjoint, already ordered runs by rebuilding only their boundary.
+	 * Both trees must use the same ordering. The second run must start after
+	 * every key in this one.
+	 */
+	public BTree<K,V> concat(BTree<K,V> next) {
+		if (next.root.isEmpty()) return this;
+		if (root.isEmpty()) return new BTree<>(next.root,comparator());
+		if (comparator().compare(entryAt(count()-1).getKey(),next.entryAt(0).getKey())>=0) {
+			throw new IllegalArgumentException("Overlapping or unordered runs");
+		}
+		return new BTree<>(concatenate(root,next.root),comparator());
 	}
 
 	@Override

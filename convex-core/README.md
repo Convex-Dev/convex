@@ -157,6 +157,25 @@ and replaces its value. `getEntry` distinguishes a stored nil from a missing
 key. `seek` returns the insertion position for a missing key, including
 `count()` beyond the last key. Slices use an exclusive end.
 
+Use `BTree.fromSorted(entries, order)` to load entries in one pass with
+linear work and a buffer proportional to the height of the tree. Each
+entry must follow the previous one strictly under the supplied comparator.
+`BTree.create(map, order)` sorts before packing. For a stream of callbacks
+use a single-use builder. For example, a difference from empty supplies
+every entry of the later tree in its original key order.
+
+```java
+var packed = new BTree.Builder<CVMLong,AString>(order);
+var empty = BTree.<CVMLong,AString>empty(order);
+empty.visitDifferences(edited, (oldEntry, newEntry) -> packed.add(newEntry));
+var copy = packed.build();
+```
+
+For an ordinary copy, reuse the immutable tree. Repacking can change its
+shape while preserving all entries. Join adjacent runs with `left.concat(right)`
+when both use the same comparator and the last left key strictly precedes
+the first right key. The join reuses subtrees away from the boundary.
+
 For a table scan, use a Java enhanced `for` loop over the tree or call
 `tree.forEach(start, end, visitor)` for a half-open range of positions.
 For a resumable scan, capture a tree once and keep its read-only

@@ -49,6 +49,58 @@ class BTreeTest {
 		assertEquals(0,i);
 	}
 
+	@Test void packSinglePassAtOccupancyAndHeightBoundaries() throws Exception {
+		for (int n:new int[]{0,1,2,7,8,15,16,17,23,24,31,32,33,255,256,257,263,264,4096,4097,65537}) {
+			int[] comparisons={0};
+			var calls=new java.util.concurrent.atomic.AtomicInteger();
+			Iterable<MapEntry<CVMLong,CVMLong>> entries=()->{
+				assertEquals(1,calls.incrementAndGet());
+				return java.util.stream.IntStream.range(0,n)
+						.mapToObj(i->MapEntry.create(key(i),i%7==0 ? null : key(2*i))).iterator();
+			};
+			var tree=BTree.fromSorted(entries,(a,b)->{ comparisons[0]++; return ASC.compare(a,b); });
+			assertEquals(n,comparisons[0]);
+			tree.validate();
+			assertEquals(n,tree.count());
+			if (n>0) assertEquals(key(n-1),tree.entryAt(n-1).getKey());
+			assertEquals(n,tree.seek(key(n)));
+			tree.assoc(key(-1),null).dissoc(key(n/2)).validate();
+			if (n==257) {
+				var data=Format.encodeMultiCell(tree.getData(),true);
+				var reopened=BTree.<CVMLong,CVMLong>wrap((AVector<?>)CVMEncoder.INSTANCE.decodeMultiCell(data),ASC);
+				reopened.validate();
+				tree.visitDifferences(reopened,(a,b)->fail());
+			}
+		}
+	}
+
+	@Test void concatenationHandlesShortRootsAndRejectsOverlap() throws Exception {
+		var original=build(5000);
+		for (int split:new int[]{0,1,7,16,17,201,2500,4999,5000}) {
+			var run=original.slice(0,split).concat(original.slice(split,5000));
+			run.validate();
+			original.visitDifferences(run,(a,b)->fail());
+		}
+		assertThrows(IllegalArgumentException.class,()->original.concat(original.slice(4999,5000)));
+	}
+
+	@Test void sortedBuilderChecksOrderAndAcceptsDifferenceStream() throws Exception {
+		var order=Comparator.nullsFirst(ASC.reversed());
+		var builder=new BTree.Builder<CVMLong,CVMLong>(order);
+		builder.add(MapEntry.create(null,key(0)));
+		builder.add(MapEntry.create(key(3),null));
+		assertThrows(IllegalArgumentException.class,()->builder.add(MapEntry.create(key(3),key(4))));
+		assertThrows(IllegalArgumentException.class,()->builder.add(MapEntry.create(key(4),key(5))));
+		builder.build().validate();
+		assertThrows(IllegalStateException.class,builder::build);
+		var source=build(1000);
+		var copy=new BTree.Builder<CVMLong,CVMLong>(ASC);
+		build(0).visitDifferences(source,(a,b)->copy.add(b));
+		var packed=copy.build();
+		packed.validate();
+		source.visitDifferences(packed,(a,b)->fail());
+	}
+
 	@Test void mixedUpdatesAgainstSortedMap() throws InvalidDataException {
 		for (var order:Arrays.asList(ASC,ASC.reversed())) {
 			var ref=new TreeMap<CVMLong,CVMLong>(order);
