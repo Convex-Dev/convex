@@ -72,6 +72,20 @@ public class SLIP10Test {
 	}
 	
 	@Test 
+	public void testSLIP10VectorPaths() {
+		// The same SLIP-10 spec vectors, by path string as the spec writes them, and without apostrophes
+		Blob seed1=Blob.fromHex("000102030405060708090a0b0c0d0e0f");
+		String key1="8f94d394a8e8fd6b1bc2f3f49f5c47e385281d5c17e65324b0f62483e37e8793";
+		assertEquals(key1,SLIP10.deriveKeyPair(seed1,"m/0'/1'/2'/2'/1000000000'").getSeed().toHexString());
+		assertEquals(key1,SLIP10.deriveKeyPair(seed1,"m/0/1/2/2/1000000000").getSeed().toHexString());
+		
+		Blob seed2=Blob.fromHex("fffcf9f6f3f0edeae7e4e1dedbd8d5d2cfccc9c6c3c0bdbab7b4b1aeaba8a5a29f9c999693908d8a8784817e7b7875726f6c696663605d5a5754514e4b484542");
+		String key2="551d333177df541ad876a60ea71f00447931c0a9da16f227c11ea080d7391b8d";
+		assertEquals(key2,SLIP10.deriveKeyPair(seed2,"m/0'/2147483647'/1'/2147483646'/2'").getSeed().toHexString());
+		assertEquals(key2,SLIP10.deriveKeyPair(seed2,"m/0/2147483647/1/2147483646/2").getSeed().toHexString());
+	}
+	
+	@Test 
 	public void testCAD25 () {
 		String seedPhrase="hold round save brand meat deposit armed idea taste reunion silent pair estate ladder copper";
 		Blob bipSeed=BIP39.getSeed(seedPhrase, "test");

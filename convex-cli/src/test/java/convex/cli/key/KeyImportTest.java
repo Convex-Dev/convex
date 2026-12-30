@@ -1,6 +1,7 @@
 package convex.cli.key;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -125,6 +126,25 @@ public class KeyImportTest {
 			"--passphrase", "");
 		generated.assertExitCode(ExitCodes.USAGE);
 		assertTrue(!mnemonic.exists());
+	}
+
+	@Test
+	public void testDerivationPathSpelling() {
+		String plain=importWithPath("m/44/864/0/0/0");
+		assertEquals(plain,importWithPath("m/44'/864'/0'/0'/0'"));
+		assertNotEquals(plain,importWithPath("m"));
+	}
+
+	private static String importWithPath(String path) {
+		CLTester tester=CLTester.run("key","import","-n","--type","bip39",
+			"--storepass", new String(KEYSTORE_PASSWORD),
+			"--keystore", KEYSTORE_FILENAME,
+			"--keypass",KEY_PASSWORD,
+			"--path",path,
+			"--text", "elder mail trick garage hour enjoy attack fringe problem motion poem security caught false penalty",
+			"--passphrase", "");
+		tester.assertExitCode(ExitCodes.SUCCESS);
+		return tester.getOutput().trim();
 	}
 
 	@Test
