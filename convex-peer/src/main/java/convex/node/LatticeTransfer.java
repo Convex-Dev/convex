@@ -125,9 +125,37 @@ public final class LatticeTransfer {
 		HashSet<Hash> missing = new HashSet<>();
 		Ref.get(receivedValue).findMissing(missing, 1);
 		if (!missing.isEmpty()) {
+			// An embedded top cell is held by no store on its own: acquire what is
+			// missing below it instead of the value by its hash
+			if (receivedValue.isEmbedded()) return acquireBranches(peer,store,receivedValue);
 			return peer.<ACell>acquire(Hash.get(receivedValue), store)
 				.orTimeout(PULL_ACQUIRE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
 		}
+		return persistReply(store,receivedValue);
+	}
+
+	/** Most branches acquired at once while completing a reply whose top cell is embedded. */
+	private static final int MAX_BRANCH_ACQUIRES=64;
+
+	/**
+	 * Completes a partial reply whose top cell is embedded: acquires the missing
+	 * branches beneath it, each with its whole tree, until none is missing, then
+	 * persists the value.
+	 */
+	private static CompletableFuture<ACell> acquireBranches(Convex peer,AStore store,ACell value) {
+		HashSet<Hash> missing=new HashSet<>();
+		Ref.get(value).findMissing(missing,MAX_BRANCH_ACQUIRES);
+		if (missing.isEmpty()) return persistReply(store,value);
+		CompletableFuture<?>[] acquires=new CompletableFuture<?>[missing.size()];
+		int i=0;
+		for (Hash h : missing) acquires[i++]=peer.acquire(h,store);
+		return CompletableFuture.allOf(acquires)
+			.orTimeout(PULL_ACQUIRE_TIMEOUT_MS,TimeUnit.MILLISECONDS)
+			.thenComposeAsync(done -> acquireBranches(peer,store,value),ThreadUtils.getVirtualExecutor());
+	}
+
+	/** Persists a complete reply's value in this node's store. */
+	private static CompletableFuture<ACell> persistReply(AStore store,ACell receivedValue) {
 		try {
 			// Not announced: the value has not been through this node's merge, and
 			// announcing it would mark its cells as already shared, leaving them out of
