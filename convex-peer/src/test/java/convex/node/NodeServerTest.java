@@ -2941,6 +2941,39 @@ public class NodeServerTest {
 	}
 
 	/**
+	 * A value too large for one reply whose top cell is embedded: the root-only reply
+	 * carries a cell no store holds on its own, so the puller cannot acquire the value
+	 * by its hash and acquires what is missing below it instead.
+	 */
+	@Test
+	public void testPullPathLargeValueWithEmbeddedTopAcquiresItsBranches() throws Exception {
+		Keyword region=Keyword.create("region");
+		KeyedLattice lattice=KeyedLattice.create(region,SetLattice.create());
+		ASet<ACell> inner=branchySet(6); // ~24 KB: beyond both single-message limits
+		ASet<ACell> expected=Sets.of(inner);
+		assertTrue(expected.isEmbedded(),"the top cell is embedded");
+
+		try (NodeServer<Index<Keyword,ACell>> source=new TestNode<>(lattice,new MemoryStore());
+				NodeServer<Index<Keyword,ACell>> target=new TestNode<>(lattice,new MemoryStore())) {
+			LatticePropagator sourcePropagator=new LatticePropagator(source.getStore(),smallReplyLimits());
+			source.addPropagator(sourcePropagator);
+			selectInboundPropagator(source,connection -> sourcePropagator);
+			propagator(target);
+			source.launch();
+			target.launch();
+			source.mergeAt(expected,region);
+			syncAndAwaitPropagator(source);
+
+			try (ConvexRemote peer=ConvexRemote.connect(address(source))) {
+				assertEquals(expected,target.pullPath(peer,region).get(5,TimeUnit.SECONDS));
+				for (ACell branch : inner) {
+					assertNotNull(target.getStore().refForHash(branch.getHash()),"branch acquired into target store");
+				}
+			}
+		}
+	}
+
+	/**
 	 * A trusted connection asking for a value beyond one message but within the delta
 	 * budget receives DATA chunks ahead of the root, as a broadcast would, staged into
 	 * the puller's store by its manager-owned peer client; a value beyond the budget
