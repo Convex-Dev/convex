@@ -161,7 +161,7 @@ class RoomsTest {
 		assertSame(held,one.value());
 	}
 
-	@Test void oldPrivateRecordsRetainTheirGrantsOnUpgrade() {
+	@Test void oldPrivateRecordsRetainDirectGrantsWithoutPromotingAttestations() {
 		var manager=rooms.create(alice,"Legacy");
 		var peer=relay.getAccountKey();
 		var actor=Strings.create("research-agent");
@@ -177,14 +177,13 @@ class RoomsTest {
 		assertTrue(legacy.acceptsFrom(peer));
 		assertTrue(legacy.sharesWith(peer));
 		assertEquals(Set.of(author),legacy.writers());
-		assertEquals(Set.of(new RoomManager.Delegation(actor,DID.forKey(bob.getAccountKey()))),legacy.delegates());
-		assertTrue(legacy.canPost(actor,bob.getAccountKey()));
+		assertFalse(legacy.canPost(actor,bob.getAccountKey()));
 		assertFalse(legacy.canPost(DID.forKey(bob.getAccountKey()),bob.getAccountKey()));
 		assertEquals(DID.forKey(peer),legacy.metadataSource());
 		assertSame(oldIndex,local.value());
 		var restored=new Rooms(new Root<>());
 		restored.mergeReplica(oldIndex);
-		assertEquals(legacy.delegates(),restored.get(manager.roomID()).delegates());
+		assertEquals(legacy.writers(),restored.get(manager.roomID()).writers());
 		legacy.setShare(peer,false);
 		assertTrue(legacy.timestamp()>0);
 		assertTrue(legacy.acceptsFrom(peer));
@@ -242,19 +241,54 @@ class RoomsTest {
 		assertNotNull(subscriber.room().get(next));
 	}
 
-	@Test void delegatedVenueCanOnlySpeakForTheGrantedActor() {
-		var venue=Strings.create("did:convex:42");
+	@Test void oldDelegatesConferNoWriterRightsEvenWhenTheVenueKeyIsAuthorised() {
+		var managed=rooms.create(alice,"Old");
+		var id=managed.roomID();
 		var actor=Strings.create("did:convex:13");
 		var peer=relay.getAccountKey();
-		var managed=rooms.withAuthorities(() -> (did,key) -> venue.equals(did) && peer.equals(key)).create(alice,"Room");
-		assertTrue(managed.delegates().isEmpty());
-		managed.setDelegate(actor,venue,true);
-		assertFalse(managed.canPost(venue,peer));
+		var venue=DID.forKey(peer);
+		var delegates=Keyword.intern("delegates");
+		var old=((AHashMap<?,?>)rooms.value().get(id)).assoc(delegates,Sets.of(Vectors.create(actor,venue)));
+		Index<Blob,ACell> backup=Index.create(id,old);
+		DIDKeyAuthorizer identity=(did,key) -> actor.equals(did) && peer.equals(key);
+		var local=new Rooms(Root.create(backup)).withAuthorities(() -> identity);
+		var live=local.get(id);
+		assertFalse(live.canPost(actor,peer));
+		assertFalse(live.canPost(venue,peer));
+		assertSame(backup,local.value());
+		var restored=new Rooms(new Root<>()).withAuthorities(() -> identity);
+		restored.mergeReplica(backup);
+		assertFalse(restored.get(id).canPost(actor,peer));
+		assertFalse(((AHashMap<?,?>)restored.value().get(id)).containsKey(delegates));
+		live.setWriter(actor,true);
+		assertTrue(live.canPost(actor,peer));
+		assertFalse(((AHashMap<?,?>)local.value().get(id)).containsKey(delegates));
+	}
+
+	@Test void venueSignerNeedsBothAnAuthorisedBindingAndAnAdmittedActorDID() {
+		var actor=Strings.create("did:example:venue:research");
+		var other=Strings.create("did:example:venue:other");
+		var peer=relay.getAccountKey();
+		DIDKeyAuthorizer identity=(did,key) -> (actor.equals(did) || other.equals(did)) && peer.equals(key);
+		var managed=rooms.withAuthorities(() -> identity).create(alice,"Room");
+		managed.setWriter(actor,true);
+		assertFalse(managed.canPost(DID.forKey(peer),peer));
+		assertFalse(managed.canPost(other,peer));
 		assertFalse(managed.canPost(actor,bob.getAccountKey()));
-		managed.room().post(actor,relay::signData,"attested",null);
-		managed.setDelegate(actor,venue,false);
-		assertFalse(managed.canPost(actor,peer));
-		assertTrue(managed.delegates().isEmpty());
+		var id=managed.room().post(actor,relay::signData,"attested",null);
+		assertEquals(actor,managed.room().get(id).actor());
+		assertEquals(peer,managed.room().get(id).signer());
+		var receiver=new Rooms(new Root<>());
+		var subscription=receiver.join(managed.genesis());
+		subscription.setSource(bob.getAccountKey(),true);
+		subscription.setWriter(actor,true);
+		assertTrue(subscription.receive(bob.getAccountKey(),managed.room().value()));
+		assertNull(subscription.room().get(id));
+		var authorised=receiver.withAuthorities(() -> identity).get(managed.roomID());
+		assertTrue(authorised.receive(bob.getAccountKey(),managed.room().value()));
+		assertEquals(managed.room().get(id),subscription.room().get(id));
+		authorised.setWriter(actor,false);
+		assertFalse(authorised.canPost(actor,peer));
 	}
 
 	@Test void grantsRejectMalformedIdentitiesAndKeepDirectKeysPinned() {
@@ -270,7 +304,6 @@ class RoomsTest {
 			assertThrows(IllegalArgumentException.class,() -> managed.setSource(bad,true));
 			assertThrows(IllegalArgumentException.class,() -> managed.setShare(bad,true));
 			assertThrows(IllegalArgumentException.class,() -> managed.setMetadataSource(bad));
-			assertThrows(IllegalArgumentException.class,() -> managed.setDelegate(Strings.create("agent"),bad,true));
 			rooms.mergeReplica(Index.create(managed.roomID(),entry.assoc(RoomManager.TS,CVMLong.create(Long.MAX_VALUE))
 				.assoc(Keyword.intern("sources"),Sets.of(bad))));
 		}
@@ -336,9 +369,9 @@ class RoomsTest {
 	@Test void authorisedAgentAndExplicitMetadataSource() {
 		var peer=relay.getAccountKey();
 		var genesis=RoomLattice.createGenesis(alice,"Room",null,DID.forKey(peer));
-		var local=rooms.join(genesis);
-		var actor=Strings.create("research-agent");
-		local.setWriter(actor,bob.getAccountKey(),true);
+		var actor=Strings.create("did:convex:13");
+		var local=rooms.withAuthorities(() -> (did,key) -> actor.equals(did) && bob.getAccountKey().equals(key)).join(genesis);
+		local.setWriter(actor,true);
 		local.room().post(actor,bob::signData,"answer",null);
 		assertThrows(IllegalArgumentException.class,() -> local.room().post(bob,"myself"));
 		var manager=new Rooms(new Root<>()).join(genesis);

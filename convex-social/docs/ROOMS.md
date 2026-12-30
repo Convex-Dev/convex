@@ -55,13 +55,17 @@ assert copy.room().get(first).equals(project.room().get(first));
 
 ### Writers, venues and key rotation
 
-Use `setWriter(did, true)` for an actor signing under their own DID.
-For a venue attesting to one actor, use `setDelegate(actor, venueDID, true)`.
-This lets the venue sign for that actor only. The actor may be a DID or
-a venue-local identifier. Inspect these grants with `delegates()` and
-revoke them separately with `setDelegate(actor, venueDID, false)`.
-`setWriter(actor, key, true)` pins the signer to that key, recording a
-delegation when the actor differs from the key's own DID.
+Use `setWriter(actorDID, true)` for every writer, including an agent
+whose venue signs for it. The manager checks whether the actor DID may
+write. The application's `DIDKeyAuthorizer` decides whether the signing
+key can represent that DID. The signed post binds the actor DID to the
+room and content. Every receiving replica checks the signature and applies
+its own admission and identity checks.
+
+A venue can sign with one key for several hosted DIDs. Each needs its own
+writer grant. Granting a venue permission to relay posts grants no writing
+rights. If a venue issues a separate attestation, the application's identity
+layer must verify it before using the resulting key binding.
 
 The default collection recognises direct keys. For indirect DIDs, supply
 authenticated [CAD038](https://docs.convex.world/docs/cad/lattice_auth)
@@ -72,9 +76,9 @@ keep a current view separately from the one used to verify the genesis.
 var current = new AtomicReference<>(DIDKeyAuthorizer.forState(state));
 var rooms = new Rooms(new Root<>(), creators).withAuthorities(current::get);
 var manager = rooms.join(genesis);
-var venue = Strings.create("did:convex:42");
-manager.setSource(venue, true);
-manager.setDelegate(Strings.create("research-agent"), venue, true);
+var agent = Strings.create("did:convex:13");
+manager.setWriter(agent, true);
+manager.setSource(Strings.create("did:convex:42"), true);
 current.set(DIDKeyAuthorizer.forState(newState));
 ```
 
@@ -96,7 +100,6 @@ wraps the room it manages. A typical entry looks like this.
 ```clojure
 {:ts            1730000000000
  :writers       #{"did:convex:13"}
- :delegates     #{["research-agent" "did:convex:42"]}
  :sources       #{"did:convex:42"}
  :shares        #{"did:convex:57"}
  :metadata-from "did:convex:42"
@@ -104,7 +107,7 @@ wraps the room it manages. A typical entry looks like this.
 ```
 
 `:sources` identifies peers allowed to supply posts. `:shares` identifies
-recipients. Both `:delegates` and `:metadata-from` are optional. These
+recipients. The optional `:metadata-from` names a trusted sender. These
 settings are independent of the creator's signed `:source` DID.
 
 The manager's `:ts` orders its private settings as a unit. Creating, joining,
@@ -136,9 +139,11 @@ restored.mergeReplica(backup);
   from bringing back the room or its grants. Include markers in a backup
   by saving `value()`. A later explicit join with a newer stamp can restore
   membership. Earlier unstamped managers with `:receive` and `:share` are
-  read at time zero and upgraded on a management edit. Older key grants
-  read as `did:key` grants. Actor and key pairs retain their original
-  scope, including attestations for another actor.
+  read at time zero and upgraded on a management edit. Older direct key
+  grants read as `did:key` grants. Legacy `:delegates` and actor/key pairs
+  for a different actor confer no rights. To resume those writers, verify
+  their DID bindings and explicitly add each actor DID to `:writers`.
+  Previously admitted posts remain readable.
 
 Only call `mergeReplica` after authenticating and authorising the private
 backup. It can install grants and rooms. Ordinary room peers use `receive`,
@@ -147,7 +152,7 @@ which has no such authority.
 The collection supports watches, forks and transactions. Use the collection
 as the transaction boundary when changing permissions and content together.
 Three-way reconciliation combines room edits and resolves competing grant
-sets by stamp. If writers, delegates or sources change while a draft edits posts, retry
+sets by stamp. If writers or sources change while a draft edits posts, retry
 admission against the new grants. See [RoomsTest](../src/test/java/convex/social/RoomsTest.java)
 for restore, conflicts and reopening with Etch.
 
@@ -292,7 +297,7 @@ Incompatible changes to the same field raise `MergeConflictException`.
 
 The writer rule checks **who may sign for the stated actor**. The example
 uses two self-certifying DIDs. A venue can also supply an authenticated
-actor identifier and sign for it. In that case each replica must check the
+actor DID and sign for it. In that case each replica must check the
 pair against its agreed authority view. Show both `Post.actor()` and
 `Post.signer()` when the distinction matters. Anyone who can call a venue's
 signer must still pass its local permission checks.

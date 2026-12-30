@@ -82,8 +82,10 @@ for the actor, and the **node** carrying the message. Support two cases.
 * A person or agent with its own DID signs directly using an authorised key.
 * A venue signs a statement about an authenticated local actor. For example,
   Tau's owner and agents act through their venue. A remote reader sees
-  “research agent, attested by Bob's venue”. The room must explicitly accept
-  this authority for this actor. Reject claims outside that scope.
+  “research agent, attested by Bob's venue”. The venue derives the actor
+  DID from the authenticated request. The recipient's identity verifier
+  must accept the venue key for that DID. The manager must admit the DID
+  as a writer.
 
 Keep venue-specific names and capability checks in the adapter. Never infer
 authority from a name suffix, an address book entry, a node connection or a
@@ -95,8 +97,8 @@ Use the same checks for local authoring, replay, whole-room merge and delivery
 of one event. Check the signature, its authority, the actor's right for that
 operation, the room binding and the payload. Resolve external identity state
 outside merge. The [room manager](../ROOMS.md#writers-venues-and-key-rotation)
-accepts direct keys, current DID bindings and actor-specific venue grants.
-Tau can use a separate delegation for each local agent. A new subscriber
+stores each agent's DID in its writer set. Covia can supply verified
+venue bindings through `Rooms.withAuthorities`. A new subscriber
 needs an agreed source of historical authority to admit posts signed with
 keys that have since been retired.
 
@@ -262,8 +264,9 @@ and Covia releases before enabling it in Tau.
 
 ## Decisions and acceptance tests
 
-Before the venue trial, agree how venues attest to an actor and whether
-an owner may exclude late posts during a membership change. Test in stages.
+Before the venue trial, agree how replicas obtain authenticated venue
+bindings and whether an owner may exclude late posts during a membership
+change. Test in stages.
 
 1. **Two offline replicas.** A human and an agent post concurrently at the
    same timestamp. Exchange in both orders and replay. Compare IDs, evidence

@@ -24,7 +24,6 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Sets;
 import convex.core.data.SignedData;
-import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.core.util.Utils;
@@ -39,12 +38,12 @@ import convex.lattice.cursor.AForkableCursor;
 public final class RoomManager {
 	static final Keyword ROOM=Keyword.intern("room");
 	private static final Keyword WRITERS=Keyword.intern("writers");
-	private static final Keyword DELEGATES=Keyword.intern("delegates");
 	static final Keyword TS=Keyword.intern("ts");
 	private static final Keyword SOURCES=Keyword.intern("sources");
 	private static final Keyword SHARES=Keyword.intern("shares");
 	private static final Keyword OLD_RECEIVE=Keyword.intern("receive");
 	private static final Keyword OLD_SHARE=Keyword.intern("share");
+	private static final Keyword OLD_DELEGATES=Keyword.intern("delegates");
 	private static final Keyword METADATA_FROM=Keyword.intern("metadata-from");
 	static final TimestampOrder<AHashMap<Keyword,ACell>> ORDER=new TimestampOrder<>(record -> record.get(TS));
 
@@ -62,7 +61,8 @@ public final class RoomManager {
 	}
 
 	// Earlier records used raw keys. Convert only on read or a real management edit.
-	// A pinned signer for a different actor remains a narrow delegation.
+	// A grant to a particular signer for another actor cannot become a grant
+	// to all keys of either DID. These require an explicit new writer decision.
 	static AHashMap<Keyword,ACell> normalise(AHashMap<Keyword,ACell> record) {
 		if (record==null || removed(record)) return record;
 		if (!record.containsKey(TS) && record.containsKey(OLD_RECEIVE) && record.containsKey(OLD_SHARE)
@@ -70,19 +70,16 @@ public final class RoomManager {
 			record=record.dissoc(OLD_RECEIVE).dissoc(OLD_SHARE).assoc(TS,CVMLong.ZERO)
 				.assoc(SOURCES,record.get(OLD_RECEIVE)).assoc(SHARES,record.get(OLD_SHARE));
 		}
+		if (record.containsKey(ROOM) && record.containsKey(OLD_DELEGATES)) record=record.dissoc(OLD_DELEGATES);
 		if (record.get(WRITERS) instanceof ASet<?> old && !old.isEmpty() && old.get(0) instanceof AVector<?>) {
-			ASet<ACell> writers=Sets.empty();
-			ASet<ACell> delegates=Sets.empty();
-			if (record.containsKey(DELEGATES)) return record;
+			ASet<AString> writers=Sets.empty();
 			for (var item:old) {
 				if (!(item instanceof AVector<?> v) || v.count()!=2 || !(v.get(0) instanceof AString actor)
 						|| !validKey(v.get(1))) return record;
 				var signer=DID.forKey(AccountKey.parse(v.get(1)));
 				if (actor.equals(signer)) writers=writers.include(actor);
-				else delegates=delegates.include(Vectors.create(actor,signer));
 			}
 			record=record.assoc(WRITERS,writers);
-			if (!delegates.isEmpty()) record=record.assoc(DELEGATES,delegates);
 		}
 		record=upgradePeers(upgradePeers(record,SOURCES),SHARES);
 		var sender=record.get(METADATA_FROM);
@@ -104,8 +101,7 @@ public final class RoomManager {
 	}
 
 	static boolean admissionChanged(AHashMap<Keyword,ACell> prior,AHashMap<Keyword,ACell> dest) {
-		return !Utils.equals(prior.get(WRITERS),dest.get(WRITERS)) || !Utils.equals(prior.get(DELEGATES),dest.get(DELEGATES))
-			|| !Utils.equals(prior.get(SOURCES),dest.get(SOURCES));
+		return !Utils.equals(prior.get(WRITERS),dest.get(WRITERS)) || !Utils.equals(prior.get(SOURCES),dest.get(SOURCES));
 	}
 
 	private static boolean validKey(ACell value) {
@@ -128,12 +124,6 @@ public final class RoomManager {
 		if (!(record.get(WRITERS) instanceof ASet<?> writers) || !(record.get(SOURCES) instanceof ASet<?> sources)
 				|| !(record.get(SHARES) instanceof ASet<?> shares)) return false;
 		for (ACell did:writers) if (!validDID(did) || !validActor(did)) return false;
-		if (record.containsKey(DELEGATES)) {
-			if (!(record.get(DELEGATES) instanceof ASet<?> delegates)) return false;
-			for (ACell pair:delegates) {
-				if (!(pair instanceof AVector<?> v) || v.count()!=2 || !validActor(v.get(0)) || !validDID(v.get(1))) return false;
-			}
-		}
 		for (ACell did:sources) if (!validDID(did)) return false;
 		for (ACell did:shares) if (!validDID(did)) return false;
 		return !record.containsKey(METADATA_FROM) || validDID(record.get(METADATA_FROM));
@@ -156,17 +146,6 @@ public final class RoomManager {
 
 	/** Version of the private settings. Changes to the enclosed room leave this unchanged. */
 	public long timestamp() { return ORDER.applyAsLong(normalise(slot.get())); }
-
-	public record Delegation(AString actor,AString signerDID) {}
-
-	public Set<Delegation> delegates() {
-		var result=new HashSet<Delegation>();
-		for (ACell pair:grants(DELEGATES)) {
-			var grant=(AVector<?>)pair;
-			result.add(new Delegation((AString)grant.get(0),(AString)grant.get(1)));
-		}
-		return Set.copyOf(result);
-	}
 
 	public Set<AString> writers() { return identities(WRITERS); }
 	public Set<AString> sources() { return identities(SOURCES); }
@@ -220,8 +199,7 @@ public final class RoomManager {
 		Objects.requireNonNull(value);
 		editPolicy(held -> {
 			var entries=RT.ensureSet(held.get(field));
-			var next=enabled?entries.include(value):entries.exclude(value);
-			return field==DELEGATES && next.isEmpty()?held.dissoc(field):held.assoc(field,next);
+			return held.assoc(field,enabled?entries.include(value):entries.exclude(value));
 		});
 	}
 
@@ -233,33 +211,14 @@ public final class RoomManager {
 		grant(WRITERS,requireDID(did),enabled);
 	}
 
-	/** Explicitly trust a key to attest to this actor, e.g. a venue signing for an agent. */
-	public void setWriter(AString actor,AccountKey key,boolean enabled) {
-		var did=DID.forKey(key);
-		if (did.equals(actor)) setWriter(did,enabled);
-		else setDelegate(actor,did,enabled);
-	}
-
-	/** Permit the signer DID to attest only to this actor. Independent of direct writer grants. */
-	public void setDelegate(AString actor,AString signerDID,boolean enabled) {
-		if (!validActor(actor)) throw new IllegalArgumentException("Invalid actor");
-		grant(DELEGATES,Vectors.create(actor,requireDID(signerDID)),enabled);
-	}
-
+	/** The room admits the actor DID. Its identity authority supplies the signer binding. */
 	public boolean canPost(AString actor,AccountKey key) {
 		var held=slot.getOrDefault(null);
 		return current(held) && canPost(normalise(held),actor,key,authorities.get());
 	}
 
 	private static boolean canPost(AHashMap<Keyword,ACell> policy,AString actor,AccountKey key,DIDKeyAuthorizer view) {
-		if (((ASet<?>)policy.get(WRITERS)).contains(actor) && authorised(view,actor,key)) return true;
-		if (policy.get(DELEGATES) instanceof ASet<?> delegates) {
-			for (ACell pair:delegates) {
-				var grant=(AVector<?>)pair;
-				if (grant.get(0).equals(actor) && authorised(view,(AString)grant.get(1),key)) return true;
-			}
-		}
-		return false;
+		return ((ASet<?>)policy.get(WRITERS)).contains(actor) && authorised(view,actor,key);
 	}
 
 	public void setSource(AString did,boolean enabled) { grant(SOURCES,requireDID(did),enabled); }
