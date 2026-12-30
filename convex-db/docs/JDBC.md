@@ -324,6 +324,23 @@ withholds that grant. [TableDdl](../src/main/java/convex/db/calcite/TableDdl.jav
 receives resolved names, typed columns, key ordinals and existence flags.
 The provider owns authorization and atomic catalogue changes.
 
+The native `DatabaseComponent` and `MultiSchemaDatabase` work directly with
+`ConvexDriver.connect`. For explicit grants, use one `SqlDatabaseAdapter`
+in the view and each granted position, for example
+`var sql = new SqlDatabaseAdapter(db)` followed by
+`ConvexDriver.connectView("SHOP", sql, sql, null, null)` for reads and row
+writes. This replaces passing the native component as a writer or DDL grant.
+Use `new SqlSchemaCatalog(multi)` where an explicit `SchemaCatalog` is needed.
+
+Custom native table providers supply reads without SQL hooks. Move any
+`apply`, `createIndex` and `dropIndex` hooks to a
+[SqlTableAdapter](../src/main/java/convex/db/calcite/SqlTableAdapter.java)
+whose `provider()` returns the registered provider instance. Supply it to
+`new SqlDatabaseAdapter(db, adapter)` or `new SqlSchemaCatalog(multi, adapter)`.
+Adapters receive native handles on private drafts. Registration follows SQL
+forks and stays local to the mount. Missing row or index operations report
+`0A000`. SQL table creation defaults to B-trees.
+
 Manual mode requires a `DatabaseView.Forkable` that also supplies every
 granted write capability on the same object. The fork retains those grants.
 Commit publishes only into its immediate parent. If the parent is an

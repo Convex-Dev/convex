@@ -1,6 +1,5 @@
 package convex.db.lattice;
 
-import java.sql.SQLException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -13,10 +12,6 @@ import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.AInteger;
-import convex.db.calcite.BTreeDatabaseView;
-import convex.db.calcite.ConvexType;
-import convex.db.calcite.DatabaseWriter.StatementChanges;
-import convex.db.calcite.IndexDdl;
 import convex.lattice.cursor.AForkableCursor;
 
 /** Standard catalogue provider with an ordered, non-null primary key. */
@@ -41,7 +36,7 @@ public enum BTreeTableProvider implements TableProvider<AVector<ACell>,BTreeTabl
 		for (int i = 0; i < names.length; i++) {
 			if (names[i].isEmpty() || !seen.add(names[i])) throw new IllegalArgumentException("Invalid column " + names[i]);
 			var type = types[i];
-			String name = ConvexType.fromName(type.typeName()).name();
+			String name = StandardType.fromName(type.typeName()).name();
 			columns = columns.append(Vectors.of(names[i], name, type.precision(), type.scale()));
 		}
 		return columns;
@@ -86,15 +81,4 @@ public enum BTreeTableProvider implements TableProvider<AVector<ACell>,BTreeTabl
 
 	@Override public BTreeTable.View view(BTreeTable table) { return table.view(); }
 	@Override public Set<String> indexNames(BTreeTable table) { return table.view().indexNames(); }
-
-	@Override public long apply(BTreeTable table, String name, StatementChanges changes) throws SQLException {
-		return BTreeDatabaseView.apply(table, name, table.view().getBinding(), changes);
-	}
-
-	@Override public boolean createIndex(BTreeTable table, String name, List<IndexDdl.Column> columns,
-			boolean unique) throws SQLException {
-		return BTreeDatabaseView.createIndex(table, name, columns, unique);
-	}
-
-	@Override public boolean dropIndex(BTreeTable table, String name) { return table.dropIndex(name); }
 }

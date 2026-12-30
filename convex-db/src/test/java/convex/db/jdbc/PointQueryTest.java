@@ -13,6 +13,7 @@ import org.apache.calcite.runtime.Hook;
 import org.junit.jupiter.api.Test;
 
 import convex.db.calcite.ConvexSchema;
+import convex.db.calcite.SqlDatabaseAdapter;
 import convex.db.lattice.DatabaseComponent;
 
 class PointQueryTest {
@@ -103,7 +104,7 @@ class PointQueryTest {
 
 	@Test void currentTransactionAndSchemaOwnTheLookup() throws Exception {
 		var db = DatabaseComponent.create();
-		var other = DatabaseComponent.create();
+		var other = new SqlDatabaseAdapter(DatabaseComponent.create());
 		try (var c = ConvexDriver.connect("SHOP", db); var s = c.createStatement()) {
 			c.unwrap(CalciteConnection.class).getRootSchema().add("ALT", new ConvexSchema(other, other, other, other, "ALT"));
 			s.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, label VARCHAR)");

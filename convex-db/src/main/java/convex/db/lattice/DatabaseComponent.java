@@ -1,9 +1,5 @@
 package convex.db.lattice;
 
-import java.sql.SQLException;
-import java.sql.SQLFeatureNotSupportedException;
-import java.sql.SQLIntegrityConstraintViolationException;
-import java.sql.SQLTransactionRollbackException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,12 +17,7 @@ import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
-import convex.db.calcite.DatabaseWriter;
-import convex.db.calcite.IndexDdl;
-import convex.db.calcite.StalePlanException;
-import convex.db.calcite.TableDdl;
 import convex.lattice.AMapComponent;
-import convex.lattice.MergeConflictException;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.Watcher;
 import convex.lattice.cursor.AForkableCursor;
@@ -42,11 +33,11 @@ import convex.lattice.cursor.Transactions;
  *
  * <p>The default reconciliation rejects concurrent edits to the database.
  * Use a database draft for decisions spanning tables and sync a fork only
- * when the complete result is ready. SQL grants are independent at mount time.
+ * when the complete result is ready.
  */
 public final class DatabaseComponent extends AMapComponent<AString, AVector<ACell>, AHashMap<AString, AVector<ACell>>>
 		implements TransactionalComponent<AHashMap<AString, AVector<ACell>>, DatabaseComponent>,
-		DatabaseView.Forkable, DatabaseWriter.Transactional, IndexDdl, TableDdl {
+		DatabaseView.Forkable {
 
 	private final Map<String, TableProvider<?, ?>> providers;
 
@@ -125,11 +116,6 @@ public final class DatabaseComponent extends AMapComponent<AString, AVector<ACel
 	private record Open<T>(TableProvider<?, T> provider, T table) {
 		TableView view() { return provider.view(table); }
 		Set<String> indexNames() { return provider.indexNames(table); }
-		long apply(String name, StatementChanges changes) throws SQLException { return provider.apply(table, name, changes); }
-		boolean createIndex(String name, List<IndexDdl.Column> columns, boolean unique) throws SQLException {
-			return provider.createIndex(table, name, columns, unique);
-		}
-		boolean dropIndex(String name) throws SQLException { return provider.dropIndex(table, name); }
 	}
 
 	private static <T> Open<T> open(TableProvider<?, T> provider, AForkableCursor<AVector<ACell>> record) {
@@ -216,116 +202,28 @@ public final class DatabaseComponent extends AMapComponent<AString, AVector<ACel
 		}
 	}
 
-	private String owner(String index) throws SQLException {
+	/** The registered provider for this table, or null if the table is absent. */
+	public TableProvider<?, ?> tableProvider(String name) {
+		var record = get(Strings.create(name));
+		return record == null ? null : provider(record);
+	}
+
+	/** A foreign catalogue declares the same secondary name on more than one table. */
+	public static final class AmbiguousIndexException extends IllegalStateException {
+		private static final long serialVersionUID = 1L;
+		private AmbiguousIndexException(String index) { super("Ambiguous index " + index); }
+	}
+
+	/** Find a secondary index in this catalogue, or null if absent. */
+	public String indexOwner(String index) {
 		String owner = null;
-		for (String name : getTableNames()) {
-			if (!read(get(Strings.create(name))).indexNames().contains(index)) continue;
-			if (owner != null) throw new SQLException("Ambiguous index " + index, "42725");
-			owner = name;
+		var catalogue = get();
+		if (catalogue == null) return null;
+		for (var entry : catalogue.entrySet()) {
+			if (!read(entry.getValue()).indexNames().contains(index)) continue;
+			if (owner != null) throw new AmbiguousIndexException(index);
+			owner = entry.getKey().toString();
 		}
 		return owner;
-	}
-
-	private Open<?> target(String name, TableView.Binding binding) {
-		var key = Strings.create(name);
-		var record = get(key);
-		if (record == null) throw new StalePlanException(name);
-		var target = open(provider(record), entry(key));
-		if (binding != null && !binding.equals(target.view().getBinding())) throw new StalePlanException(name);
-		return target;
-	}
-
-	@Override public long apply(String table, TableView.Binding binding, StatementChanges changes) throws SQLException {
-		return executeStatement(table, binding, ignored -> changes);
-	}
-
-	@Override public long executeStatement(String table, TableView.Binding binding,
-			Function<DatabaseView, StatementChanges> evaluate) throws SQLException {
-		return statement(db -> {
-			var target = db.target(table, Objects.requireNonNull(binding));
-			return target.apply(table, evaluate.apply(db.snapshot()));
-		});
-	}
-
-	@Override public void createTable(String name, List<TableDdl.Column> columns, List<Integer> primaryKey,
-			boolean ifNotExists) throws SQLException {
-		statement(db -> {
-			if (db.containsKey(Strings.create(name))) {
-				if (ifNotExists) return 0;
-				throw new SQLException("Table already exists: " + name, "42P07");
-			}
-			var keys = primaryKey.isEmpty() ? List.of(0) : primaryKey;
-			for (int i = 0; i < columns.size(); i++) {
-				if (!columns.get(i).nullable() && !keys.contains(i)) {
-					throw new SQLFeatureNotSupportedException("NOT NULL outside the primary key", "0A000");
-				}
-			}
-			var names = columns.stream().map(TableDdl.Column::name).toArray(String[]::new);
-			var types = columns.stream().map(TableDdl.Column::type).toArray(TableView.ColumnType[]::new);
-			db.createTable(name, names, types, keys);
-			return 0;
-		});
-	}
-
-	@Override public void dropTable(String name, TableView.Binding binding, boolean ifExists) throws SQLException {
-		statement(db -> {
-			var table = db.getTableView(name);
-			if (table == null) {
-				if (ifExists) return 0;
-				throw new SQLException("Unknown table " + name, "42P01");
-			}
-			if (!table.getBinding().equals(binding)) throw new StalePlanException(name);
-			db.dropTable(name);
-			return 0;
-		});
-	}
-
-	@Override public void createIndex(String table, TableView.Binding binding, String name, List<IndexDdl.Column> columns,
-			boolean unique, boolean ifNotExists) throws SQLException {
-		statement(db -> {
-			var target = db.target(table, Objects.requireNonNull(binding));
-			if ((db.owner(name) != null || !target.createIndex(name, columns, unique)) && !ifNotExists) {
-				throw new SQLException("Index already exists: " + name, "42P07");
-			}
-			return 0;
-		});
-	}
-
-	@Override public void dropIndex(String name, boolean ifExists) throws SQLException {
-		statement(db -> {
-			var owner = db.owner(name);
-			if ((owner == null || !db.target(owner, null).dropIndex(name)) && !ifExists) {
-				throw new SQLException("Unknown index " + name, "42704");
-			}
-			return 0;
-		});
-	}
-
-	@FunctionalInterface private interface Statement {
-		long run(DatabaseComponent draft) throws SQLException;
-	}
-
-	private static final class Failure extends RuntimeException {
-		private static final long serialVersionUID = 1L;
-		Failure(SQLException cause) { super(cause); }
-	}
-
-	// A materialised SQL statement must never be replayed on a different root.
-	private long statement(Statement action) throws SQLException {
-		if (storage.isReadOnly()) throw new SQLException("Database is read-only", "25006");
-		try {
-			return exclusive().transact(db -> {
-				try { return action.run(db); }
-				catch (SQLException e) { throw new Failure(e); }
-			});
-		} catch (Failure failure) {
-			throw (SQLException) failure.getCause();
-		} catch (DuplicateKeyException constraint) {
-			throw new SQLIntegrityConstraintViolationException(constraint.getMessage(), "23000", constraint);
-		} catch (UnsupportedOperationException unsupported) {
-			throw new SQLFeatureNotSupportedException(unsupported.getMessage(), "0A000", unsupported);
-		} catch (MergeConflictException conflict) {
-			throw new SQLTransactionRollbackException("Concurrent database edit", "40001", conflict);
-		}
 	}
 }

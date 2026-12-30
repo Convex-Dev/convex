@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 import convex.db.lattice.BTreeTable;
+import convex.db.lattice.BTreeTableProvider;
 import convex.db.lattice.DatabaseView;
 import convex.db.lattice.DuplicateKeyException;
 import convex.db.lattice.TableView;
@@ -24,6 +25,22 @@ import convex.lattice.MergeConflictException;
  * the surrounding transaction and publication across tables.
  */
 public final class BTreeDatabaseView implements DatabaseView, DatabaseWriter, IndexDdl {
+	/** SQL operations for a catalogue's standard table provider. */
+	public static final SqlTableAdapter<BTreeTable> ADAPTER = new SqlTableAdapter<>() {
+		@Override public BTreeTableProvider provider() { return BTreeTableProvider.INSTANCE; }
+
+		@Override public long apply(BTreeTable table, String name, StatementChanges changes) throws SQLException {
+			return BTreeDatabaseView.apply(table, name, table.view().getBinding(), changes);
+		}
+
+		@Override public boolean createIndex(BTreeTable table, String name, List<IndexDdl.Column> columns,
+				boolean unique) throws SQLException {
+			return BTreeDatabaseView.createIndex(table, name, columns, unique);
+		}
+
+		@Override public boolean dropIndex(BTreeTable table, String name) { return table.dropIndex(name); }
+	};
+
 	private final Map<String, BTreeTable> tables;
 
 	public BTreeDatabaseView(Map<String, BTreeTable> tables) {

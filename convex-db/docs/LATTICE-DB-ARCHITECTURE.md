@@ -270,6 +270,8 @@ constructor leaves storage untouched. The standalone `create(providers)`
 factory supplies an initial `PUBLIC` schema. Reopen the root with the same
 table providers. The application controls retention and durability.
 
+`db.createSchema(name)` returns false for an existing name. `db.dropSchema(name)`
+returns false for a missing name and refuses to drop a non-empty schema.
 `db.schema(name)` returns a live component or null. Within `db.execute(draft -> ...)`,
 use `draft.schema(name)` for every schema involved in the decision. A fork
 publishes to its immediate parent only. An application can also pass a fork
@@ -297,16 +299,15 @@ separate storage format and merge policy.
 ```java
 var db = DatabaseComponent.create();
 var columns = new String[] {"ID", "LABEL"};
-var types = new ConvexColumnType[] {
-    ConvexColumnType.of(ConvexType.INTEGER), ConvexColumnType.varchar(64)
-};
+var types = new StandardType[] {StandardType.INTEGER, StandardType.VARCHAR};
 db.execute(draft -> {
     draft.createTable("ITEMS", columns, types);
     draft.createTable("ORDERS", columns, types);
     draft.edit("ITEMS", BTreeTableProvider.INSTANCE,
         table -> table.insert(Vectors.of(1, "red")));
 });
-try (var c = ConvexDriver.connectView("SHOP", db, db, db);
+var sql = new SqlDatabaseAdapter(db);
+try (var c = ConvexDriver.connectView("SHOP", sql, sql, sql);
      var s = c.createStatement()) {
     s.execute("CREATE INDEX by_label ON items (label)");
     s.executeUpdate("INSERT INTO orders SELECT * FROM items");
@@ -359,15 +360,39 @@ cell and `T` is the native table handle. Pass the provider to
 format identifiers when reopening a trusted catalogue. Each name maps to
 `[type, definition, state]`. Unknown types fail on opening that table.
 Providers receive cursors for both definition and state. They expose a
-`TableView`, choose their own key shape and can opt into SQL writes and
-index operations. Index names must be discoverable from stored table data
+`TableView` and choose their own key shape. Use `db.tableProvider(name)`
+to identify the provider and `db.indexOwner(name)` to find an index's table.
+Index names must be discoverable from stored table data
 so the database can enforce schema-wide names after reopening.
+For optional SQL writes, supply a separate [SQL adapter](JDBC.md#table-ddl-and-catalogue-transactions).
 See [DatabaseComponentTest](../src/test/java/convex/db/lattice/DatabaseComponentTest.java)
 for a second format with a composite key.
 
 If one logical table spans multiple owners or a transaction includes
 other schemas, an independent [database view](JDBC.md#custom-database-views)
 can expose the application's own snapshot and authority checks directly.
+
+### Checking a provider
+
+Run [TableViewChecks](../src/main/java/convex/test/db/TableViewChecks.java)
+against small fixtures in the provider's own tests. It needs no JDBC connection
+or test framework. Each check returns null on success or the first violation.
+Provider exceptions propagate.
+
+```java
+assertNull(TableViewChecks.checkDatabase(db));
+var view = db.forQuery().getTableView("ITEMS");
+assertNull(TableViewChecks.check(view, List.of(Vectors.of(1, "red")), List.of(CVMLong.TWO)));
+```
+
+The first call checks each table in one query scope. The second also checks an
+independent list of visible rows and keys that must be absent. Include hidden
+or deleted keys here. A full scan alone cannot detect a row hidden consistently
+from every path. Use fixtures with nulls, tied sort keys and composite keys.
+Checks compare counts, lookups, candidate coverage, ordered join inputs, ranges,
+projections and early stops with the full scan. They allow residual candidates
+and clean fallback to a scan. Range probes use known built-in orders. The checks
+can perform many scans and are intended for small samples.
 
 ### Embedding the database
 
@@ -401,6 +426,33 @@ must supply their own admission and reconciliation policies.
 publication. Checkpoint the enclosing host to retain its published root.
 
 ## Experimental B-tree table
+
+### Preparing a secondary index
+
+Use `table.createIndex(name, unique, columns)` to build immediately, for
+example after loading rows on a private draft. Subsequent writes maintain
+all installed indexes. To keep a longer build outside the writer, capture
+a view, prepare the root and install it on a later draft.
+
+```java
+var view = (BTreeTable.View) db.getTableView("ITEMS");
+var prepared = view.prepareIndex("BY_LABEL", false, List.of(new BTreeTable.Order(1, false)));
+// Optional refresh if many writes have landed since the build started.
+var refreshed = prepared.catchUp((BTreeTable.View) db.getTableView("ITEMS"));
+boolean installed = db.transactTable("ITEMS", BTreeTableProvider.INSTANCE,
+    table -> table.installIndex(refreshed));
+```
+
+Preparation and refresh are pure snapshot operations. The immutable build
+retains the source primary root and exposes its secondary keys via `tree()`.
+Release it when finished. Installation checks the binding and primary order,
+catches up any remaining row changes, and installs the root and descriptor
+together. A custom primary comparator must be the same instance. The table
+returns false for an occupied name. A uniqueness conflict or a name reserved
+by another table aborts the edit. A build on a fork stays local until sync.
+Scheduling, retries and persistence belong to the application.
+
+### Application-defined orders
 
 `BTreeTable` is a custom lattice component for applications that supply their
 own immutable `TableView.Binding`. It supports a single or composite primary key

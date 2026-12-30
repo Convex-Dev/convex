@@ -34,6 +34,9 @@ import convex.db.calcite.DatabaseWriter.Operation;
 import convex.db.calcite.DatabaseWriter.RowChange;
 import convex.db.calcite.DatabaseWriter.StatementChanges;
 import convex.db.calcite.IndexDdl;
+import convex.db.calcite.SqlDatabaseAdapter;
+import convex.db.calcite.SqlSchemaCatalog;
+import convex.db.calcite.SqlTableAdapter;
 import convex.db.calcite.StalePlanException;
 import convex.db.jdbc.ConvexDriver;
 import convex.etch.EtchStore;
@@ -47,6 +50,7 @@ import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
 import convex.lattice.generic.SignedLattice;
+import convex.test.db.TableViewChecks;
 
 class DatabaseComponentTest {
 	private static final BTreeTableProvider TREE = BTreeTableProvider.INSTANCE;
@@ -233,7 +237,7 @@ class DatabaseComponentTest {
 		add(db, "ITEMS");
 		var binding = db.getTableView("ITEMS").getBinding();
 		var change = new RowChange(null, Vectors.of(1, "one"));
-		var conflict = assertThrows(SQLException.class, () -> db.executeStatement("ITEMS", binding, read -> {
+		var conflict = assertThrows(SQLException.class, () -> new SqlDatabaseAdapter(db).executeStatement("ITEMS", binding, read -> {
 			assertTrue(db.dropTable("ITEMS"));
 			assertEquals(0, read.getTableView("ITEMS").getRowCount());
 			return new StatementChanges(Operation.INSERT, List.of(), List.of(change));
@@ -247,7 +251,7 @@ class DatabaseComponentTest {
 		add(db, "ITEMS");
 		add(db, "OTHER");
 		var draft = db.fork();
-		try (var c = ConvexDriver.connectView("SHOP", draft, draft, draft); var s = c.createStatement()) {
+		try (var c = ConvexDriver.connect("SHOP", draft); var s = c.createStatement()) {
 			assertEquals(2, s.executeUpdate("INSERT INTO items VALUES (1, 'one'), (2, 'two')"));
 			s.execute("CREATE UNIQUE INDEX by_label ON items (label)");
 			var before = draft.value();
@@ -270,7 +274,7 @@ class DatabaseComponentTest {
 		assertEquals(24, items.getBinding().columnTypes()[1].precision());
 		assertEquals(Set.of("BY_LABEL"), items.indexNames());
 		assertEquals(2, items.secondary("BY_LABEL").count());
-		try (var c = ConvexDriver.connectView("SHOP", restored, restored, restored); var s = c.createStatement();
+		try (var c = ConvexDriver.connect("SHOP", restored); var s = c.createStatement();
 				var p = c.prepareStatement("SELECT id FROM items WHERE label = 'new'")) {
 			try (var rows = p.executeQuery()) { assertTrue(rows.next()); assertEquals(2, rows.getLong(1)); }
 			s.execute("DROP INDEX by_label");
@@ -356,16 +360,20 @@ class DatabaseComponentTest {
 				}
 			};
 		}
+		@Override public Set<String> indexNames(Slot table) {
+			var index = table.definition.get();
+			return index == null ? Set.of() : Set.of(index.toString());
+		}
+	}
+
+	private record SlotSql(Slots provider) implements SqlTableAdapter<Slot> {
 		@Override public long apply(Slot table, String name, StatementChanges changes) throws SQLException {
 			var row = changes.rows().getFirst().after();
 			table.state.set((CVMLong) row.get(1));
 			if (!CVMLong.create(10).equals(row.get(0))) throw new SQLException("Foreign node", "42501");
 			return 1;
 		}
-		@Override public Set<String> indexNames(Slot table) {
-			var index = table.definition.get();
-			return index == null ? Set.of() : Set.of(index.toString());
-		}
+
 		@Override public boolean createIndex(Slot table, String name, List<IndexDdl.Column> columns, boolean unique) throws SQLException {
 			table.definition.set(Strings.create(name));
 			if (unique) throw new SQLException("Unsupported unique index", "0A000");
@@ -377,6 +385,38 @@ class DatabaseComponentTest {
 		}
 	}
 
+	@Test void customSqlGrantsFollowTheMountAcrossForksAndCannotCrossProviderInstances() throws Exception {
+		var slots = new Slots();
+		var root = MultiSchemaDatabase.create(slots);
+		var db = root.schema("PUBLIC");
+		db.createTable("SLOTS", slots, null);
+		db.edit("SLOTS", slots, slot -> slot.state.set(CVMLong.ONE));
+		assertNull(TableViewChecks.checkDatabase(db));
+		var wrong = new SqlSchemaCatalog(root, new SlotSql(new Slots()));
+		try (var c = ConvexDriver.connect(wrong); var s = c.createStatement()) {
+			try (var r = s.executeQuery("SELECT itemid FROM slots")) {
+				assertTrue(r.next());
+				assertEquals(1, r.getInt(1));
+			}
+			assertEquals("0A000", assertThrows(SQLException.class,
+					() -> s.executeUpdate("INSERT INTO slots VALUES (10, 2)")).getSQLState());
+		}
+		var sql = new SqlSchemaCatalog(root, new SlotSql(slots));
+		try (var c = ConvexDriver.connect(sql); var s = c.createStatement()) {
+			c.setAutoCommit(false);
+			s.executeUpdate("INSERT INTO slots VALUES (10, 2)");
+			s.execute("CREATE INDEX by_item ON slots (itemid)");
+			assertNull(db.indexOwner("BY_ITEM"));
+			assertNull(TableViewChecks.check(db.getTableView("SLOTS"), List.of(Vectors.of(10, 1)), List.of()));
+			c.commit();
+			assertEquals("SLOTS", db.indexOwner("BY_ITEM"));
+			assertNull(TableViewChecks.check(db.getTableView("SLOTS"), List.of(Vectors.of(10, 2)), List.of()));
+			s.execute("DROP INDEX by_item");
+			c.rollback();
+			assertEquals("SLOTS", db.indexOwner("BY_ITEM"));
+		}
+	}
+
 	@Test void providerOwnsKeysAndDefinitionAndFailedStatementsRollBack() throws Exception {
 		var slots = new Slots();
 		var db = DatabaseComponent.create(slots);
@@ -384,7 +424,12 @@ class DatabaseComponentTest {
 		add(db, "ITEMS");
 		assertThrows(IllegalArgumentException.class, () -> db.edit("SLOTS", TREE, t -> fail()));
 		assertThrows(IllegalArgumentException.class, () -> DatabaseComponent.create(slots, new Slots()));
-		try (var c = ConvexDriver.connectView("SHOP", db, db, db); var s = c.createStatement()) {
+		try (var c = ConvexDriver.connect("SHOP", db); var s = c.createStatement()) {
+			assertEquals("0A000", assertThrows(SQLException.class,
+					() -> s.executeUpdate("INSERT INTO slots VALUES (10, 2)")).getSQLState());
+		}
+		var sql = new SqlDatabaseAdapter(db, new SlotSql(slots));
+		try (var c = ConvexDriver.connectView("SHOP", sql, sql, sql); var s = c.createStatement()) {
 			s.executeUpdate("INSERT INTO slots VALUES (10, 2)");
 			s.executeUpdate("INSERT INTO items VALUES (2, 'two')");
 			var before = db.value();
@@ -400,7 +445,8 @@ class DatabaseComponentTest {
 		var missing = reopen(db);
 		assertThrows(IllegalStateException.class, () -> missing.getTableView("SLOTS"));
 		assertNotNull(missing.getTableView("ITEMS"));
-		var restored = reopen(db, new Slots());
+		var provider = new Slots();
+		var restored = new SqlDatabaseAdapter(reopen(db, provider), new SlotSql(provider));
 		assertThrows(StalePlanException.class, () -> restored.apply("SLOTS", db.getTableView("ITEMS").getBinding(), null));
 		var binding = restored.getTableView("ITEMS").getBinding();
 		var columns = List.of(new IndexDdl.Column("LABEL", false));

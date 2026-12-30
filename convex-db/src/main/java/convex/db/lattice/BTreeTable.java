@@ -21,6 +21,7 @@ import convex.core.data.AOrderedTree;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.BTree;
+import convex.core.data.MapEntry;
 import convex.core.data.Maps;
 import convex.core.data.OrderedTrees;
 import convex.core.data.Strings;
@@ -257,17 +258,69 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 	}
 
 	static Comparator<ACell> sqlOrder(String type) {
-		return switch (type) {
-			case "BIGINT", "INTEGER", "DATE", "TIMESTAMP" -> (a, b) -> ((AInteger) a).compareTo((AInteger) b);
-			case "CHAR", "VARCHAR" -> Comparator.comparing(ACell::toString);
-			case "BOOLEAN" -> (a, b) -> ((CVMBool) a).compareTo((CVMBool) b);
-			case "BLOB", "VARBINARY" -> (a, b) -> ((ABlob) a).compareTo((ABlob) b);
-			default -> throw new UnsupportedOperationException("No stored index order for " + type);
-		};
+		var order = StandardType.orderFor(type);
+		if (order == null) throw new UnsupportedOperationException("No stored index order for " + type);
+		return order;
 	}
 
-	/** Builds a complete index on the current rows. Returns false if the name is taken. */
-	public boolean createIndex(String name, boolean unique, List<Order> columns) {
+	/**
+	 * Prepared secondary root and its source primary snapshot. An application can
+	 * build and refresh this immutable value away from the writer. No table or
+	 * cursor is retained. Release it after installation to release the old roots.
+	 */
+	public static final class IndexBuild {
+		private final Definition definition;
+		private final Secondary index;
+		private final AVector<ACell> descriptor;
+		private final AOrderedTree<ACell, AVector<ACell>> source;
+		private final AOrderedTree<AVector<ACell>, ACell> root;
+
+		private IndexBuild(Definition definition, Secondary index, AVector<ACell> descriptor,
+				AOrderedTree<ACell, AVector<ACell>> source, AOrderedTree<AVector<ACell>, ACell> root) {
+			this.definition = definition;
+			this.index = index;
+			this.descriptor = descriptor;
+			this.source = source;
+			this.root = root;
+		}
+
+		/** Read the prepared keys without advertising an index on the table. */
+		public AOrderedTree<AVector<ACell>, ACell> tree() { return root; }
+
+		/** Incorporate changed rows from another compatible snapshot, without publishing. */
+		public IndexBuild catchUp(View view) {
+			var target = view.fixed.definition;
+			if (!definition.binding.equals(target.binding) || !definition.sqlPrimary.equals(target.sqlPrimary)
+					|| (definition.sqlPrimary.isEmpty() && definition.primary != target.primary)) {
+				throw new IllegalArgumentException("Incompatible table binding or primary order");
+			}
+			var current = view.primary();
+			if (source.getData() == current.getData()) return this;
+			var spec = index.spec;
+			// Remove the old keys first. A pair of rows can legally exchange unique values.
+			class Changes {
+				AOrderedTree<AVector<ACell>, ACell> result = root;
+				void apply(MapEntry<ACell, AVector<ACell>> before,
+						MapEntry<ACell, AVector<ACell>> after, boolean remove, boolean add) {
+					if (before != null && after != null && before.getKey().equals(after.getKey())
+							&& !spec.changed(before.getValue(), after.getValue())) return;
+					if (remove && before != null) result = result.dissoc(spec.key(before.getValue(), before.getKey()));
+					if (add && after != null) {
+						var row = after.getValue();
+						var key = spec.key(row, after.getKey());
+						if (spec.requiresUniqueKey(row)) spec.checkUnique(result, key, row);
+						result = result.assoc(key, null);
+					}
+				}
+			}
+			var changes = new Changes();
+			source.visitDifferences(current, (a, b) -> changes.apply(a, b, true, !spec.unique));
+			if (spec.unique) source.visitDifferences(current, (a, b) -> changes.apply(a, b, false, true));
+			return new IndexBuild(definition, index, descriptor, current, changes.result);
+		}
+	}
+
+	private IndexBuild prepareIndex(String name, boolean unique, List<Order> columns) {
 		ACell[] parts = new ACell[columns.size() + 1];
 		parts[0] = CVMBool.create(unique);
 		for (int i = 0; i < columns.size(); i++) {
@@ -275,24 +328,46 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			parts[i + 1] = Vectors.of(column.ordinal, column.descending);
 		}
 		var descriptor = Vectors.create(parts);
-		var key = Strings.create(name);
+		var index = compile(Strings.create(name), descriptor);
+		var source = primary().tree();
+		var tree = BTree.<AVector<ACell>, ACell>empty(index.order);
+		for (var entry : source) {
+			var row = entry.getValue();
+			var composite = index.spec.key(row, entry.getKey());
+			if (index.spec.requiresUniqueKey(row)) index.spec.checkUnique(tree, composite, row);
+			tree = tree.assoc(composite, null);
+		}
+		return new IndexBuild(definition, index, descriptor, source, tree);
+	}
+
+	/** Builds a complete index on the current rows. Returns false if the name is taken. */
+	public boolean createIndex(String name, boolean unique, List<Order> columns) {
 		return exclusive().transact(draft -> {
-			var state = draft.value();
-			if (draft.indexes(state).containsKey(name)) return false;
-			var compiled = compile(key, descriptor);
-			var spec = compiled.spec;
-			var tree = BTree.<AVector<ACell>, ACell>empty(compiled.order);
-			for (var entry : draft.primary().tree()) {
-				var row = entry.getValue();
-				var composite = spec.key(row, entry.getKey());
-				if (spec.requiresUniqueKey(row)) spec.checkUnique(tree, composite, row);
-				tree = tree.assoc(composite, null);
-			}
-			var roots = (AHashMap<?, ?>) state.get(1);
-			draft.storage.set(Vectors.create(state.get(0), roots.assoc(key, tree.getData()),
-					catalogue(state).assoc(key, descriptor)));
+			if (draft.indexes(draft.value()).containsKey(name)) return false;
+			draft.install(draft.prepareIndex(name, unique, columns));
 			return true;
 		});
+	}
+
+	/**
+	 * Catch up to the current draft and install the descriptor and root together.
+	 * Returns false for an occupied name. A unique conflict leaves the draft intact.
+	 */
+	public boolean installIndex(IndexBuild build) {
+		return exclusive().transact(draft -> {
+			var current = draft.view();
+			if (current.indexes.containsKey(build.index.spec.name)) return false;
+			draft.install(build.catchUp(current));
+			return true;
+		});
+	}
+
+	private void install(IndexBuild build) {
+		var state = value();
+		var roots = (AHashMap<?, ?>) state.get(1);
+		var key = build.index.name;
+		storage.set(Vectors.create(state.get(0), roots.assoc(key, build.root.getData()),
+				catalogue(state).assoc(key, build.descriptor)));
 	}
 
 	/** Drops a runtime index. Application-defined indexes belong to the binding. */
@@ -390,6 +465,11 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 		private View(BTreeTable fixed, Map<String, Secondary> indexes) {
 			this.fixed = fixed;
 			this.indexes = indexes;
+		}
+
+		/** Build from these fixed rows without acquiring a writer or changing any catalogue. */
+		public IndexBuild prepareIndex(String name, boolean unique, List<Order> columns) {
+			return fixed.prepareIndex(name, unique, columns);
 		}
 
 		/** All secondary index names in this snapshot. */

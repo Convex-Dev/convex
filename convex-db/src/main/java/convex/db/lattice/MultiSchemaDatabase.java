@@ -1,7 +1,5 @@
 package convex.db.lattice;
 
-import java.sql.SQLException;
-import java.sql.SQLTransactionRollbackException;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -14,7 +12,6 @@ import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.lang.RT;
 import convex.lattice.AMapComponent;
-import convex.lattice.MergeConflictException;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.Watcher;
 import convex.lattice.cursor.AForkableCursor;
@@ -29,7 +26,7 @@ import convex.lattice.cursor.Transactions;
  */
 public final class MultiSchemaDatabase extends AMapComponent<AString, AHashMap<AString, AVector<ACell>>,
 		AHashMap<AString, AHashMap<AString, AVector<ACell>>>>
-		implements SchemaCatalog, TransactionalComponent<AHashMap<AString, AHashMap<AString, AVector<ACell>>>, MultiSchemaDatabase> {
+		implements TransactionalComponent<AHashMap<AString, AHashMap<AString, AVector<ACell>>>, MultiSchemaDatabase> {
 
 	private final DatabaseComponent prototype;
 
@@ -64,7 +61,7 @@ public final class MultiSchemaDatabase extends AMapComponent<AString, AHashMap<A
 
 	@Override public MultiSchemaDatabase snapshot() { return rebind(storage.snapshot()); }
 	@Override public MultiSchemaDatabase fork() { return rebind(storage.fork()); }
-	@Override public boolean isReadOnly() { return storage.isReadOnly(); }
+	public boolean isReadOnly() { return storage.isReadOnly(); }
 	@Override public Watcher<MultiSchemaDatabase> getWatcher() { return Watcher.create(storage, this::rebind); }
 
 	/** Let a lazy parent remain absent until the first effective edit. */
@@ -80,7 +77,7 @@ public final class MultiSchemaDatabase extends AMapComponent<AString, AHashMap<A
 				: Transactions.transact(target, attempt, reconciler());
 	}
 
-	@Override public Set<String> schemaNames() {
+	public Set<String> schemaNames() {
 		var root = get();
 		return root == null ? Set.of() : root.keySet().stream().map(Object::toString).collect(Collectors.toUnmodifiableSet());
 	}
@@ -91,57 +88,26 @@ public final class MultiSchemaDatabase extends AMapComponent<AString, AHashMap<A
 		return containsKey(key) ? prototype.rebind(storage.path(key)) : null;
 	}
 
-	@Override public Mount mount(String name) {
-		var db = schema(name);
-		if (db == null) return null;
-		return isReadOnly() ? new Mount(db, null, null, null) : new Mount(db, db, db, db);
-	}
-
-	@Override public void createSchema(String name, boolean ifNotExists) throws SQLException {
-		if (name.isEmpty()) throw new SQLException("Empty schema name", "42602");
-		edit(db -> {
-			var key = Strings.create(name);
-			if (!db.containsKey(key)) db.put(key, Maps.empty());
-			else if (!ifNotExists) throw new SQLException("Schema already exists: " + name, "42P06");
-			return 0;
+	/** Add an empty schema, returning false if already present. */
+	public boolean createSchema(String name) {
+		if (name.isEmpty()) throw new IllegalArgumentException("Empty schema name");
+		var key = Strings.create(name);
+		return exclusive().transact(db -> {
+			if (db.containsKey(key)) return false;
+			db.put(key, Maps.empty());
+			return true;
 		});
 	}
 
-	@Override public void dropSchema(String name, boolean ifExists) throws SQLException {
-		edit(db -> {
-			var key = Strings.create(name);
+	/** Remove an empty schema, returning false if absent. */
+	public boolean dropSchema(String name) {
+		var key = Strings.create(name);
+		return exclusive().transact(db -> {
 			var tables = db.get(key);
-			if (tables == null) {
-				if (!ifExists) throw new SQLException("Unknown schema: " + name, "3F000");
-			} else {
-				if (!tables.isEmpty()) throw new SQLException("Schema is not empty: " + name, "2BP01");
-				db.remove(key);
-			}
-			return 0;
+			if (tables == null) return false;
+			if (!tables.isEmpty()) throw new IllegalStateException("Schema is not empty: " + name);
+			db.remove(key);
+			return true;
 		});
-	}
-
-	private static final class Failure extends RuntimeException {
-		private static final long serialVersionUID = 1L;
-		Failure(SQLException cause) { super(cause); }
-	}
-
-	@Override public long statement(Statement action) throws SQLException { return edit(action::apply); }
-
-	@FunctionalInterface
-	private interface Edit { long apply(MultiSchemaDatabase draft) throws SQLException; }
-
-	private long edit(Edit action) throws SQLException {
-		if (isReadOnly()) throw new SQLException("Database is read-only", "25006");
-		try {
-			return exclusive().transact(db -> {
-				try { return action.apply(db); }
-				catch (SQLException e) { throw new Failure(e); }
-			});
-		} catch (Failure failure) {
-			throw (SQLException) failure.getCause();
-		} catch (MergeConflictException conflict) {
-			throw new SQLTransactionRollbackException("Concurrent database edit", "40001", conflict);
-		}
 	}
 }

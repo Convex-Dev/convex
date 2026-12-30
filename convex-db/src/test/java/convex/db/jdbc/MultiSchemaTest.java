@@ -29,7 +29,9 @@ import convex.db.ConvexDB;
 import convex.db.calcite.ConvexColumnType;
 import convex.db.calcite.ConvexSchema;
 import convex.db.calcite.ConvexType;
+import convex.db.calcite.SqlSchemaCatalog;
 import convex.db.lattice.BTreeTableProvider;
+import convex.db.calcite.SqlDatabaseAdapter;
 import convex.db.lattice.DatabaseComponent;
 import convex.db.lattice.MultiSchemaDatabase;
 import convex.db.lattice.RowLWW;
@@ -181,7 +183,7 @@ class MultiSchemaTest {
 			error(s, "25006", "CREATE SCHEMA scratch");
 			error(s, "25006", "DROP TABLE audit.items");
 			c.setReadOnly(false);
-			var external = DatabaseComponent.create();
+			var external = new SqlDatabaseAdapter(DatabaseComponent.create());
 			c.unwrap(CalciteConnection.class).getRootSchema().add("EXTERNAL_DB",
 					new ConvexSchema(external, external, external, external, "EXTERNAL_DB"));
 			c.setAutoCommit(false);
@@ -224,7 +226,7 @@ class MultiSchemaTest {
 				implements SchemaCatalog {
 			@Override public Set<String> schemaNames() { return source.schemaNames(); }
 			@Override public Mount mount(String name) {
-				var schema = source.mount(name);
+				var schema = new SqlSchemaCatalog(source).mount(name);
 				if (pinned && schema != null) intervening.run();
 				return schema;
 			}
@@ -256,10 +258,10 @@ class MultiSchemaTest {
 		var db = parent.database();
 		assertNull(db.schema("APP"));
 		assertFalse(parent.containsKey(name));
-		db.createSchema("APP", false);
+		assertTrue(db.createSchema("APP"));
 		var retained = db.schema("APP");
 		assertTrue(parent.containsKey(name));
-		db.dropSchema("APP", false);
+		assertTrue(db.dropSchema("APP"));
 		assertThrows(PathWriteException.class, () -> retained.createTable("t", new String[]{"id"},
 				new ConvexColumnType[]{ConvexColumnType.of(ConvexType.INTEGER)}));
 		assertNull(db.schema("APP"));

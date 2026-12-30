@@ -25,6 +25,7 @@ import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMDouble;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
+import convex.db.lattice.StandardType;
 
 /**
  * Defines the mapping between SQL types and Convex CVM types.
@@ -345,21 +346,6 @@ public enum ConvexType {
 	 * @throws IllegalArgumentException if unknown type
 	 */
 	public static ConvexType fromName(String name) {
-		return switch (name.toUpperCase()) {
-			case "BIGINT", "LONG" -> BIGINT;
-			case "INTEGER", "INT", "SMALLINT", "TINYINT" -> INTEGER;
-			case "DECIMAL", "NUMERIC", "DEC" -> DECIMAL;
-			case "DOUBLE", "FLOAT", "REAL" -> DOUBLE;
-			case "CHAR", "CHARACTER" -> CHAR;
-			case "VARCHAR", "STRING", "TEXT" -> VARCHAR;
-			case "BOOLEAN", "BOOL" -> BOOLEAN;
-			case "VARBINARY", "BYTES" -> VARBINARY;
-			case "BINARY", "BLOB" -> BLOB;
-			case "DATE" -> DATE;
-			case "TIMESTAMP", "DATETIME" -> TIMESTAMP;
-			case "JSON", "MAP", "OBJECT" -> JSON;
-			case "ANY", "VARIANT", "DYNAMIC" -> ANY;
-			default -> throw new IllegalArgumentException("Unknown type: " + name);
-		};
+		return valueOf(StandardType.fromName(name).name());
 	}
 }

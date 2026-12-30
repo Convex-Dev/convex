@@ -36,7 +36,10 @@ import convex.db.lattice.RowLWW;
 import convex.db.lattice.DatabaseView;
 import convex.db.lattice.SchemaCatalog;
 import convex.db.lattice.SQLDatabase;
+import convex.db.calcite.SqlDatabaseAdapter;
+import convex.db.calcite.SqlSchemaCatalog;
 import convex.db.lattice.DatabaseComponent;
+import convex.db.lattice.MultiSchemaDatabase;
 import convex.db.calcite.TableDdl;
 import convex.etch.EtchStore;
 import convex.lattice.LatticeHost;
@@ -235,7 +238,22 @@ public class ConvexDriver extends Driver {
 
 	/** Grant the component's full SQL capabilities, respecting read-only storage. */
 	public static Connection connect(String name, DatabaseComponent db) throws SQLException {
+		return connect(name, new SqlDatabaseAdapter(db));
+	}
+
+	/** Open all capabilities of an explicitly adapted catalogue. */
+	public static Connection connect(String name, SqlDatabaseAdapter db) throws SQLException {
 		return connectView(name, db, db, db, db);
+	}
+
+	/** Open a native multi-schema database with standard SQL adapters. */
+	public static Connection connect(MultiSchemaDatabase database) throws SQLException {
+		return connect(new SqlSchemaCatalog(database));
+	}
+
+	/** Open a native multi-schema database with a specified default schema. */
+	public static Connection connect(String name, MultiSchemaDatabase database) throws SQLException {
+		return connect(name, new SqlSchemaCatalog(database));
 	}
 
 	/** Open an entire schema catalogue, initially resolving unqualified names in PUBLIC. */

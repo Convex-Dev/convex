@@ -30,6 +30,7 @@ import convex.db.calcite.ConvexType;
 import convex.db.calcite.TableDdl;
 import convex.db.lattice.BTreeTable;
 import convex.db.lattice.BTreeTableProvider;
+import convex.db.calcite.SqlDatabaseAdapter;
 import convex.db.lattice.DatabaseComponent;
 import convex.db.lattice.RowLWW;
 import convex.db.lattice.TableView;
@@ -262,7 +263,7 @@ class CatalogueJdbcTest {
 
 	@Test void transactionsRespectGrantsAndEnclosingForks() throws Exception {
 		var db = DatabaseComponent.create();
-		var outer = db.fork();
+		var outer = new SqlDatabaseAdapter(db.fork());
 		try (var c = ConvexDriver.connectView("SHOP", outer, null, null, outer); var s = c.createStatement()) {
 			c.setAutoCommit(false);
 			s.execute(CREATE);
@@ -273,8 +274,9 @@ class CatalogueJdbcTest {
 			assertNull(db.getTableView("ITEMS"));
 		}
 		outer.sync();
-		try (var c = ConvexDriver.connectView("SHOP", db, db, db); var s = c.createStatement()) {
-			var other = DatabaseComponent.create();
+		var sql = new SqlDatabaseAdapter(db);
+		try (var c = ConvexDriver.connectView("SHOP", sql, sql, sql); var s = c.createStatement()) {
+			var other = new SqlDatabaseAdapter(DatabaseComponent.create());
 			c.unwrap(CalciteConnection.class).getRootSchema().add("ALT", new ConvexSchema(other, other, other, other, "ALT"));
 			c.setAutoCommit(false);
 			error(s, "25006", "DROP TABLE items");
@@ -305,7 +307,7 @@ class CatalogueJdbcTest {
 		var db = DatabaseComponent.create();
 		try (var c = ConvexDriver.connect("SHOP", db); var s = c.createStatement()) {
 			s.execute(CREATE);
-			var fixed = db.snapshot();
+			var fixed = new SqlDatabaseAdapter(db.snapshot());
 			c.unwrap(CalciteConnection.class).getRootSchema().add("ARCHIVE",
 					new ConvexSchema(fixed, fixed, fixed, fixed, "ARCHIVE"));
 			c.setSchema("ARCHIVE");

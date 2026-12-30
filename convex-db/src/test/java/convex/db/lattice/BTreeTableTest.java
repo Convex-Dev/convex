@@ -34,6 +34,7 @@ import convex.lattice.MergeConflictException;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
+import convex.test.db.TableViewChecks;
 
 class BTreeTableTest {
 
@@ -63,6 +64,69 @@ class BTreeTableTest {
 		var rows = new ArrayList<AVector<ACell>>();
 		view.forEachMatch("label", Vectors.of(label), rows::add);
 		return rows;
+	}
+
+	@Test void prepareAndRefreshAcrossWritesThenPublishWithTheDraft() throws Exception {
+		var db = DatabaseComponent.create();
+		var provider = BTreeTableProvider.INSTANCE;
+		var types = new StandardType[]{StandardType.INTEGER, StandardType.VARCHAR, StandardType.INTEGER};
+		db.createTable("T", Items.INSTANCE.columnNames(), types, List.of(2, 0));
+		db.edit("T", provider, table -> {
+			for (int i = 0; i < 96; i++) table.insert(Vectors.of(i, "v" + i, i % 2));
+		});
+		var initial = (BTreeTable.View) db.getTableView("T");
+		var orders = List.of(new BTreeTable.Order(1, true));
+		var build = initial.prepareIndex("label", true, orders);
+		assertSame(build, build.catchUp(initial));
+		assertEquals(96, build.tree().count());
+		assertTrue(initial.indexNames().isEmpty());
+		db.edit("T", provider, table -> {
+			table.put(Vectors.of(2, "v3", 0));
+			table.put(Vectors.of(3, "v2", 1));
+			for (int i = 4; i < 87; i++) assertTrue(table.deleteByKey(Vectors.of(i % 2, i)));
+			table.insert(Vectors.of(96, null, 0));
+			table.insert(Vectors.of(97, null, 1));
+		});
+		var refreshed = build.catchUp((BTreeTable.View) db.getTableView("T"));
+		assertEquals(15, refreshed.tree().count());
+		var draft = db.fork();
+		draft.edit("T", provider, table -> {
+			table.put(Vectors.of(98, "v4", 0));
+			table.createIndex("other", false, List.of(new BTreeTable.Order(0, false)));
+			assertTrue(table.installIndex(refreshed));
+			assertFalse(table.installIndex(build));
+		});
+		assertNull(db.indexOwner("label"));
+		assertEquals("T", draft.indexOwner("label"));
+		draft.sync();
+		var state = RT.<AString, AVector<ACell>>ensureHashMap(CVMEncoder.INSTANCE.decodeMultiCell(Format.encodeMultiCell(db.value(), true)));
+		var reopened = new DatabaseComponent(Cursors.root(state));
+		var result = (BTreeTable.View) reopened.getTableView("T");
+		assertEquals(Set.of("label", "other"), result.indexNames());
+		assertEquals(16, result.secondary("label").count());
+		assertNull(TableViewChecks.check(result));
+		assertEquals(96, initial.countRows());
+		assertTrue(initial.indexNames().isEmpty());
+		reopened.createTable("T2", Items.INSTANCE.columnNames(), types, List.of(2, 0));
+		assertThrows(IllegalArgumentException.class, () -> reopened.edit("T2", provider, t -> t.installIndex(build)));
+		assertTrue(((BTreeTable.View) reopened.getTableView("T2")).indexNames().isEmpty());
+	}
+
+	@Test void failedIndexInstallationPreservesEarlierWorkAndCanBeRetried() {
+		var table = BTreeTable.forSql(new Root<>(), Items.INSTANCE);
+		var build = table.view().prepareIndex("unique", true, List.of(new BTreeTable.Order(1, false)));
+		var draft = table.fork();
+		draft.insert(Vectors.of(1, "same", 2));
+		draft.insert(Vectors.of(2, "same", 3));
+		var before = draft.value();
+		assertThrows(DuplicateKeyException.class, () -> draft.installIndex(build));
+		assertSame(before, draft.value());
+		assertThrows(IllegalArgumentException.class, () -> table().installIndex(build));
+		draft.put(Vectors.of(1, "other", 2));
+		assertTrue(draft.installIndex(build));
+		draft.sync();
+		assertThrows(DuplicateKeyException.class, () -> table.insert(Vectors.of(3, "same", 1)));
+		assertEquals(2, table.view().secondary("unique").count());
 	}
 
 	@Test void sqlRangesMatchSortedRowsAcrossBoundsDirectionsAndIndexChanges() {
