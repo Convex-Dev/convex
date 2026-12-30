@@ -82,6 +82,60 @@ class BTreeTest {
 		}
 	}
 
+	@Test void differencesFollowKeyOrderAcrossSplitsMergesAndSelections() {
+		var random=new Random(791);
+		for (var order:Arrays.asList(ASC,ASC.reversed())) {
+			BTree<CVMLong,CVMLong> before=BTree.empty(order);
+			for (int pass=0;pass<32;pass++) {
+				var after=pass%7==6 ? BTree.<CVMLong,CVMLong>empty(order) : before;
+				var selection=BTree.<CVMLong,ACell>empty(order);
+				for (int i=0;i<350;i++) {
+					var k=key(random.nextInt(960));
+					after=random.nextInt(3)==0 ? after.dissoc(k) : after.assoc(k,random.nextBoolean() ? null : key(i));
+					if (i%7==0) selection=selection.assoc(k,null);
+				}
+				for (var filter:Arrays.asList(null,selection)) {
+					var expected=new ArrayList<CVMLong>();
+					for (int i=0;i<960;i++) {
+						var k=key(i);
+						if (filter!=null && filter.getEntry(k)==null) continue;
+						if (!java.util.Objects.equals(before.getEntry(k),after.getEntry(k))) expected.add(k);
+					}
+					expected.sort(order);
+					var actual=new ArrayList<CVMLong>();
+					var left=before;
+					var right=after;
+					before.visitDifferences(after,filter,(a,b)->{
+						var k=(a==null ? b : a).getKey();
+						assertEquals(left.getEntry(k),a);
+						assertEquals(right.getEntry(k),b);
+						actual.add(k);
+					});
+					assertEquals(expected,actual);
+				}
+				before=after;
+			}
+		}
+	}
+
+	@Test void changedKeyRepresentativeAndNilAreVisible() {
+		var empty=BTree.<CVMLong,ACell>empty(Comparator.comparingLong(k->k.longValue()/10));
+		var before=empty.assoc(key(10),null);
+		var after=empty.assoc(key(11),null);
+		var seen=new ArrayList<CVMLong>();
+		before.visitDifferences(after,empty.assoc(key(12),null),(a,b)->{
+			seen.add(a.getKey());
+			seen.add(b.getKey());
+		});
+		assertEquals(Arrays.asList(key(10),key(11)),seen);
+		var stop=new IllegalStateException();
+		assertSame(stop,assertThrows(IllegalStateException.class,()->empty.visitDifferences(after,(a,b)->{
+			assertNull(a);
+			assertNull(b.getValue());
+			throw stop;
+		})));
+	}
+
 	@Test void bidirectionalScansMatchJavaLists() throws Exception {
 		for (int n:new int[] {0,1,16,17,257,4101}) {
 			var bytes=Format.encodeMultiCell(build(n).getData(),true);
@@ -310,6 +364,16 @@ class BTreeTest {
 		assertEquals(101,tree.assoc(key(-1),key(3)).count());
 		assertEquals(99,tree.dissoc(key(1)).count());
 		assertThrows(MissingDataException.class,tree::validate);
+
+		// Changed first leaf, unchanged missing siblings and a pruned selection.
+		var changed=tree.assoc(key(1),null);
+		var seen=new ArrayList<CVMLong>();
+		tree.visitDifferences(changed,(a,b)->seen.add(a.getKey()));
+		assertEquals(Arrays.asList(key(1)),seen);
+		seen.clear();
+		tree.visitDifferences(build(0),build(3),(a,b)->seen.add(a.getKey()));
+		assertEquals(Arrays.asList(key(0),key(1),key(2)),seen);
+		BTree.<CVMLong,CVMLong>wrap(root,ASC).visitDifferences(tree,(a,b)->fail("Equal cached branches must be skipped"));
 	}
 
 	@Test void splittingALeafDoesNotLoadItsValues() throws InvalidDataException {

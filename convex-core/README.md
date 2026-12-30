@@ -163,6 +163,13 @@ For a resumable scan, capture a tree once and keep its read-only
 `ListIterator<MapEntry<K,V>>`. The cursor starts just before the given
 position. Use `tree.listIterator(tree.count())` to start at the end.
 
+Use `before.visitDifferences(after, (oldEntry, newEntry) -> ...)` to visit
+each changed key once in comparator order. A missing entry is Java null.
+A present entry can hold nil. Changing the stored key within a comparator
+equivalence class counts as one change. Pass a third tree as the middle
+argument to select keys by membership. All trees must use the same order.
+B-trees skip shared branches even when splits have shifted their positions.
+
 ```java
 var scan = edited.listIterator(edited.seek(CVMLong.create(3)));
 if (scan.hasNext()) {

@@ -234,6 +234,102 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 		return leaf(root) ? super.listIterator(start) : new TreeIterator(start);
 	}
 
+	// One pending child (or leaf pair) per level. Inspect the minimum and
+	// reference in the parent before deciding whether to fetch the child.
+	private final class Frontier {
+		final AVector<ACell>[] path;
+		final int[] slots;
+		int depth;
+
+		@SuppressWarnings("unchecked")
+		Frontier() {
+			int h=height(root);
+			if (h<0 || h>MAX_HEIGHT) throw new IllegalStateException("Invalid tree height");
+			path=(AVector<ACell>[])new AVector<?>[h+1];
+			slots=new int[h+1];
+			path[0]=root;
+			if (root.isEmpty()) depth=-1;
+		}
+
+		int level() { return path.length-1-depth; }
+		Ref<?> ref() {
+			var node=path[depth];
+			return (level()==0 ? node : part(node,2)).getElementRef(slots[depth]);
+		}
+		K minimum() {
+			var node=path[depth];
+			int i=slots[depth];
+			return level()==0 ? item(pair(node,i),0) : item(part(node,0),i);
+		}
+		MapEntry<K,V> current() { return entry(path[depth],slots[depth]); }
+		void advance() {
+			while (depth>=0 && ++slots[depth]==width(path[depth])) depth--;
+		}
+		void descend() {
+			path[depth+1]=child(path[depth],slots[depth]);
+			slots[++depth]=0;
+		}
+
+		// The nearest following separator bounds this child's key interval.
+		boolean excluded(AOrderedTree<K,?> selection) {
+			if (level()==0) return selection.getEntry(minimum())==null;
+			long i=selection.seek(minimum());
+			if (i==selection.count()) return true;
+			for (int d=depth;d>=0;d--) {
+				int next=slots[d]+1;
+				if (next<width(path[d])) {
+					K upper=item(part(path[d],0),next);
+					return comparator().compare(selection.entryAt(i).getKey(),upper)>=0;
+				}
+			}
+			return false;
+		}
+	}
+
+	@Override
+	public void visitDifferences(AOrderedTree<K,V> after,AOrderedTree<K,?> selection,
+			BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		if (!(after instanceof BTree<K,V> other)) {
+			super.visitDifferences(after,selection,visitor);
+			return;
+		}
+		if (root==other.root || AMap.sameBranch(root.getRef(),other.root.getRef())
+				|| (selection!=null && selection.count()==0)) return;
+		var a=new Frontier();
+		var b=other.new Frontier();
+		while (a.depth>=0 || b.depth>=0) {
+			if (a.depth>=0 && b.depth>=0 && a.level()==b.level() && AMap.sameBranch(a.ref(),b.ref())) {
+				a.advance();
+				b.advance();
+				continue;
+			}
+			if (selection!=null) {
+				if (a.depth>=0 && a.excluded(selection)) { a.advance(); continue; }
+				if (b.depth>=0 && b.excluded(selection)) { b.advance(); continue; }
+			}
+			// Splits can shift slots and change heights. Expand only the
+			// earlier side, or the taller side when their minima coincide.
+			int cmp=a.depth<0 ? 1 : b.depth<0 ? -1 : comparator().compare(a.minimum(),b.minimum());
+			if (cmp==0) cmp=Integer.compare(b.level(),a.level());
+			if (cmp<0) {
+				if (a.level()>0) a.descend();
+				else { visitor.accept(a.current(),null); a.advance(); }
+			} else if (cmp>0) {
+				if (b.level()>0) b.descend();
+				else { visitor.accept(null,b.current()); b.advance(); }
+			} else if (a.level()>0) {
+				a.descend();
+				b.descend();
+			} else {
+				var before=a.current();
+				var next=b.current();
+				if (!before.equals(next)) visitor.accept(before,next);
+				a.advance();
+				b.advance();
+			}
+		}
+	}
+
 	private final class TreeIterator extends EntryIterator {
 		private final AVector<ACell>[] path;
 		private final long[] starts;

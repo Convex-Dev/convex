@@ -176,6 +176,42 @@ public abstract class AOrderedTree<K extends ACell,V extends ACell>
 		if (entry!=null) visitor.accept(entry.getValue());
 	}
 
+	/** Visit all changed slots in key order. See {@link #visitDifferences(AOrderedTree,AOrderedTree,BiConsumer)}. */
+	public final void visitDifferences(AOrderedTree<K,V> after,BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		visitDifferences(after,null,visitor);
+	}
+
+	/**
+	 * Visit each changed slot once, in key order. All trees must use the same
+	 * ordering. A non-null selection restricts visits to its keys, ignoring
+	 * its values. Compare whole stored entries, including a change of key
+	 * representative within a comparator equivalence class. A null entry
+	 * means absence, distinct from a present entry holding nil. Exceptions
+	 * from the visitor propagate without retry.
+	 */
+	public void visitDifferences(AOrderedTree<K,V> after,AOrderedTree<K,?> selection,
+			BiConsumer<MapEntry<K,V>,MapEntry<K,V>> visitor) {
+		if (this==after) return;
+		if (selection!=null) {
+			for (var slot:selection) {
+				var a=getEntry(slot.getKey());
+				var b=after.getEntry(slot.getKey());
+				if (!Objects.equals(a,b)) visitor.accept(a,b);
+			}
+			return;
+		}
+		var left=iterator();
+		var right=after.iterator();
+		var a=left.hasNext() ? left.next() : null;
+		var b=right.hasNext() ? right.next() : null;
+		while (a!=null || b!=null) {
+			int cmp=a==null ? 1 : b==null ? -1 : order.compare(a.getKey(),b.getKey());
+			if (cmp!=0 || !a.equals(b)) visitor.accept(cmp>0 ? null : a,cmp<0 ? null : b);
+			if (cmp<=0) a=left.hasNext() ? left.next() : null;
+			if (cmp>=0) b=right.hasNext() ? right.next() : null;
+		}
+	}
+
 	/** Visits all entries in key order. */
 	public void forEach(BiConsumer<? super K,? super V> visitor) {
 		visit(0,count(),visitor);
