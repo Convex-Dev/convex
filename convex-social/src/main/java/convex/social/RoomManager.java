@@ -3,10 +3,13 @@ package convex.social;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.cvm.Keywords;
+import convex.core.data.ABlob;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.ASet;
@@ -20,7 +23,10 @@ import convex.core.data.Maps;
 import convex.core.data.Sets;
 import convex.core.data.SignedData;
 import convex.core.data.Vectors;
+import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
+import convex.core.util.Utils;
+import convex.lattice.TimestampOrder;
 import convex.lattice.cursor.AForkableCursor;
 
 /**
@@ -31,23 +37,64 @@ import convex.lattice.cursor.AForkableCursor;
 public final class RoomManager {
 	static final Keyword ROOM=Keyword.intern("room");
 	private static final Keyword WRITERS=Keyword.intern("writers");
-	private static final Keyword RECEIVE=Keyword.intern("receive");
-	private static final Keyword SHARE=Keyword.intern("share");
+	static final Keyword TS=Keyword.intern("ts");
+	private static final Keyword SOURCES=Keyword.intern("sources");
+	private static final Keyword SHARES=Keyword.intern("shares");
+	private static final Keyword OLD_RECEIVE=Keyword.intern("receive");
+	private static final Keyword OLD_SHARE=Keyword.intern("share");
 	private static final Keyword METADATA_FROM=Keyword.intern("metadata-from");
+	static final TimestampOrder<AHashMap<Keyword,ACell>> ORDER=new TimestampOrder<>(record -> record.get(TS));
 
 	private final AForkableCursor<AHashMap<Keyword,ACell>> slot;
 	private final Room room;
 	private final RoomLattice rule;
 	private final DIDKeyAuthorizer creators;
+	private final Supplier<CVMLong> clock;
 
-	static AHashMap<Keyword,ACell> initial(RoomLattice rule,boolean creating) {
+	static AHashMap<Keyword,ACell> initial(RoomLattice rule,boolean creating,CVMLong time) {
 		ASet<ACell> writers=Sets.empty();
 		if (creating) writers=writers.include(Vectors.create(rule.creatorDID(),rule.genesis().getAccountKey()));
-		return Maps.of(ROOM,rule.zero(),WRITERS,writers,RECEIVE,Sets.empty(),SHARE,Sets.empty());
+		return Maps.of(TS,Objects.requireNonNull(time),ROOM,rule.zero(),WRITERS,writers,SOURCES,Sets.empty(),SHARES,Sets.empty());
 	}
 
-	RoomManager(AForkableCursor<AHashMap<Keyword,ACell>> slot,SignedData<?> genesis,DIDKeyAuthorizer creators) {
+	// Earlier private records had no clock. Read them at the epoch without writing on open.
+	static AHashMap<Keyword,ACell> normalise(AHashMap<Keyword,ACell> record) {
+		if (record==null || record.containsKey(TS) || !record.containsKey(OLD_RECEIVE)
+				|| !record.containsKey(OLD_SHARE) || record.containsKey(SOURCES) || record.containsKey(SHARES)) return record;
+		return record.dissoc(OLD_RECEIVE).dissoc(OLD_SHARE).assoc(TS,CVMLong.ZERO)
+			.assoc(SOURCES,record.get(OLD_RECEIVE)).assoc(SHARES,record.get(OLD_SHARE));
+	}
+
+	static boolean removed(ACell value) {
+		return value instanceof AHashMap<?,?> record && record.count()==1 && record.containsKey(TS);
+	}
+
+	static boolean admissionChanged(AHashMap<Keyword,ACell> prior,AHashMap<Keyword,ACell> dest) {
+		return !Utils.equals(prior.get(WRITERS),dest.get(WRITERS)) || !Utils.equals(prior.get(SOURCES),dest.get(SOURCES));
+	}
+
+	private static boolean validKey(ACell value) {
+		return value instanceof ABlob key && key.count()==AccountKey.LENGTH;
+	}
+
+	static boolean validPolicy(AHashMap<Keyword,ACell> record) {
+		if (!ORDER.checkForeign(record)) return false;
+		if (removed(record)) return true;
+		if (!(record.get(WRITERS) instanceof ASet<?> writers) || !(record.get(SOURCES) instanceof ASet<?> sources)
+				|| !(record.get(SHARES) instanceof ASet<?> shares)) return false;
+		for (ACell pair:writers) {
+			if (!(pair instanceof AVector<?> v) || v.count()!=2 || !(v.get(0) instanceof AString actor)
+					|| actor.count()>1024 || actor.isBlank() || !validKey(v.get(1))) return false;
+		}
+		for (ACell key:sources) if (!validKey(key)) return false;
+		for (ACell key:shares) if (!validKey(key)) return false;
+		return !record.containsKey(METADATA_FROM) || validKey(record.get(METADATA_FROM));
+	}
+
+	RoomManager(AForkableCursor<AHashMap<Keyword,ACell>> slot,SignedData<?> genesis,DIDKeyAuthorizer creators,
+			Supplier<CVMLong> clock) {
 		this.slot=slot;
+		this.clock=clock;
 		this.creators=creators;
 		this.rule=new RoomLattice(genesis,creators,this::canPost);
 		this.room=new Room(slot.path(ROOM),rule);
@@ -57,6 +104,9 @@ public final class RoomManager {
 	public Room room() { return room; }
 	public Blob roomID() { return rule.roomID(); }
 	public SignedData<?> genesis() { return rule.genesis(); }
+
+	/** Version of the private settings. Changes to the enclosed room leave this unchanged. */
+	public long timestamp() { return ORDER.applyAsLong(normalise(slot.get())); }
 
 	/** Snapshot of the actor and signing key grants, including venue attestations. */
 	public record Writer(AString actor,AccountKey key) {}
@@ -70,8 +120,8 @@ public final class RoomManager {
 		return Set.copyOf(result);
 	}
 
-	public Set<AccountKey> receiveFrom() { return peers(RECEIVE); }
-	public Set<AccountKey> shareWith() { return peers(SHARE); }
+	public Set<AccountKey> sources() { return peers(SOURCES); }
+	public Set<AccountKey> shares() { return peers(SHARES); }
 
 	private Set<AccountKey> peers(Keyword field) {
 		var result=new HashSet<AccountKey>();
@@ -81,7 +131,7 @@ public final class RoomManager {
 
 	private ASet<ACell> grants(Keyword field) {
 		var held=slot.getOrDefault(null);
-		return current(held)?RT.ensureSet(held.get(field)):Sets.empty();
+		return current(held)?RT.ensureSet(normalise(held).get(field)):Sets.empty();
 	}
 
 	private boolean current(AHashMap<Keyword,ACell> held) {
@@ -92,10 +142,18 @@ public final class RoomManager {
 		return value!=null && grants(field).contains(value);
 	}
 
-	private void grant(Keyword field,ACell value,boolean enabled) {
-		Objects.requireNonNull(value);
+	private void editPolicy(UnaryOperator<AHashMap<Keyword,ACell>> edit) {
 		slot.update(held -> {
 			if (!current(held)) throw new IllegalStateException("Room no longer managed");
+			var previous=normalise(held);
+			var next=edit.apply(previous);
+			return Utils.equals(previous,next)?held:next.assoc(TS,Objects.requireNonNull(clock.get()));
+		});
+	}
+
+	private void grant(Keyword field,ACell value,boolean enabled) {
+		Objects.requireNonNull(value);
+		editPolicy(held -> {
 			var entries=RT.ensureSet(held.get(field));
 			return held.assoc(field,enabled?entries.include(value):entries.exclude(value));
 		});
@@ -116,17 +174,14 @@ public final class RoomManager {
 		return allowed(WRITERS,Vectors.create(actor,key));
 	}
 
-	public void setReceiveFrom(AccountKey peer,boolean enabled) { grant(RECEIVE,peer,enabled); }
-	public void setShareWith(AccountKey peer,boolean enabled) { grant(SHARE,peer,enabled); }
-	public boolean acceptsFrom(AccountKey peer) { return allowed(RECEIVE,peer); }
-	public boolean sharesWith(AccountKey peer) { return allowed(SHARE,peer); }
+	public void setSource(AccountKey peer,boolean enabled) { grant(SOURCES,peer,enabled); }
+	public void setShare(AccountKey peer,boolean enabled) { grant(SHARES,peer,enabled); }
+	public boolean acceptsFrom(AccountKey peer) { return allowed(SOURCES,peer); }
+	public boolean sharesWith(AccountKey peer) { return allowed(SHARES,peer); }
 
 	/** Pin a trusted metadata sender independently of post relays. Null restores local management. */
 	public void setMetadataSource(AccountKey peer) {
-		slot.update(held -> {
-			if (!current(held)) throw new IllegalStateException("Room no longer managed");
-			return peer==null?held.dissoc(METADATA_FROM):held.assoc(METADATA_FROM,peer);
-		});
+		editPolicy(held -> peer==null?held.dissoc(METADATA_FROM):held.assoc(METADATA_FROM,peer));
 	}
 
 	/** Opt in to a key verified for the creator-designated source. */
@@ -151,7 +206,7 @@ public final class RoomManager {
 	private Room sharedSnapshot(AccountKey peer) {
 		var snapshot=slot.snapshot();
 		var held=snapshot.getOrDefault(null);
-		if (peer==null || !current(held) || !((ASet<?>)held.get(SHARE)).contains(peer)) return null;
+		if (peer==null || !current(held) || !((ASet<?>)normalise(held).get(SHARES)).contains(peer)) return null;
 		return new Room(snapshot.path(ROOM),rule);
 	}
 
@@ -185,14 +240,14 @@ public final class RoomManager {
 		AHashMap<Keyword,ACell> incoming=RT.ensureHashMap(value);
 		if (peer==null || !rule.checkForeign(incoming) || !acceptsFrom(peer)) return false;
 		var before=slot.getAndUpdate(held -> {
-			if (!current(held) || !((ASet<?>)held.get(RECEIVE)).contains(peer)) return held;
+			if (!current(held) || !((ASet<?>)normalise(held).get(SOURCES)).contains(peer)) return held;
 			// Use one immutable view of grants for this attempt, including every post in a page.
 			var writers=(ASet<?>)held.get(WRITERS);
 			var admission=new RoomLattice(rule.genesis(),creators,(actor,key) -> writers.contains(Vectors.create(actor,key)));
 			var merged=admission.merge(RT.ensureHashMap(held.get(ROOM)),incoming);
 			return held.assoc(ROOM,merged);
 		});
-		return current(before) && ((ASet<?>)before.get(RECEIVE)).contains(peer);
+		return current(before) && ((ASet<?>)normalise(before).get(SOURCES)).contains(peer);
 	}
 
 	/** Explicit adoption after the caller has checked transport identity and freshness. */

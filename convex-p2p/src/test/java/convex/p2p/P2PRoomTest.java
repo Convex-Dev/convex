@@ -68,7 +68,7 @@ class P2PRoomTest {
 				subscription.setWriter(alice.getAccountKey(),true);
 				var delivery=new P2PRooms(leaf,subscriptions);
 				assertFalse(delivery.pull(subscription.roomID(),peer,Keywords.APP,APP).get(5,TimeUnit.SECONDS));
-				subscription.setReceiveFrom(hostKey.getAccountKey(),true);
+				subscription.setSource(hostKey.getAccountKey(),true);
 				assertTrue(delivery.pull(subscription.roomID(),peer,Keywords.APP,APP).get(5,TimeUnit.SECONDS));
 				assertEquals(left.get(question),subscription.room().get(question));
 				assertTrue(subscription.room().metadata().isEmpty());
@@ -114,12 +114,12 @@ class P2PRoomTest {
 				leaf.connect(peer,host.getHostAddress()).get(5,TimeUnit.SECONDS);
 				host.whenInboundConnectionUpgraded(recipient).get(5,TimeUnit.SECONDS);
 				assertFalse(sender.sendPage(id,recipient,null,10));
-				source.setShareWith(recipient,true);
+				source.setShare(recipient,true);
 				assertTrue(sender.sendPage(id,recipient,null,10));
 				var page=queue.poll(5,TimeUnit.SECONDS);
 				assertNotNull(page);
 				assertFalse(inbox.receive(page));
-				destination.setReceiveFrom(peer,true);
+				destination.setSource(peer,true);
 				assertTrue(group.shouldAuthenticate(peer));
 				assertTrue(group.allowsPush(peer));
 				assertFalse(group.allowsRead(peer));
@@ -142,10 +142,10 @@ class P2PRoomTest {
 				destination.followSource(peer,DIDKeyAuthorizer.CONVEX);
 				assertTrue(inbox.adoptMetadata(metadata));
 				assertEquals(source.room().name(),destination.room().name());
-				destination.setShareWith(peer,true);
+				destination.setShare(peer,true);
 				assertTrue(group.allowsRead(peer));
 				assertTrue(group.allowsUpdates(peer));
-				destination.setReceiveFrom(peer,false);
+				destination.setSource(peer,false);
 				assertFalse(inbox.receive(page));
 				assertFalse(group.allowsPush(peer));
 				assertTrue(receiver.leave(id));

@@ -25,8 +25,8 @@ var first = project.room().post(alice, "Ready?");
 var subscribers = new Rooms(new Root<>());
 var copy = subscribers.join(project.genesis());
 copy.setWriter(alice.getAccountKey(), true);
-project.setShareWith(subscriberKey, true);
-copy.setReceiveFrom(publisherKey, true);
+project.setShare(subscriberKey, true);
+copy.setSource(publisherKey, true);
 // The transport authenticates publisherKey before delivery.
 copy.receive(publisherKey, project.postFor(subscriberKey, first));
 assert copy.room().get(first).equals(project.room().get(first));
@@ -36,11 +36,10 @@ assert copy.room().get(first).equals(project.room().get(first));
   verifies and pins a genesis, initially granting nobody access. Rejoining
   an existing room preserves its posts and grants. Use the constructor
   accepting a creator authoriser for indirect DIDs.
-* `get(id)` returns a live manager or null. Iterate `count()` and `idAt(i)`
-  on one `rooms.snapshot()` for a consistent listing. Names can repeat.
-  `leave(id)` removes the local room and its grants. Delivery cannot join
-  a room. Leaving has no effect on other copies.
-* Inspect `writers()`, `receiveFrom()`, `shareWith()` and `metadataSource()`.
+* `get(id)` returns a live manager or null. Use `rooms.entries()` for a
+  consistent listing of active rooms. Names can repeat. `leave(id)` removes
+  the local room and grants. It cannot retract a participant's copy.
+* Inspect `writers()`, `sources()`, `shares()` and `metadataSource()`.
   `setWriter(actor, key, true)` explicitly trusts a key for one actor.
   The key-only overload derives its `did:key`. Pass false to remove a grant.
   Peers may relay other writers' posts. A relay needs a separate writer
@@ -54,14 +53,65 @@ assert copy.room().get(first).equals(project.room().get(first));
   means the peer and room matched. An invalid, unauthorised or replayed
   post adds nothing. Use `adoptMetadata` separately after checking freshness.
 
-The collection supports watches, forks and transactions. Changes to
-different rooms combine independently. Concurrent edits within a room
-use its three-way reconciler. A concurrent policy change and post in
-the same slot conflict so admission can be retried against the new grants.
-Use the collection as the transaction boundary when changing permissions
-and content together. Persist its cursor through the application host.
-See [RoomsTest](../src/test/java/convex/social/RoomsTest.java) for reopening
-the collection with Etch.
+### Private replication and backup
+
+The collection is an index keyed by room ID. Each private manager record
+wraps the room it manages. A typical entry looks like this.
+
+```clojure
+{:ts            1730000000000
+ :writers       #{[actor signing-key]}
+ :sources       #{publisher-key}
+ :shares        #{subscriber-key}
+ :metadata-from manager-key
+ :room          {:genesis ... :metadata {...} :posts ...}}
+```
+
+`:sources` identifies peers allowed to supply posts. `:shares` identifies
+recipients. The optional `:metadata-from` pins one trusted metadata sender.
+These settings are independent of the creator's signed `:source` DID.
+
+The manager's `:ts` orders its private settings as a unit. Creating, joining,
+leaving and changing a grant or metadata source stamp that entry. Posts,
+room metadata, ordinary deliveries and unchanged settings leave the stamp
+alone. The default clock orders rapid edits through one collection using
+epoch milliseconds, advancing by one on repeated or backwards readings.
+The constructor also accepts an application clock whose values are used
+as supplied. Provide increasing times for ordered edits across instances.
+
+Persist the complete collection through the host. To combine a trusted
+backup with another instance of the **same principal's private state**, use
+
+```java
+var backup = rooms.snapshot().value();  // Retain this value in the backup store
+var restored = new Rooms(new Root<>());
+restored.mergeReplica(backup);
+```
+
+* Each room keeps the newer management settings and the local settings on
+  equal timestamps. A restore preserves incoming stamps. Independent edits
+  to the same manager can supersede one another, including changes to
+  different grants. Unrelated rooms merge independently.
+* The enclosed room combines signed posts by ID. The backup is trusted
+  for prior admission decisions, including history from former writers.
+  The receiver checks signatures and the genesis binding. An existing
+  replica keeps its own metadata. An initial restore imports the saved map.
+* Leaving keeps a `{:ts ...}` removal marker. This prevents older backups
+  from bringing back the room or its grants. Include markers in a backup
+  by saving `value()`. A later explicit join with a newer stamp can restore
+  membership. Earlier unstamped managers with `:receive` and `:share` are
+  read at time zero and upgraded on a management edit.
+
+Only call `mergeReplica` after authenticating and authorising the private
+backup. It can install grants and rooms. Ordinary room peers use `receive`,
+which has no such authority.
+
+The collection supports watches, forks and transactions. Use the collection
+as the transaction boundary when changing permissions and content together.
+Three-way reconciliation combines room edits and resolves competing grant
+sets by stamp. If writers or sources change while a draft edits posts, retry
+admission against the new grants. See [RoomsTest](../src/test/java/convex/social/RoomsTest.java)
+for restore, conflicts and reopening with Etch.
 
 ## Start offline
 
@@ -283,8 +333,8 @@ within the [point-message limit](../../convex-p2p/docs/POINTS_OF_PRESENCE.md#bou
 For a peer serving a room record, `delivery.pull(id, peer, path)` checks the
 authenticated peer before fetching and again on delivery. It does not merge
 the peer's root into the local application. A dedicated propagation group can
-use `P2PRooms.groupPolicy(manager)` to check pushes against `receiveFrom`
-and reads and broadcasts against `shareWith`. These rules apply to the
+use `P2PRooms.groupPolicy(manager)` to check pushes against `sources`
+and reads and broadcasts against `shares`. These rules apply to the
 **whole group**. Give each audience a separate serving store, project only
 the intended room and retain writer validation on incoming merges. A group
 policy alone does not select or publish content.

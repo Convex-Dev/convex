@@ -1,6 +1,8 @@
 package convex.social;
 
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
@@ -10,9 +12,11 @@ import convex.core.data.AHashMap;
 import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
-import convex.core.data.MapEntry;
+import convex.core.data.Maps;
 import convex.core.data.SignedData;
+import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
+import convex.core.util.MergeFunction;
 import convex.core.util.Utils;
 import convex.lattice.ALatticeComponent;
 import convex.lattice.MergeConflictException;
@@ -29,17 +33,30 @@ import convex.lattice.cursor.Root;
 public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 		implements TransactionalComponent<Index<Blob,ACell>,Rooms> {
 	private final DIDKeyAuthorizer creators;
+	private final Supplier<CVMLong> clock;
 
 	public Rooms(AForkableCursor<Index<Blob,ACell>> cursor) {
 		this(cursor,DIDKeyAuthorizer.CONVEX);
 	}
 
 	public Rooms(AForkableCursor<Index<Blob,ACell>> cursor,DIDKeyAuthorizer creators) {
-		super(cursor);
-		this.creators=Objects.requireNonNull(creators);
+		this(cursor,creators,defaultClock());
 	}
 
-	@Override public Rooms rebind(AForkableCursor<Index<Blob,ACell>> cursor) { return new Rooms(cursor,creators); }
+	/** Clock for private management edits only, shared by rebound views and forks. */
+	public Rooms(AForkableCursor<Index<Blob,ACell>> cursor,DIDKeyAuthorizer creators,Supplier<CVMLong> clock) {
+		super(cursor);
+		this.creators=Objects.requireNonNull(creators);
+		this.clock=Objects.requireNonNull(clock);
+	}
+
+	private static Supplier<CVMLong> defaultClock() {
+		// Order rapid edits through this collection even within the same millisecond.
+		var last=new AtomicLong();
+		return () -> CVMLong.create(last.updateAndGet(t -> Math.max(t+1,Utils.getCurrentTimestamp())));
+	}
+
+	@Override public Rooms rebind(AForkableCursor<Index<Blob,ACell>> cursor) { return new Rooms(cursor,creators,clock); }
 	@Override public Rooms snapshot() { return rebind(storage.snapshot()); }
 	@Override public Rooms fork() { return rebind(storage.fork()); }
 	@Override public Watcher<Rooms> getWatcher() { return Watcher.create(storage,this::rebind); }
@@ -49,17 +66,20 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 		return held==null?Index.none():held;
 	}
 
-	public long count() { return index().count(); }
+	/** Live private entries at one instant. Use value() for backup, including removals. */
+	public Index<Blob,ACell> entries() { return index().filterValues(v -> !RoomManager.removed(v)); }
+
+	public long count() { return entries().count(); }
 
 	/** Iterate a snapshot for a stable listing. */
-	public Blob idAt(long position) { return index().entryAt(position).getKey(); }
+	public Blob idAt(long position) { return entries().entryAt(position).getKey(); }
 
 	/** Open a room that is already managed, or return null. */
 	public RoomManager get(Blob id) {
 		if (id==null || id.count()!=RoomLattice.ROOM_ID_BYTES) return null;
 		var slot=index().get(id);
-		if (slot==null) return null;
-		var manager=new RoomManager(storage.path(id),genesis(slot),creators);
+		if (slot==null || RoomManager.removed(slot)) return null;
+		var manager=new RoomManager(storage.path(id),genesis(slot),creators,clock);
 		if (!id.equals(manager.roomID())) throw new IllegalStateException("Mismatched room ID");
 		return manager;
 	}
@@ -77,45 +97,105 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 	private RoomManager add(SignedData<?> genesis,boolean creating) {
 		var rule=new RoomLattice(genesis,creators,(a,k) -> false);
 		var id=rule.roomID();
-		var slot=RoomManager.initial(rule,creating);
 		storage.update(held -> {
 			if (held==null) held=Index.none();
 			var previous=held.get(id);
-			if (previous==null) return held.assoc(id,slot);
+			if (previous==null || RoomManager.removed(previous)) {
+				return held.assoc(id,RoomManager.initial(rule,creating,clock.get()));
+			}
 			if (!genesis.equals(genesis(previous))) throw new IllegalArgumentException("Room ID already in use");
 			return held;
 		});
-		return new RoomManager(storage.path(id),genesis,creators);
+		return new RoomManager(storage.path(id),genesis,creators,clock);
 	}
 
-	/** Forget this local replica and its grants. Other replicas are unaffected. */
+	/** Forget the room and its grants, retaining a marker for trusted private replicas. */
 	public boolean leave(Blob id) {
 		if (id==null || id.count()!=RoomLattice.ROOM_ID_BYTES) return false;
-		var before=storage.getAndUpdate(held -> held==null?null:held.dissoc(id));
-		return before!=null && before.containsKey(id);
+		var before=storage.getAndUpdate(held -> {
+			if (held==null || !held.containsKey(id) || RoomManager.removed(held.get(id))) return held;
+			return held.assoc(id,Maps.of(RoomManager.TS,Objects.requireNonNull(clock.get())));
+		});
+		return before!=null && before.containsKey(id) && !RoomManager.removed(before.get(id));
 	}
 
 	private static SignedData<?> genesis(ACell slot) {
 		return (SignedData<?>)RT.getIn(slot,RoomManager.ROOM,Keywords.GENESIS);
 	}
 
+	/**
+	 * Restore or combine a trusted private replica of this principal's collection.
+	 * This can install grants and restore previously admitted history. Never call
+	 * it on input from ordinary room peers. Incoming versions keep their stamps.
+	 */
+	public void mergeReplica(ACell replica) {
+		if (replica==null) return;
+		Index<Blob,ACell> incoming=RT.ensureIndex(replica);
+		if (incoming==null) throw new IllegalArgumentException("Expected a private rooms index");
+		if (incoming.isEmpty()) return;
+		storage.update(held -> {
+			Index<Blob,ACell> local=held==null?Index.none():held;
+			var result=local.mergeDifferences(incoming,new MergeFunction<ACell>() {
+				@Override public ACell merge(ACell a,ACell b) {
+					throw new IllegalStateException("Room merge requires a room ID");
+				}
+				@Override public ACell merge(Object key,ACell a,ACell b) {
+					if (b==null || !(key instanceof Blob id) || id.count()!=RoomLattice.ROOM_ID_BYTES) return a;
+					return mergeManager(id,a,b);
+				}
+			});
+			return result==local?held:result;
+		});
+	}
+
+	private ACell mergeManager(Blob id,ACell own,ACell incoming) {
+		AHashMap<Keyword,ACell> next=RoomManager.normalise(RT.ensureHashMap(incoming));
+		if (!RoomManager.validPolicy(next)) return own;
+		AHashMap<Keyword,ACell> held=own==null?null:RoomManager.normalise(RT.ensureHashMap(own));
+		var winner=RoomManager.ORDER.merge(held,next);
+		if (RoomManager.removed(next)) return winner==next?next:own;
+		if (RoomManager.removed(held) && winner==held) return own;
+		AHashMap<Keyword,ACell> remote=RT.ensureHashMap(next.get(RoomManager.ROOM));
+		if (remote==null || !(remote.get(Keywords.GENESIS) instanceof SignedData<?> signed)) return own;
+		// Both replicas have already admitted their authors. Verify signed evidence,
+		// including the room binding, even for historical writers since removed.
+		var rule=new RoomLattice(signed,creators,(actor,key) -> true);
+		if (!id.equals(rule.roomID()) || !rule.checkForeign(remote)) return own;
+		AHashMap<Keyword,ACell> local=held==null || RoomManager.removed(held)?null:RT.ensureHashMap(held.get(RoomManager.ROOM));
+		if (local!=null && !rule.checkForeign(local)) throw new IllegalArgumentException("Room ID already in use");
+		var combined=rule.merge(local,remote);
+		if (combined==null) return own;
+		if (local==null && remote.containsKey(Keywords.METADATA)) {
+			var fields=new Room(new Root<>(),rule).managerMetadata(remote);
+			combined=combined.assoc(Keywords.METADATA,fields);
+		}
+		return winner.assoc(RoomManager.ROOM,combined);
+	}
+
 	@Override protected Index<Blob,ACell> reconcile(Index<Blob,ACell> base,Index<Blob,ACell> own,Index<Blob,ACell> other) {
 		return reconcileEntries(base,own,other,(id,was,mine,theirs) -> {
 			if (Utils.equals(mine,theirs)) return theirs;
-			if (was==null || mine==null || theirs==null) throw new MergeConflictException("Concurrent room join or leave");
-			// A policy change can invalidate an admission. Retry against the new policy.
-			AHashMap<Keyword,ACell> prior=RT.ensureHashMap(was.getValue());
-			AHashMap<Keyword,ACell> draft=RT.ensureHashMap(mine.getValue());
-			AHashMap<Keyword,ACell> dest=RT.ensureHashMap(theirs.getValue());
-			var policy=prior.dissoc(RoomManager.ROOM);
-			if (!policy.equals(draft.dissoc(RoomManager.ROOM)) || !policy.equals(dest.dissoc(RoomManager.ROOM))) {
+			if (was==null || mine==null || theirs==null || RoomManager.removed(was.getValue())
+					|| RoomManager.removed(mine.getValue()) || RoomManager.removed(theirs.getValue())) {
+				throw new MergeConflictException("Concurrent room join or leave");
+			}
+			var prior=RoomManager.normalise(RT.ensureHashMap(was.getValue()));
+			var draft=RoomManager.normalise(RT.ensureHashMap(mine.getValue()));
+			var dest=RoomManager.normalise(RT.ensureHashMap(theirs.getValue()));
+			// A changed admission policy can invalidate a pending delivery. Retry the
+			// transaction against the current grants before publishing those posts.
+			if (RoomManager.admissionChanged(prior,dest) && !Utils.equals(
+					RT.getIn(prior,RoomManager.ROOM,RoomLattice.POSTS),RT.getIn(draft,RoomManager.ROOM,RoomLattice.POSTS))) {
 				throw new MergeConflictException("Concurrent room policy change");
 			}
+			var policy=prior.dissoc(RoomManager.ROOM);
+			var winner=policy.equals(draft.dissoc(RoomManager.ROOM))?dest:
+				policy.equals(dest.dissoc(RoomManager.ROOM))?draft:RoomManager.ORDER.merge(dest,draft);
 			var rule=new RoomLattice(genesis(prior),creators,(a,k) -> false);
 			var room=new Room(new Root<>(),rule);
 			var merged=room.reconciler().merge(RT.ensureHashMap(prior.get(RoomManager.ROOM)),
 				RT.ensureHashMap(draft.get(RoomManager.ROOM)),RT.ensureHashMap(dest.get(RoomManager.ROOM)));
-			return MapEntry.create(id,dest.assoc(RoomManager.ROOM,merged));
+			return theirs.withValue(winner.assoc(RoomManager.ROOM,merged));
 		});
 	}
 }
