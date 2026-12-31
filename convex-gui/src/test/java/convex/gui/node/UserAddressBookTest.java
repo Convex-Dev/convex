@@ -30,7 +30,10 @@ class UserAddressBookTest {
 			assertFalse(book.isOpen());
 			assertNull(book.name(ALICE));
 			assertEquals(Set.of(),book.identities());
+			assertFalse(book.isSaved(ALICE));
 			assertThrows(IllegalStateException.class,() -> book.setName(ALICE,"Alice"));
+			assertThrows(IllegalStateException.class,() -> book.save(ALICE));
+			assertThrows(IllegalStateException.class,() -> book.remove(ALICE));
 
 			app.start().get(10,TimeUnit.SECONDS);
 			assertTrue(book.isOpen());
@@ -44,6 +47,31 @@ class UserAddressBookTest {
 			book.setName(ALICE,"Alice B");
 			assertEquals(named,signals.get());
 		}
+	}
+
+	@Test void savingNamingAndRemovingAreSeparate() {
+		var book=TestNodes.addressBook();
+		book.setName(ALICE," ");
+		assertFalse(book.isSaved(ALICE),"clearing no name saves nothing");
+
+		book.save(ALICE);
+		assertTrue(book.isSaved(ALICE));
+		assertNull(book.name(ALICE));
+		assertFalse(book.isSaved(HOSTED));
+
+		book.setName(ALICE,"Alice");
+		book.save(ALICE);
+		assertEquals(Strings.create("Alice"),book.name(ALICE),"saving again keeps what is recorded");
+		book.setName(ALICE,"");
+		assertNull(book.name(ALICE));
+		assertTrue(book.isSaved(ALICE),"clearing the name does not remove the identity");
+
+		book.setName(HOSTED,"Scout");
+		assertTrue(book.isSaved(HOSTED),"naming saves");
+		book.remove(HOSTED);
+		assertFalse(book.isSaved(HOSTED));
+		assertNull(book.name(HOSTED));
+		assertEquals(Set.of(ALICE),book.identities());
 	}
 
 	@Test void aNameBelongsToOneIdentityAndClearingItKeepsOtherData() {
@@ -63,9 +91,6 @@ class UserAddressBookTest {
 		book.setName(HOSTED," ");
 		assertNull(book.name(HOSTED));
 		assertEquals(Maps.of(note,Strings.create("Met at the library")),stored.get(HOSTED));
-
-		book.setName(ALICE,"");
-		assertEquals(Set.of(HOSTED),book.identities(),"an entry with nothing left in it goes");
-		assertEquals(4,saves.get());
+		assertEquals(3,saves.get());
 	}
 }

@@ -16,10 +16,11 @@ import convex.gui.components.ActionPanel;
 import convex.gui.components.BaseListComponent;
 import convex.gui.components.LatticePanel;
 import convex.gui.components.ScrollyList;
-import convex.gui.components.Toast;
 import convex.gui.identity.Identity;
 import convex.gui.identity.IdentityChip.Form;
+import convex.gui.identity.IdentityField;
 import convex.gui.identity.LocalName;
+import convex.gui.keys.KeyRing;
 import convex.gui.utils.Async;
 import net.miginfocom.swing.MigLayout;
 
@@ -41,11 +42,9 @@ class PeoplePanel extends LatticePanel<AVector<AHashMap<Keyword,ACell>>> {
 	}
 
 	private void followByDID(ActionEvent e) {
-		String text=SocialWidgets.ask(this,"Follow","DID of the person, such as did:key:z6Mk...");
-		if (text==null) return;
-		Identity person=Identity.parse(text);
-		if (person==null) Toast.display(this,"Not a DID: "+text,Toast.FAIL);
-		else follow(e,person.did(),true);
+		Identity person=IdentityField.ask(this,"Follow","DID of the person to follow:",
+			new IdentityField(KeyRing.get(),session.addressBook(),session.node().getDIDAuthorizer()));
+		if (person!=null) follow(e,person.did(),true);
 	}
 
 	private void follow(ActionEvent e,AString did,boolean following) {

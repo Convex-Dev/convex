@@ -99,6 +99,17 @@ public class KeyPairCombo extends JComboBox<AWalletEntry> implements AutoCloseab
 
 	}
 	
+	private String noneText="<no key pair set>";
+
+	/**
+	 * Sets the text shown for choosing no key pair
+	 * @param text Text for the empty choice
+	 */
+	public void setNoneText(String text) {
+		noneText=text;
+		repaint();
+	}
+
 	/** Renders a wallet entry as the identity of its key */
 	public class KeyPairRenderer implements ListCellRenderer<AWalletEntry> {
 		private final IdentityChip chip=new IdentityChip();
@@ -109,7 +120,7 @@ public class KeyPairCombo extends JComboBox<AWalletEntry> implements AutoCloseab
 			if (value!=null) {
 				chip.setIdentity(Identity.forKey(value.getPublicKey()));
 			} else {
-				chip.showNone("<no key pair set>");
+				chip.showNone(noneText);
 			}
 			chip.setOpaque(isSelected);
 			if (isSelected) chip.setBackground(list.getSelectionBackground());
