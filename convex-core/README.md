@@ -157,8 +157,10 @@ and replaces its value. `getEntry` distinguishes a stored nil from a missing
 key. `seek` returns the insertion position for a missing key, including
 `count()` beyond the last key. Slices use an exclusive end.
 
-Use `BTree.fromSorted(entries, order)` to load entries in one pass with
-linear work and a buffer proportional to the height of the tree. Each
+Use `BTree.fromSorted(entries, order)` with an `Iterable` or an `Iterator`.
+For example, `BTree.fromSorted(tree.listIterator(start), order)` packs the
+remaining entries from position `start`. Both overloads use one linear
+pass and a buffer proportional to the height of the tree. Each
 entry must follow the previous one strictly under the supplied comparator.
 `BTree.create(map, order)` sorts before packing. For a stream of callbacks
 use a single-use builder. For example, a difference from empty supplies

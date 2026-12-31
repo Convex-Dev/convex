@@ -74,6 +74,20 @@ class BTreeTest {
 		}
 	}
 
+	@Test void packRemainingIteratorEntries() throws Exception {
+		var source=build(100);
+		var entries=source.listIterator(23);
+		var packed=BTree.fromSorted(entries,ASC);
+		packed.validate();
+		source.slice(23,100).visitDifferences(packed,(a,b)->fail());
+		assertFalse(entries.hasNext());
+		assertEquals(0,BTree.fromSorted(entries,ASC).count());
+
+		var unordered=Arrays.asList(source.entryAt(2),source.entryAt(1),source.entryAt(3)).iterator();
+		assertThrows(IllegalArgumentException.class,()->BTree.fromSorted(unordered,ASC));
+		assertEquals(key(3),unordered.next().getKey());
+	}
+
 	@Test void concatenationHandlesShortRootsAndRejectsOverlap() throws Exception {
 		var original=build(5000);
 		for (int split:new int[]{0,1,7,16,17,201,2500,4999,5000}) {

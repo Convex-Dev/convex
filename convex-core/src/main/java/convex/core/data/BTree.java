@@ -3,6 +3,7 @@ package convex.core.data;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.ListIterator;
 import java.util.Map;
 import java.util.Objects;
@@ -62,8 +63,17 @@ public final class BTree<K extends ACell,V extends ACell> extends AOrderedTree<K
 	 */
 	public static <K extends ACell,V extends ACell> BTree<K,V> fromSorted(
 			Iterable<? extends Map.Entry<? extends K,? extends V>> entries,Comparator<? super K> comparator) {
+		return fromSorted(entries.iterator(),comparator);
+	}
+
+	/**
+	 * Pack the remaining entries from the iterator's current position in one pass.
+	 * Keys must be strictly increasing under the supplied comparator.
+	 */
+	public static <K extends ACell,V extends ACell> BTree<K,V> fromSorted(
+			Iterator<? extends Map.Entry<? extends K,? extends V>> entries,Comparator<? super K> comparator) {
 		var builder=new Builder<K,V>(comparator);
-		for (var entry:entries) builder.add(entry);
+		while (entries.hasNext()) builder.add(entries.next());
 		return builder.build();
 	}
 
