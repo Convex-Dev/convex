@@ -134,6 +134,33 @@ public class RowLWWTest {
 		}
 	}
 
+	/** Keys that differ only after 255 bytes share one index entry, so one row wins, under its own key. */
+	@Test
+	public void testRowsWithKeysTooLongToTellApart() {
+		String prefix = "k".repeat(255);
+		for (String longer : List.of("b", "b".repeat(5000))) {
+			for (String shorter : List.of("", "a")) {
+				ABlob first = Strings.create(prefix + shorter).toBlob();
+				ABlob second = Strings.create(prefix + longer).toBlob();
+				AVector<ACell> older = row(prefix + shorter, 200);
+				AVector<ACell> newer = row(prefix + longer, 300);
+				var expected = Index.of(second, newer).assoc(R, row("r", 200));
+				Index<ABlob, AVector<ACell>> a = Index.of(first, older);
+				Index<ABlob, AVector<ACell>> b = Index.of(second, newer);
+				a = a.assoc(R, row("r", 200));
+				b = b.assoc(R, row("r", 200));
+				for (Long otherTime : new Long[] {100L, null}) {
+					var time = otherTime == null ? null : CVMLong.create(otherTime);
+					assertEquals(expected, RowLWW.mergeRows(a, b, CVMLong.create(100), time));
+					assertEquals(expected, RowLWW.mergeRows(b, a, CVMLong.create(100), time));
+				}
+				var merged = RowLWW.mergeTable(entry(SCHEMA, 100, a), entry(SCHEMA, 100, b));
+				assertEquals(2, SQLTable.getLiveCount(merged));
+				assertEquals(merged, RowLWW.mergeTable(entry(SCHEMA, 100, b), entry(SCHEMA, 100, a)));
+			}
+		}
+	}
+
 	/** Two creations of a table are different tables: rows written to the earlier one before the later creation are dropped. */
 	@Test
 	public void testIndependentCreationsAreDifferentTables() {

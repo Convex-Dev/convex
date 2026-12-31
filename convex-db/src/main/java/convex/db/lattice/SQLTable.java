@@ -62,6 +62,9 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	/** Highest table format version this implementation reads and writes */
 	public static final long SUPPORTED_VERSION = 0;
 
+	/** Primary keys must differ within this many encoded bytes: the row index does not tell apart keys that differ only later. */
+	static final int UNIQUE_KEY_BYTES = Index.MAX_DEPTH / 2;
+
 	private final Supplier<CVMLong> clock;
 
 	/**
@@ -322,7 +325,10 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 		public AVector<ACell> selectByKey(ACell key) {
 			var values = SQLSchema.lookup(rows, key);
 			if (values == null) return null;
-			checked(definition.columnTypes(), SQLSchema.toKey(key), values);
+			var encoded = SQLSchema.toKey(key);
+			// The index compares only the first bytes, so this can be the row of another key
+			if (encoded.count() >= UNIQUE_KEY_BYTES && values.count() > 0 && !encoded.equals(SQLSchema.toKey(values.get(0)))) return null;
+			checked(definition.columnTypes(), encoded, values);
 			return key.equals(values.get(0)) ? values : null;
 		}
 	}

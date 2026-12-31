@@ -1,5 +1,6 @@
 package convex.db.lattice;
 
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
@@ -10,6 +11,7 @@ import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
+import convex.core.data.MapEntry;
 import convex.core.data.prim.CVMLong;
 import convex.core.util.MergeFunction;
 import convex.core.util.Utils;
@@ -192,6 +194,9 @@ public class RowLWW {
 	 * held only by {@code own} survives, so those rows are not visited: the cost is
 	 * proportional to the delivered rows, not to the table.</p>
 	 *
+	 * <p>Rows whose keys differ only after the first 255 bytes share one entry. The
+	 * winning row then keeps its own key.</p>
+	 *
 	 * @param own Established rows; null if absent
 	 * @param other Rows to merge in; null if absent
 	 * @param ownTime Ctime of the entry holding {@code own}; null if it carries only rows
@@ -203,6 +208,8 @@ public class RowLWW {
 		if (own == null && other == null) return null;
 		Index<ABlob, AVector<ACell>> base = (own == null) ? Index.none() : own;
 		Index<ABlob, AVector<ACell>> incoming = (other == null) ? Index.none() : other;
+		// The index merge keeps the own key of an entry whichever value wins
+		var rekeyed = new ArrayList<MapEntry<ABlob, AVector<ACell>>>();
 		MergeFunction<AVector<ACell>> rule = new MergeFunction<AVector<ACell>>() {
 			@Override
 			public AVector<ACell> merge(AVector<ACell> a, AVector<ACell> b) {
@@ -210,8 +217,21 @@ public class RowLWW {
 				if (b == null) return writtenSince(a, otherTime) ? a : null;
 				return mergeRow(a, b);
 			}
+
+			@Override
+			public AVector<ACell> merge(Object key, AVector<ACell> a, AVector<ACell> b) {
+				var row = merge(a, b);
+				if (a != null && row == b && key instanceof ABlob held && held.count() >= SQLTable.UNIQUE_KEY_BYTES) {
+					var winner = incoming.getEntry(held);
+					ACell winnerKey = (winner == null) ? null : winner.getKey();
+					if (winnerKey instanceof ABlob && !held.equals(winnerKey)) rekeyed.add(winner);
+				}
+				return row;
+			}
 		};
-		return (otherTime == null) ? base.merge(incoming, rule) : base.mergeDifferences(incoming, rule);
+		var merged = (otherTime == null) ? base.merge(incoming, rule) : base.mergeDifferences(incoming, rule);
+		for (var winner : rekeyed) merged = merged.assoc(winner.getKey(), winner.getValue());
+		return merged;
 	}
 
 	/** RowLWW retains tombstones, so the index size includes dead rows. */

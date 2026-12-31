@@ -65,6 +65,34 @@ class SQLTableValidationTest {
 		assertEquals(2, table.getRowCount());
 	}
 
+	/** Keys of any length are distinct when they differ in their first 255 bytes. */
+	@Test
+	void longKeysMustDifferInTheirFirst255Bytes() {
+		tables.createTable("items", new String[] {"id", "v"});
+		var name = Strings.create("items");
+		var tail = "k".repeat(300);
+		var first = Strings.create("a" + tail);
+		var second = Strings.create("b" + tail);
+		assertEquals(2, tables.insertNew(name, List.of(Vectors.of(first, 1), Vectors.of(second, 2))));
+		assertTrue(tables.insert("items", first, 3));
+		assertEquals(2, tables.getRowCount("items"));
+
+		// These share their first 255 bytes with a stored key, so have no entry of their own
+		var original = db.value();
+		var view = (TableView.Keyed) tables.getTableView("items");
+		assertEquals(Vectors.of(first, 3), view.selectByKey(first));
+		assertEquals(Vectors.of(second, 2), view.selectByKey(second));
+		for (var clash : List.of(Strings.create("a" + "k".repeat(254)), Strings.create("a" + tail + "x"))) {
+			assertNull(view.selectByKey(clash));
+			assertNull(tables.selectByKey("items", clash));
+			assertTrue(tables.isKeyOccupied(name, clash));
+			assertFalse(tables.deleteByKey("items", clash));
+			assertThrows(DuplicateKeyException.class, () -> tables.insert("items", clash, 4));
+			assertThrows(DuplicateKeyException.class, () -> tables.insertNew(name, List.of(Vectors.of(clash, 4))));
+			assertSame(original, db.value());
+		}
+	}
+
 	@Test
 	void nativeValuesSurviveButBothLogicalReadPathsRejectInvalidReplicatedRows() {
 		tables.createTable("items", new String[] {"id", "n"}, new ConvexType[] {ConvexType.INTEGER, ConvexType.INTEGER});
