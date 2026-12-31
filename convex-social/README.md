@@ -134,8 +134,8 @@ cursor to `Social.connect(cursor, authoriser, signer, clock)`. The no-policy
 
 ### Experimental social events
 
-Try the [draft social event model](docs/EVENTS.md) independently of existing
-feeds and rooms. Edit an unsigned map in a transaction, sign a snapshot and
+Try the [draft social event model](docs/EVENTS.md) shared by rooms and
+public feeds. Edit an unsigned map in a transaction, sign a snapshot and
 use its 24-byte ID as a chronological index key. Sign a
 [complete public feed](docs/EVENTS.md#a-complete-public-feed) of your own
 posts and reposts, each with its original author's signature.

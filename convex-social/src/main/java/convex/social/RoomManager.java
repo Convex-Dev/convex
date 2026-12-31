@@ -130,13 +130,13 @@ public final class RoomManager {
 	}
 
 	RoomManager(AForkableCursor<AHashMap<Keyword,ACell>> slot,SignedData<?> genesis,DIDKeyAuthorizer creators,
-			Supplier<CVMLong> clock,Supplier<DIDKeyAuthorizer> authorities) {
+			Supplier<CVMLong> clock,Supplier<DIDKeyAuthorizer> authorities,Room.PostCounter counter) {
 		this.slot=slot;
 		this.clock=clock;
 		this.creators=creators;
 		this.authorities=authorities;
 		this.rule=new RoomLattice(genesis,creators,this::canPost);
-		this.room=new Room(slot.path(ROOM),rule);
+		this.room=new Room(slot.path(ROOM),rule,System::currentTimeMillis,counter);
 	}
 
 	/** Live local component for authoring, observation and history. */
@@ -268,15 +268,15 @@ public final class RoomManager {
 	public AHashMap<Keyword,ACell> pageFor(AccountKey peer,Blob before,int limit) {
 		var snapshot=sharedSnapshot(peer);
 		if (snapshot==null) return null;
-		return rule.zero().assoc(RoomLattice.POSTS,snapshot.entriesBefore(before,limit));
+		return rule.zero().assoc(RoomLattice.EVENTS,snapshot.entriesBefore(before,limit));
 	}
 
-	/** A single observed post, even when it sorts before the latest page. */
+	/** A single observed event of any type, even when it sorts before the latest page. */
 	public AHashMap<Keyword,ACell> postFor(AccountKey peer,Blob id) {
 		var snapshot=sharedSnapshot(peer);
 		if (snapshot==null) return null;
 		var post=snapshot.envelope(id);
-		return post==null?null:rule.zero().assoc(RoomLattice.POSTS,Index.create(id,post));
+		return post==null?null:rule.zero().assoc(RoomLattice.EVENTS,Index.create(id,post));
 	}
 
 	/** Export the current metadata explicitly. No posts or local policy are included. */

@@ -11,50 +11,38 @@ import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
-import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Blob;
-import convex.core.data.Hash;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
-import convex.core.data.Vectors;
-import convex.core.data.impl.LongBlob;
-import convex.core.data.prim.AInteger;
-import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.lattice.ALattice;
 import convex.lattice.generic.AUnionLattice;
 import convex.lattice.generic.AValueLattice;
 
 /**
- * A room record with a signed genesis, locally managed metadata and signed posts.
- * Each post key binds the author's time and the hash of the complete
- * envelope. Anyone holding two replicas can
- * combine them without signing. The embedding supplies the rule for which
- * keys may speak for which actors in this room.
+ * Admission and P2P routing for a room of signed social events. The opening
+ * event fixes its identity. Replicas can combine entries without a room key.
  */
 public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
-	public static final Keyword POSTS=Keyword.intern("posts");
-	public static final Keyword CREATOR=Keyword.intern("creator");
+	public static final Keyword EVENTS=Keyword.intern("events");
+	public static final Keyword ROOM=Keyword.intern("room");
+	public static final Keyword REPLY_TO=Keyword.intern("reply-to");
 	public static final Keyword NONCE=Keyword.intern("nonce");
-	private static final AString CREATION=Strings.intern("convex-social-room-create-v1");
-	private static final AString CONTEXT=Strings.intern("convex-social-room-post-v1");
 	private static final int NONCE_BYTES=16;
-	static final int ROOM_ID_BYTES=16;
 	private static final SecureRandom RANDOM=new SecureRandom();
-	private static final int POST_ID_BYTES=Long.BYTES+Hash.LENGTH;
 
 	private final SignedData<?> genesis;
 	private final AString initialName;
 	private final AString creatorDID;
 	private final AString sourceDID;
 	private final Blob roomID;
-	private final BiPredicate<AString,AccountKey> writers;
+	private final DIDKeyAuthorizer writers;
 	private final AHashMap<Keyword,ACell> empty;
-	private final Posts posts=new Posts();
+	private final Events events=new Events();
 
 	/** Create an unnamed conversation. */
 	public static SignedData<AHashMap<Keyword,ACell>> createGenesis(AKeyPair creator) {
@@ -66,44 +54,46 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 		return createGenesis(creator,initialName,null,null);
 	}
 
-	/**
-	 * Sign a fresh creation map. Null omits an optional field. The creator defaults
-	 * to the signing key's DID. A source names a suggested authority for metadata.
-	 */
+	/** The signing key's DID is the default author. The source suggests a metadata authority. */
 	public static SignedData<AHashMap<Keyword,ACell>> createGenesis(AKeyPair signer,String initialName,
 			AString creatorDID,AString sourceDID) {
-		AHashMap<Keyword,ACell> creation=Maps.of(Keywords.TYPE,CREATION,NONCE,Blob.createRandom(RANDOM,NONCE_BYTES));
+		return createGenesis(signer,initialName,creatorDID,sourceDID,null);
+	}
+
+	/** Create an opening event, optionally with a signed conversation starter. */
+	public static SignedData<AHashMap<Keyword,ACell>> createGenesis(AKeyPair signer,String initialName,
+			AString creatorDID,AString sourceDID,String text) {
+		return createGenesis(signer,initialName,creatorDID,sourceDID,text,System.currentTimeMillis());
+	}
+
+	static SignedData<AHashMap<Keyword,ACell>> createGenesis(AKeyPair signer,String initialName,
+			AString creatorDID,AString sourceDID,String text,long timestamp) {
+		if (creatorDID==null) creatorDID=DID.forKey(signer.getAccountKey());
+		AHashMap<Keyword,ACell> creation=Maps.of(Keywords.TYPE,ROOM,SocialEvent.AUTHOR,creatorDID,
+			SocialEvent.TS,timestamp,NONCE,nonce());
 		if (initialName!=null) creation=creation.assoc(Keywords.NAME,Strings.create(initialName));
-		if (creatorDID!=null) creation=creation.assoc(CREATOR,creatorDID);
 		if (sourceDID!=null) creation=creation.assoc(Keywords.SOURCE,sourceDID);
+		if (text!=null) creation=creation.assoc(SocialEvent.TEXT,Strings.create(text));
 		validateCreation(creation);
 		return signer.signData(creation);
 	}
+
+	static Blob nonce() { return Blob.createRandom(RANDOM,NONCE_BYTES); }
 
 	static boolean validName(ACell value) {
 		return value instanceof AString name && !name.isBlank();
 	}
 
 	private static void validateCreation(AHashMap<?,?> creation) {
-		if (!CREATION.equals(creation.get(Keywords.TYPE)) || !(creation.get(NONCE) instanceof Blob nonce)
-				|| nonce.count()!=NONCE_BYTES || (creation.containsKey(Keywords.NAME) && !validName(creation.get(Keywords.NAME)))) {
-			throw new IllegalArgumentException("Invalid room creation");
+		if (SocialEvent.time(creation)<0 || !ROOM.equals(creation.get(Keywords.TYPE)) || creation.containsKey(ROOM)
+				|| !(creation.get(SocialEvent.AUTHOR) instanceof AString author) || !DID.isCanonicalBase(author)
+				|| !(creation.get(NONCE) instanceof Blob nonce) || nonce.count()!=NONCE_BYTES
+				|| (creation.containsKey(Keywords.NAME) && !validName(creation.get(Keywords.NAME)))
+				|| (creation.containsKey(SocialEvent.TEXT) && !SocialEvent.validText(creation.get(SocialEvent.TEXT)))
+				|| (creation.containsKey(Keywords.SOURCE) && (!(creation.get(Keywords.SOURCE) instanceof AString did)
+					|| !DID.isCanonicalBase(did)))) {
+			throw new IllegalArgumentException("Invalid room opening event");
 		}
-		for (Keyword field:new Keyword[]{CREATOR,Keywords.SOURCE}) {
-			if (creation.containsKey(field) && (!(creation.get(field) instanceof AString did) || !DID.isCanonicalBase(did))) {
-				throw new IllegalArgumentException("Invalid room DID for "+field);
-			}
-		}
-	}
-
-	private static AHashMap<?,?> creationFields(ACell payload) {
-		if (payload instanceof AHashMap<?,?> map) return map;
-		// Read earlier vector records without rewriting the signed value or its ID.
-		if (payload instanceof AVector<?> v && (v.count()==2 || v.count()==3)) {
-			AHashMap<Keyword,ACell> fields=Maps.of(Keywords.TYPE,v.get(0),NONCE,v.get(1));
-			return v.count()==3?fields.assoc(Keywords.NAME,v.get(2)):fields;
-		}
-		throw new IllegalArgumentException("Invalid room creation payload");
 	}
 
 	/**
@@ -117,24 +107,18 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 
 	/** Use an authenticated authority snapshot for an explicit creator, independently of post writers. */
 	public RoomLattice(SignedData<?> genesis,DIDKeyAuthorizer creators,BiPredicate<AString,AccountKey> writers) {
-		if (genesis==null || genesis.getAccountKey()==null || !genesis.checkSignature()) {
-			throw new IllegalArgumentException("Invalid room genesis");
+		if (genesis==null || !(genesis.getValue() instanceof AHashMap<?,?> creation)) {
+			throw new IllegalArgumentException("Expected a signed room opening event");
 		}
-		var creation=creationFields(genesis.getValue());
 		validateCreation(creation);
-		var creator=(AString)creation.get(CREATOR);
-		if (creator!=null && !creators.safeAuthorises(creator,genesis.getAccountKey())) {
-			throw new IllegalArgumentException("Unauthorised room creator");
-		}
+		this.roomID=SignedSocialEvent.verifiedKey(genesis,creators);
+		if (roomID==null) throw new IllegalArgumentException("Invalid or unauthorised room opening event");
 		this.genesis=genesis;
 		this.initialName=(AString)creation.get(Keywords.NAME);
-		this.creatorDID=creator==null?DID.forKey(genesis.getAccountKey()):creator;
+		this.creatorDID=(AString)creation.get(SocialEvent.AUTHOR);
 		this.sourceDID=(AString)creation.get(Keywords.SOURCE);
-		// Take the suffix of the verified Ed25519 signature in wire order.
-		var signature=genesis.getSignature();
-		this.roomID=signature.slice(signature.count()-ROOM_ID_BYTES,signature.count());
-		this.writers=Objects.requireNonNull(writers);
-		this.empty=Maps.of(Keywords.GENESIS,genesis,Keywords.METADATA,Maps.empty(),POSTS,Index.none());
+		this.writers=Objects.requireNonNull(writers)::test;
+		this.empty=Maps.of(Keywords.GENESIS,genesis,Keywords.METADATA,Maps.empty(),EVENTS,Index.none());
 	}
 
 	public SignedData<?> genesis() { return genesis; }
@@ -143,19 +127,11 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 	public AString sourceDID() { return sourceDID; }
 	public Blob roomID() { return roomID; }
 
-	static Blob postID(long time,SignedData<?> signed) {
-		return LongBlob.create(time).append(signed.getHash()).toFlatBlob();
-	}
-
-	static boolean validID(ACell id) {
-		return id instanceof Blob b && b.count()==POST_ID_BYTES && b.longAt(0)>=0;
-	}
-
 	@Override public AHashMap<Keyword,ACell> zero() { return empty; }
 
 	@Override public boolean checkForeign(AHashMap<Keyword,ACell> value) {
 		// Untrusted metadata is never imported by ordinary delivery.
-		return value!=null && genesis.equals(value.get(Keywords.GENESIS)) && value.get(POSTS) instanceof Index<?,?>;
+		return value!=null && genesis.equals(value.get(Keywords.GENESIS)) && value.get(EVENTS) instanceof Index<?,?>;
 	}
 
 	/** A local cursor cannot silently change rooms, even when both have no posts. */
@@ -166,45 +142,42 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 	}
 
 	Index<Blob,ACell> entries(AHashMap<Keyword,ACell> record) {
-		return RT.ensureIndex(local(record).get(POSTS));
+		return RT.ensureIndex(local(record).get(EVENTS));
 	}
 
 	@Override public AHashMap<Keyword,ACell> merge(AHashMap<Keyword,ACell> own,AHashMap<Keyword,ACell> other) {
 		if (!checkForeign(other)) return own;
 		var held=entries(own);
-		Index<Blob,ACell> incoming=RT.ensureIndex(other.get(POSTS));
-		var merged=posts.merge(held,incoming);
+		Index<Blob,ACell> incoming=RT.ensureIndex(other.get(EVENTS));
+		var merged=events.merge(held,incoming);
 		// A rejected page or single post must not initialise an absent room.
 		if (own==null && !incoming.isEmpty() && merged.isEmpty()) return null;
-		return (own==null?empty:own).assoc(POSTS,merged);
+		return (own==null?empty:own).assoc(EVENTS,merged);
 	}
 
 	@SuppressWarnings("unchecked")
 	@Override public <T extends ACell> ALattice<T> path(ACell key) {
-		return POSTS.equals(key)?(ALattice<T>)posts:null;
+		return EVENTS.equals(key)?(ALattice<T>)events:null;
 	}
 
-	private final class Posts extends AUnionLattice<Blob,ACell,Index<Blob,ACell>> {
+	private final class Events extends AUnionLattice<Blob,ACell,Index<Blob,ACell>> {
 		@Override public Index<Blob,ACell> zero() { return Index.none(); }
 		@Override public boolean checkForeign(Index<Blob,ACell> value) { return value!=null; }
 
 		@SuppressWarnings("unchecked")
 		@Override public <T extends ACell> ALattice<T> path(ACell key) {
-			return (ALattice<T>)postRule(key);
+			return (ALattice<T>)eventRule(key);
 		}
 	}
 
-	AValueLattice<ACell> postRule(ACell key) {
-		if (!validID(key)) return null;
+	private AValueLattice<ACell> eventRule(ACell key) {
+		if (!SignedSocialEvent.validID(key)) return null;
 		return new AValueLattice<>() {
 			@Override public ACell zero() { return null; }
 
 			@Override public boolean checkForeign(ACell value) {
-				if (!(value instanceof SignedData<?> signed) || signed.getAccountKey()==null) return false;
-				if (!(signed.getValue() instanceof AVector<?> post) || !validPayload(post)) return false;
-				long time=((AInteger)post.get(3)).longValue();
-				return key.equals(postID(time,signed)) && signed.checkSignature()
-						&& writers.test((AString)post.get(2),signed.getAccountKey());
+				return value instanceof SignedData<?> signed && linked(signed)
+					&& SignedSocialEvent.accepts((Blob)key,signed,writers);
 			}
 
 			@Override public ACell merge(ACell own,ACell other) {
@@ -213,32 +186,34 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 		};
 	}
 
-	AVector<ACell> payload(AString actor,long time,String text,Blob replyTo) {
-		AVector<ACell> post=Vectors.create(CONTEXT,roomID,actor,CVMLong.create(time),
-			Blob.createRandom(RANDOM,NONCE_BYTES),Strings.create(text),replyTo);
-		if (!validPayload(post)) throw new IllegalArgumentException("Invalid room post");
-		return post;
+	/** Apply the same admission checks when the caller has no index key yet. */
+	Blob verifiedKey(SignedData<?> event) {
+		return event!=null && linked(event)?SignedSocialEvent.verifiedKey(event,writers):null;
 	}
 
-	/** Decode an entry that has already passed admission. */
+	private boolean linked(SignedData<?> event) {
+		if (!(event.getValue() instanceof AHashMap<?,?> fields)) return false;
+		return roomID.equals(fields.get(ROOM)) && !ROOM.equals(fields.get(Keywords.TYPE))
+			&& validActor(fields.get(SocialEvent.AUTHOR))
+			&& (!fields.containsKey(REPLY_TO) || SignedSocialEvent.validID(fields.get(REPLY_TO)))
+			&& (!fields.containsKey(SocialEvent.TEXT) || SocialEvent.POST.equals(fields.get(Keywords.TYPE))
+				|| SocialEvent.validText(fields.get(SocialEvent.TEXT)));
+	}
+
+	static boolean isPost(ACell value) {
+		return SocialEvent.POST.equals(((AHashMap<?,?>)((SignedData<?>)value).getValue()).get(Keywords.TYPE));
+	}
+
+	/** Only authored text posts enter the chat projection. */
 	static Room.Post read(Blob id,ACell value) {
+		if (!isPost(value)) return null;
 		var signed=(SignedData<?>)value;
-		var post=(AVector<?>)signed.getValue();
-		return new Room.Post(id,(AString)post.get(2),signed.getAccountKey(),id.longAt(0),
-			(AString)post.get(5),(Blob)post.get(6));
+		var fields=(AHashMap<?,?>)signed.getValue();
+		return new Room.Post(id,(AString)fields.get(SocialEvent.AUTHOR),signed.getAccountKey(),SocialEvent.time(fields),
+			(AString)fields.get(SocialEvent.TEXT),(Blob)fields.get(REPLY_TO));
 	}
 
 	static boolean validActor(ACell value) {
 		return value instanceof AString actor && actor.count()<=1024 && !actor.isBlank();
-	}
-
-	// [context room actor timestamp nonce text reply-to]. Replies may arrive first.
-	private boolean validPayload(AVector<?> post) {
-		return post.count()==7 && CONTEXT.equals(post.get(0)) && roomID.equals(post.get(1))
-				&& validActor(post.get(2))
-				&& AInteger.isLong(post.get(3)) && ((AInteger)post.get(3)).longValue()>=0
-				&& post.get(4) instanceof Blob nonce && nonce.count()==NONCE_BYTES
-				&& post.get(5) instanceof AString text && text.count()<=Room.MAX_TEXT_BYTES && !text.isBlank()
-				&& (post.get(6)==null || validID(post.get(6)));
 	}
 }

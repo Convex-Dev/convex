@@ -39,7 +39,7 @@ public final class P2PRooms {
 		return page!=null && node.sendPrivateMessage(peer,Vectors.create(PAGE,id,page));
 	}
 
-	/** Forward one observed post without inferring its position from the arrival time. */
+	/** Forward one observed event of any type without inferring its position from arrival time. */
 	public boolean sendPost(Blob id,AccountKey peer,Blob postID) {
 		var manager=rooms.get(id);
 		if (manager==null) return false;

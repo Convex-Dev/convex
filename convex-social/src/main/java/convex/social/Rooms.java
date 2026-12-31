@@ -1,6 +1,9 @@
 package convex.social;
 
+import java.util.Collections;
+import java.util.Map;
 import java.util.Objects;
+import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
@@ -32,6 +35,7 @@ import convex.lattice.cursor.Root;
  */
 public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 		implements TransactionalComponent<Index<Blob,ACell>,Rooms> {
+	private final Map<Blob,Room.PostCounter> counters;
 	private final DIDKeyAuthorizer creators;
 	private final Supplier<CVMLong> clock;
 	private final Supplier<DIDKeyAuthorizer> authorities;
@@ -55,7 +59,13 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 	 */
 	public Rooms(AForkableCursor<Index<Blob,ACell>> cursor,DIDKeyAuthorizer creators,Supplier<CVMLong> clock,
 			Supplier<DIDKeyAuthorizer> authorities) {
+		this(cursor,creators,clock,authorities,Collections.synchronizedMap(new WeakHashMap<>()));
+	}
+
+	private Rooms(AForkableCursor<Index<Blob,ACell>> cursor,DIDKeyAuthorizer creators,Supplier<CVMLong> clock,
+			Supplier<DIDKeyAuthorizer> authorities,Map<Blob,Room.PostCounter> counters) {
 		super(cursor);
+		this.counters=counters;
 		this.creators=Objects.requireNonNull(creators);
 		this.clock=Objects.requireNonNull(clock);
 		this.authorities=Objects.requireNonNull(authorities);
@@ -63,7 +73,7 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 
 	/** Use current authority snapshots for this view and its managers. Storage is shared. */
 	public Rooms withAuthorities(Supplier<DIDKeyAuthorizer> authorities) {
-		return new Rooms(storage,creators,clock,authorities);
+		return new Rooms(storage,creators,clock,authorities,counters);
 	}
 
 	private static Supplier<CVMLong> defaultClock() {
@@ -75,9 +85,9 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 	@Override public Rooms rebind(AForkableCursor<Index<Blob,ACell>> cursor) {
 		if (cursor.isReadOnly()) {
 			var fixed=authorities.get();
-			return new Rooms(cursor,creators,clock,() -> fixed);
+			return new Rooms(cursor,creators,clock,() -> fixed,counters);
 		}
-		return new Rooms(cursor,creators,clock,authorities);
+		return new Rooms(cursor,creators,clock,authorities,counters);
 	}
 	@Override public Rooms snapshot() { return rebind(storage.snapshot()); }
 	@Override public Rooms fork() { return rebind(storage.fork()); }
@@ -96,19 +106,31 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 	/** Iterate a snapshot for a stable listing. */
 	public Blob idAt(long position) { return entries().entryAt(position).getKey(); }
 
+	// Share the count across repeated get() calls. The stored ID keeps the weak key alive.
+	private Room.PostCounter counter(Blob id) {
+		return counters.computeIfAbsent(id,k -> new Room.PostCounter());
+	}
+
 	/** Open a room that is already managed, or return null. */
 	public RoomManager get(Blob id) {
-		if (id==null || id.count()!=RoomLattice.ROOM_ID_BYTES) return null;
-		var slot=index().get(id);
+		if (!SignedSocialEvent.validID(id)) return null;
+		var entry=index().getEntry(id);
+		if (entry==null) return null;
+		var slot=entry.getValue();
 		if (slot==null || RoomManager.removed(slot)) return null;
-		var manager=new RoomManager(storage.path(id),genesis(slot),creators,clock,authorities);
+		var manager=new RoomManager(storage.path(id),genesis(slot),creators,clock,authorities,counter(entry.getKey()));
 		if (!id.equals(manager.roomID())) throw new IllegalStateException("Mismatched room ID");
 		return manager;
 	}
 
 	/** Create locally and explicitly grant the creating key permission to post. */
 	public RoomManager create(AKeyPair creator,String name) {
-		return add(RoomLattice.createGenesis(creator,name),true);
+		return create(creator,name,null);
+	}
+
+	/** Create a room with a creator-signed opening message. */
+	public RoomManager create(AKeyPair creator,String name,String text) {
+		return add(RoomLattice.createGenesis(creator,name,null,null,text),true);
 	}
 
 	/** Pin the exact genesis. Joining again preserves posts and all local decisions. */
@@ -128,12 +150,12 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 			if (!genesis.equals(genesis(previous))) throw new IllegalArgumentException("Room ID already in use");
 			return held;
 		});
-		return new RoomManager(storage.path(id),genesis,creators,clock,authorities);
+		return new RoomManager(storage.path(id),genesis,creators,clock,authorities,counter(id));
 	}
 
 	/** Forget the room and its grants, retaining a marker for trusted private replicas. */
 	public boolean leave(Blob id) {
-		if (id==null || id.count()!=RoomLattice.ROOM_ID_BYTES) return false;
+		if (!SignedSocialEvent.validID(id)) return false;
 		var before=storage.getAndUpdate(held -> {
 			if (held==null || !held.containsKey(id) || RoomManager.removed(held.get(id))) return held;
 			return held.assoc(id,Maps.of(RoomManager.TS,Objects.requireNonNull(clock.get())));
@@ -162,7 +184,7 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 					throw new IllegalStateException("Room merge requires a room ID");
 				}
 				@Override public ACell merge(Object key,ACell a,ACell b) {
-					if (b==null || !(key instanceof Blob id) || id.count()!=RoomLattice.ROOM_ID_BYTES) return a;
+					if (b==null || !(key instanceof Blob id) || !SignedSocialEvent.validID(id)) return a;
 					return mergeManager(id,a,b);
 				}
 			});
@@ -207,7 +229,7 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 			// A changed admission policy can invalidate a pending delivery. Retry the
 			// transaction against the current grants before publishing those posts.
 			if (RoomManager.admissionChanged(prior,dest) && !Utils.equals(
-					RT.getIn(prior,RoomManager.ROOM,RoomLattice.POSTS),RT.getIn(draft,RoomManager.ROOM,RoomLattice.POSTS))) {
+					RT.getIn(prior,RoomManager.ROOM,RoomLattice.EVENTS),RT.getIn(draft,RoomManager.ROOM,RoomLattice.EVENTS))) {
 				throw new MergeConflictException("Concurrent room policy change");
 			}
 			var policy=prior.dissoc(RoomManager.ROOM);

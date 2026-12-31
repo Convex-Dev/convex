@@ -10,7 +10,7 @@ network connection or dependency on a user's public feed.
 
 Use [Rooms](../src/main/java/convex/social/Rooms.java) as the private
 collection for one application or principal. Bind it to a local cursor
-holding an `Index<Blob,ACell>`, keyed by the 16-byte room ID. Each
+holding an `Index<Blob,ACell>`, keyed by the 24-byte opening event ID. Each
 [RoomManager](../src/main/java/convex/social/RoomManager.java) manages one
 room and its local grants. Keep this index and its store out of served roots.
 Only send the selected room data.
@@ -103,7 +103,7 @@ wraps the room it manages. A typical entry looks like this.
  :sources       #{"did:convex:42"}
  :shares        #{"did:convex:57"}
  :metadata-from "did:convex:42"
- :room          {:genesis ... :metadata {...} :posts ...}}
+ :room          {:genesis ... :metadata {...} :events ...}}
 ```
 
 `:sources` identifies peers allowed to supply posts. `:shares` identifies
@@ -177,57 +177,89 @@ Blob question = left.post(alice, "Ready?");
 right.merge(left.value());
 Blob answer = right.post(DID.forKey(agent.getAccountKey()),
     agent::signData, "Ready.", question);
-left.mergeAt(right.envelope(answer), RoomLattice.POSTS, answer);
+left.mergeAt(right.envelope(answer), RoomLattice.EVENTS, answer);
 assert left.value().equals(right.value());
 ```
 
 ## Room identity
 
-The room record stores the signed creation, unsigned metadata and ordered posts.
+A room indexes independently signed [social events](EVENTS.md). The
+creator signs an opening event once. Its 24-byte event ID is the room ID.
+The opening stays under `:genesis`, outside the index, so a replica can
+verify the identity before it has received any history.
 
 ```clojure
-{:genesis  <signed {:type "convex-social-room-create-v1"
+{:genesis  <signed {:type :room
+                    :author "did:convex:13"
+                    :ts 1730000000000
                     :nonce <16 random bytes>
                     :name "Research"
-                    :creator "did:convex:13"
+                    :text "What should we investigate?"
                     :source "did:convex:42"}>
  :metadata {:name "Research group" :description "Weekly planning"}
- :posts    <Index from post ID to signed post>}
+ :events   <Index from event ID to signed event>}
 ```
 
-`RoomLattice` verifies the creation signature and pins that exact genesis.
-The signed map requires `:type` and `:nonce`. The three remaining fields
-are optional. Earlier signed vectors remain readable with their original
-signatures and IDs.
+The name, opening text and suggested metadata source are optional.
+Use `rooms.create(alice, "Research", "What should we investigate?")`
+to supply opening text. The nonce distinguishes identical openings made
+in the same millisecond. A subscriber pins the exact signed genesis.
+Reject a different genesis claiming an ID already in use. Creating a
+genesis confers no rights to post or manage a replica.
 
-An application can pin the full genesis hash with `rule.genesis().getHash()`.
-This hash stays fixed as the room gains posts or its metadata changes.
-`roomID()` returns the last 16 bytes of that Ed25519 signature (byte
-offsets 48 through 63 in wire order). These bytes come from the scalar
-`S`, whose calculation incorporates a hash covering the creator key and
-encoded creation message. Deriving the ID requires no additional hash
-of the signed cell. See [RFC 8032 §5.1.6](https://www.rfc-editor.org/rfc/rfc8032.html#section-5.1.6).
+**Format change.** This experiment replaces earlier room records outright.
+Use a fresh collection. Previous 16-byte room IDs, 40-byte post IDs and
+signed vectors cannot be reinterpreted as events. Existing applications
+must check their store format before opening it with this API.
 
-Each author signs this ID as part of the post. Reusing the random 16-byte
-creation nonce with another creator key normally yields a different ID.
-Moving a post to a different ID requires the author to sign again.
-The suffix is a compact identifier with no guarantee of 128 bits of
-collision resistance. Posts bind only to that ID, so applications should
-reject a different genesis claiming an ID they already know.
+## Which events belong in a room?
 
-Copying the entire genesis creates a replica of the same conversation.
-A venue should pin the expected genesis when accepting an invitation and
-recognise the same room under different local names. Anyone can copy or
-quote the text. The signature establishes where the author posted it.
-Creation alone grants no posting or moderation rights.
+Every entry must name this opening event in its signed `:room` field.
+The author signs a map. A reply might look like this.
 
-Posts from earlier development builds using a 32-byte room ID or a
-truncated genesis hash need new signatures for the new room ID.
+```clojure
+{:type :post
+ :author "did:convex:57"
+ :ts 1730000000123
+ :room <opening event ID>
+ :reply-to <previous event ID>
+ :text "Let's investigate offline delivery."
+ :nonce <16 random bytes>}
+```
+
+The room checks the link, event ID, signature, author and local writer
+permission. A reply can arrive before its parent. An ordinary top-level
+post omits `:reply-to`. Curators choose which eligible entries to keep
+and share. Unlike a signed public feed, a room has no single owner
+declaring the complete set. Replicas union valid events independently.
+
+A feed can include an existing room post unchanged. Publishing it there
+reveals its text and room link to feed readers. To share a reference in
+another room, sign a new `:repost` with the destination `:room` and the
+original ID in `:target`. The reference reveals the ID, including its
+timestamp. It does not copy the source text, fetch the target or grant
+access to the source room. Verify the original separately if available.
+
+```java
+var feed = PublicFeed.create(alice);
+assert feed.events().include(left.envelope(question)).equals(question);
+var discussion = new Rooms(new Root<>()).create(alice, "Discussion").room();
+var reference = discussion.repost(alice, question);
+assert discussion.envelope(reference) != null;
+assert discussion.envelope(question) == null;
+assert discussion.count() == 0;
+```
+
+For an externally signed event, use `room.include(signed)`. A feed entry
+without the correct signed room link is rejected. An application can
+prepare an event with `SocialEvent.draft(...)`, set `RoomLattice.ROOM`
+to `room.roomID()` before signing and then include the result in both
+collections. The application decides what to publish.
 
 ## Creator and authoritative source
 
-The signer creates the room on behalf of `:creator`. When omitted,
-`room.creatorDID()` returns the signer's `did:key`. An explicit creator
+The opening event carries the creator DID in `:author`. By default
+`createGenesis` writes the signer's `did:key`. An explicit creator
 must authorise the signing key. The default constructor checks `did:key`.
 For an indirect DID, pass an authenticated `DIDKeyAuthorizer` for the
 creation as a separate argument from the post writer rule. Retain that
@@ -309,20 +341,25 @@ The component has no membership or revocation protocol.
 
 ## Reading and merging
 
-The room record holds an ordered `Index` under `:posts`. Its keys sort
-first by the author's epoch millisecond (eight bytes, big-endian), then
-by the hash of the signed envelope. Replicas with the same posts agree
-on their order even when posts arrive late or share a timestamp. This
-order reflects authors' clocks and can put a reply before its parent.
+The `:events` index uses the [draft event ID](EVENTS.md#lattice-values).
+Author time comes first, followed by a signed envelope hash prefix and two
+reserved zero bytes. This order can put a reply before its parent.
 
-* `post` returns a stable ID. `get(id)` and `envelope(id)` return null for a
-  missing post. A reply can arrive before its parent.
-* `history(null, 20)` returns the latest posts first. Continue with the last
-  post's ID as the exclusive bound. Page a `snapshot()` for a fixed history.
-  `entriesBefore(before, limit)` selects the same entries as a mergeable
-  Index in ascending key order. The lowest key continues towards older posts.
-* `merge` accepts a complete room record. Use `mergeAt(page, RoomLattice.POSTS)`
-  for a page and `mergeAt(envelope, RoomLattice.POSTS, id)` for one entry.
+* **Chat.** `get(id)`, `count()`, `history(before, limit)` and
+  `visitNewPosts` project only `:post` entries. The opening, reposts and
+  other event types never appear as chat text. History is newest first.
+  Pass null for the latest page, then the last returned ID as the exclusive
+  bound. Use a snapshot for stable paging. Counting text posts requires an
+  initial scan. Repeated lookups through one `Rooms` collection share a
+  cached count and can apply differences while the earlier index is available.
+* **All contributions.** `events()` returns the immutable index at read
+  time. Use `events().count()` for its size, `envelope(id)` for a signed
+  value and `visitNewEvents` to observe new entries of every type.
+  `entriesBefore(before, limit)` returns a mergeable page in ascending
+  key order. Continue with its lowest key. Use `genesis()` to retrieve
+  the opening separately.
+* `merge` accepts a complete room record. Use `mergeAt(page, RoomLattice.EVENTS)`
+  for a page and `mergeAt(envelope, RoomLattice.EVENTS, id)` for one entry.
   All three check the original signature, room, actor, content and ID.
   Replaying an envelope is harmless. Calling `post` again creates another
   message, even for identical text at the same instant. Retry delivery with
@@ -337,8 +374,8 @@ order reflects authors' clocks and can put a reply before its parent.
 
 Each entry carries one signed statement scoped to the room and format.
 Text must be nonblank and at most 32 KiB in UTF-8. Actor identifiers must
-be nonblank and at most 1,024 bytes. Each signed statement includes a
-fresh 16-byte post nonce. The union of valid entries
+be nonblank and at most 1,024 bytes. The local posting and reposting helpers add a
+fresh 16-byte nonce. The union of valid entries
 preserves concurrent posts without requiring any replica to sign the result.
 
 Use a fresh cursor or one holding previously admitted state for this room.
@@ -383,7 +420,7 @@ the intended room and retain writer validation on incoming merges. A group
 policy alone does not select or publish content.
 
 The application chooses recipients, when to send, how to catch up on
-reconnect and when to retry. A watch can signal new posts for `sendPost`
+reconnect and when to retry. A watch can use `visitNewEvents` to signal entries for `sendPost`
 by ID. Suppress repeat deliveries and bound pending work.
 
 ### Direct composition
@@ -411,7 +448,7 @@ audiences. Every peer allowed to replicate the value can read its contents.
 **Point messages.** Keep the room on a separate cursor. The application can
 send a page of signed entries with `node.sendPrivateMessage(destination, page)`. Check
 the sender, destination, encryption status and intended room before passing
-the page to `room.mergeAt(page, RoomLattice.POSTS)`. Protecting delivery
+the page to `room.mergeAt(page, RoomLattice.EVENTS)`. Protecting delivery
 to a node still lets that node read the whole page. Only a forwarding relay is excluded from the
 plaintext. Size pages for the [encoded message limit](../../convex-p2p/docs/POINTS_OF_PRESENCE.md#bounds-and-trust).
 The application handles catch-up, retries and acknowledgements.

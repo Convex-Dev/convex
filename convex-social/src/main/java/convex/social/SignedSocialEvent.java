@@ -40,7 +40,7 @@ public final class SignedSocialEvent extends ALatticeComponent<SignedData<?>>
 	/** Bind an empty or previously admitted index entry. Use merge for untrusted input. */
 	public SignedSocialEvent(AForkableCursor<SignedData<?>> cursor,Blob indexKey,DIDKeyAuthorizer authority) {
 		super(cursor);
-		if (indexKey==null || indexKey.count()!=ID_BYTES) throw new IllegalArgumentException("Invalid event ID");
+		if (!validID(indexKey)) throw new IllegalArgumentException("Invalid event ID");
 		var held=cursor.getOrDefault(null);
 		if (held!=null && (!(held.getValue() instanceof AHashMap<?,?> map) || !matches(indexKey,held,map))) {
 			throw new IllegalArgumentException("Event does not match its index key");
@@ -91,14 +91,25 @@ public final class SignedSocialEvent extends ALatticeComponent<SignedData<?>>
 		return key(signed,time);
 	}
 
+	/** Check the shape of a reference even when its target has not arrived. */
+	public static boolean validID(ACell id) {
+		return id instanceof Blob key && key.count()==ID_BYTES && key.shortAt(ID_BYTES-2)==0;
+	}
+
+	/** Display label from the hash prefix. Always use the full ID for lookup or confirmation. */
+	public static String shortID(Blob id) {
+		if (!validID(id)) throw new IllegalArgumentException("Invalid event ID");
+		return id.slice(TIME_BYTES,TIME_BYTES+6).toHexString();
+	}
+
 	/** Bulk admission at a known key without creating a component or another key blob. */
 	public static boolean accepts(Blob key,SignedData<?> signed,DIDKeyAuthorizer authority) {
-		if (key==null || key.count()!=ID_BYTES || signed==null || !(signed.getValue() instanceof AHashMap<?,?> fields)) return false;
+		if (!validID(key) || signed==null || !(signed.getValue() instanceof AHashMap<?,?> fields)) return false;
 		return matches(key,signed,fields) && verify(signed,fields,authority);
 	}
 
 	private static boolean matches(Blob key,SignedData<?> signed,AHashMap<?,?> fields) {
-		if (SocialEvent.time(fields)!=(key.longAt(0)>>>16) || key.shortAt(ID_BYTES-2)!=0) return false;
+		if (SocialEvent.time(fields)!=(key.longAt(0)>>>16)) return false;
 		var hash=signed.getHash();
 		return hash.longAt(0)==key.longAt(TIME_BYTES) && hash.longAt(8)==key.longAt(TIME_BYTES+8);
 	}

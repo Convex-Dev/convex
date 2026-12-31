@@ -135,6 +135,11 @@ class P2PRoomTest {
 				assertTrue(inbox.receive(page));
 				assertTrue(inbox.receive(page));
 				assertEquals(source.room().get(first),destination.room().get(first));
+				var repost=source.room().repost(alice,first);
+				assertTrue(sender.sendPost(id,recipient,repost));
+				assertTrue(inbox.receive(queue.poll(5,TimeUnit.SECONDS)));
+				assertEquals(source.room().envelope(repost),destination.room().envelope(repost));
+				assertEquals(2,destination.room().events().count());
 				assertEquals(1,destination.room().count());
 				assertTrue(destination.room().metadata().isEmpty());
 				assertEquals(0,unrelated.room().count());
@@ -192,8 +197,8 @@ class P2PRoomTest {
 				host.whenInboundConnectionUpgraded(leafKey.getAccountKey()).get(5,TimeUnit.SECONDS);
 				assertTrue(host.sendPrivateMessage(leafKey.getAccountKey(),left.entriesBefore(null,1)));
 				assertTrue(leaf.sendPrivateMessage(hostKey.getAccountKey(),right.entriesBefore(null,1)));
-				left.mergeAt(toHost.get(5,TimeUnit.SECONDS),RoomLattice.POSTS);
-				right.mergeAt(toLeaf.get(5,TimeUnit.SECONDS),RoomLattice.POSTS);
+				left.mergeAt(toHost.get(5,TimeUnit.SECONDS),RoomLattice.EVENTS);
+				right.mergeAt(toLeaf.get(5,TimeUnit.SECONDS),RoomLattice.EVENTS);
 				assertEquals(2,left.count());
 				assertEquals(left.value(),right.value());
 				assertEquals(second,left.entriesBefore(null,2).entryAt(0).getKey());

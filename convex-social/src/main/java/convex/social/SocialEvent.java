@@ -34,8 +34,10 @@ import convex.lattice.generic.SignedLattice;
  */
 public final class SocialEvent extends MapComponent<ACell,ACell>
 		implements TransactionalComponent<AHashMap<ACell,ACell>,SocialEvent> {
+	public static final int MAX_TEXT_BYTES=32*1024;
 	public static final Keyword AUTHOR=Keyword.intern("author");
 	public static final Keyword TS=Keyword.intern("ts");
+	public static final Keyword REPOST=Keyword.intern("repost");
 	public static final Keyword POST=Keyword.intern("post");
 	public static final Keyword TEXT=SocialPost.TEXT;
 
@@ -86,14 +88,19 @@ public final class SocialEvent extends MapComponent<ACell,ACell>
 		return time>=0 && time<=0xffff_ffff_ffffL?time:-1;
 	}
 
-	private static boolean valid(AHashMap<?,?> fields) {
+	static boolean valid(AHashMap<?,?> fields) {
 		return fields!=null && time(fields)>=0 && validContent(fields);
 	}
 
 	static boolean validContent(AHashMap<?,?> fields) {
 		if (!(fields.get(Keywords.TYPE) instanceof Keyword type) || !(fields.get(AUTHOR) instanceof AString)) return false;
-		return !POST.equals(type) || (fields.get(TEXT) instanceof AString text
-			&& text.count()<=Room.MAX_TEXT_BYTES && !text.isBlank());
+		if (POST.equals(type)) return validText(fields.get(TEXT));
+		if (REPOST.equals(type)) return SignedSocialEvent.validID(fields.get(Keywords.TARGET));
+		return true;
+	}
+
+	static boolean validText(ACell value) {
+		return value instanceof AString text && text.count()<=MAX_TEXT_BYTES && !text.isBlank();
 	}
 
 	@Override public SocialEvent rebind(AForkableCursor<AHashMap<ACell,ACell>> cursor) { return new SocialEvent(cursor); }

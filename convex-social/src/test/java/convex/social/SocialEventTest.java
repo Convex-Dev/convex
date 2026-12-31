@@ -103,6 +103,8 @@ class SocialEventTest {
 		assertEquals(payload,event.fields());
 		assertEquals(24,event.indexKey().count());
 		assertEquals("010203040506"+signed.getHash().toHexString().substring(0,32)+"0000",event.indexKey().toHexString());
+		assertEquals(signed.getHash().toHexString().substring(0,12),SignedSocialEvent.shortID(event.indexKey()));
+		assertThrows(IllegalArgumentException.class,() -> SignedSocialEvent.shortID(Blob.EMPTY));
 		var post=SignedSocialEvent.post(alice,0x010203040506L,"Hello");
 		assertEquals(fields(),post.fields());
 		assertTrue(post.indexKey().toHexString().endsWith("0000"));

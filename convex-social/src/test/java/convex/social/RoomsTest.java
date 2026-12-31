@@ -334,6 +334,24 @@ class RoomsTest {
 		assertEquals(0,rejoined.room().count());
 	}
 
+	@Test void repeatedManagerLookupsCountOnlyTextAcrossSnapshotsAndRejoin() {
+		var manager=rooms.create(alice,"Research","Opening question");
+		var id=manager.roomID();
+		assertEquals(0,rooms.get(id).room().count());
+		var first=manager.room().post(alice,"first");
+		manager.room().repost(alice,first);
+		var snapshot=rooms.snapshot();
+		assertEquals(1,rooms.get(id).room().count());
+		assertEquals(2,snapshot.get(id).room().events().count());
+		manager.room().post(alice,"second");
+		assertEquals(2,rooms.get(id).room().count());
+		assertEquals(1,snapshot.get(id).room().count());
+		assertEquals(2,rooms.get(id).room().count());
+		assertTrue(rooms.leave(id));
+		assertEquals(0,rooms.join(manager.genesis()).room().count());
+		assertEquals(1,snapshot.get(id).room().count());
+	}
+
 	@Test void relayAndWriterPermissionsAreIndependent() {
 		var origin=rooms.create(alice,"Research");
 		var local=new Rooms(new Root<>()).join(origin.room().getLattice().genesis());
@@ -344,7 +362,7 @@ class RoomsTest {
 		assertNull(origin.metadataFor(peer));
 		origin.setShare(peer,true);
 		var page=origin.pageFor(peer,null,20);
-		assertEquals(origin.room().getLattice().zero().assoc(RoomLattice.POSTS,origin.room().entriesBefore(null,20)),page);
+		assertEquals(origin.room().getLattice().zero().assoc(RoomLattice.EVENTS,origin.room().entriesBefore(null,20)),page);
 		assertFalse(local.receive(peer,page));
 		local.setSource(peer,true);
 		assertTrue(local.receive(peer,page));
@@ -378,7 +396,7 @@ class RoomsTest {
 		manager.setShare(alice.getAccountKey(),true);
 		manager.room().updateMetadata(m -> m.assoc(Keywords.NAME,Strings.create("Updated")));
 		var record=manager.metadataFor(alice.getAccountKey());
-		assertFalse(record.containsKey(RoomLattice.POSTS));
+		assertFalse(record.containsKey(RoomLattice.EVENTS));
 		assertFalse(local.adoptMetadata(peer,record));
 		assertThrows(IllegalArgumentException.class,() -> local.followSource(bob.getAccountKey(),DIDKeyAuthorizer.CONVEX));
 		local.followSource(peer,DIDKeyAuthorizer.CONVEX);

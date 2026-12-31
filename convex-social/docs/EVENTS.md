@@ -1,8 +1,9 @@
 # Experimental social events
 
 [CAD057](https://docs.convex.world/docs/cad/social_events) is an early draft.
-The fields, classification and ID layout below are provisional. Existing
-`Feed` and `Room` values keep their current formats.
+The fields, classification and ID layout below are provisional.
+[Rooms](ROOMS.md#which-events-belong-in-a-room) and public feeds can index
+the same signed event. The original `SocialUser.feed()` format is unchanged.
 
 ## Try a post
 
@@ -29,9 +30,10 @@ assert posts.get(key).equals(signed.value());
 * [SocialEvent](../src/main/java/convex/social/SocialEvent.java) edits one
   unsigned `AHashMap`. The example signs `:type :post`, the author's DID in
   `:author`, epoch milliseconds in `:ts` and the string in `:text`. A post
-  requires nonblank text of at most 32 KiB in UTF-8. Use `put` to experiment
-  with extra fields, such as a link containing another event's ID. Only the
-  common fields are checked for other keyword types.
+  requires nonblank text of at most 32 KiB in UTF-8. A `:repost` requires
+  an event ID in `:target`. Use `put` to experiment with extra fields,
+  such as a link containing another event's ID. Individual collections
+  check their own additional requirements.
 * [SignedSocialEvent](../src/main/java/convex/social/SignedSocialEvent.java)
   holds the complete `SignedData` around that map. The same signed value
   can appear in several indexes. Its key is derived separately, so the
@@ -41,6 +43,9 @@ The key starts with six unsigned big-endian timestamp bytes, then the first
 16 bytes of the **signed envelope's** hash. The last two bytes are zero
 until a rule for deriving them from event content is defined.
 Recompute any experimental keys that previously had a nonzero suffix.
+Use `SignedSocialEvent.validID(id)` to check the shape of a reference.
+`SignedSocialEvent.shortID(id)` displays 12 hex digits from the hash
+portion. For lookup and confirmation always use the full ID.
 
 ## A complete public feed
 

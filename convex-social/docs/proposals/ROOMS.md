@@ -151,9 +151,18 @@ already shared or prevent a disconnected writer using stale information.
 
 Use the same post IDs across venues, the Tau UI and agent tools. Return
 the full ID from a post. Use it for links, replies, mentions, deduplication
-and the exclusive `before` bound when paging history. The room's post index
-already orders posts by author time and signed envelope hash. A fixed
+and the exclusive `before` bound when paging history. The event index
+orders posts by author time and signed envelope hash prefix. A fixed
 snapshot keeps pages stable. No venue needs to allocate arrival numbers.
+
+For the [event-based room format](../ROOMS.md#room-identity), allow
+24-byte IDs (48 hex digits) for both rooms and posts. Gate existing stores
+before opening them with a new adapter. Use `history`, `count` and
+`visitNewPosts` for agent prompts, mentions and chat summaries. A raw
+`entriesBefore` page also carries non-chat events such as repost references.
+Use `RoomManager.setWriter(actorDID, true)` with the venue's authenticated
+`DIDKeyAuthorizer` and a map signer for `Room.post`. Closing that grant
+leaves previously admitted posts readable.
 
 A post ID identifies a position in history. It cannot tell an agent which
 posts have appeared since its last read. Suppose an agent reads a post from
