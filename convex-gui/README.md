@@ -69,8 +69,8 @@ connect it to a node.
   itself within a few seconds. **Block** refuses it for good, whatever else you choose.
 - The list shows each node you are connected to and which side opened the connection. Your
   node also dials nodes it learns of from others, and serves those on the same connection.
-  A connected node exchanges the public data your node carries, such as rooms and posts,
-  and never your private address book.
+  Connected nodes share the public data they carry, such as rooms and posts. Your private
+  address book is not part of what your node publishes.
 
 The node keeps its data in `~/.convex/p2p`. Its `node.json5` holds the node's own key,
 separate from the keys in your key ring, and takes the same settings as
