@@ -113,6 +113,11 @@ can also serve as a reconciliation policy when those two values suffice.
 The reverse need not hold. For example, [adding a counter's change](#adding-changes-and-checking-limits)
 requires a common base and would count a duplicate delivery twice.
 
+For applications using a `KeyedLattice`, `project(value)` selects the declared
+branches recursively without changing the original value. It stops at each
+non-keyed child, preserving whole signed values. Use the result as a publication
+view or pass it to the application's normal merge for validation on receipt.
+
 ## Responsibilities
 
 | Part | Responsibility |

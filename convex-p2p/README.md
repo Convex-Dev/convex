@@ -178,11 +178,11 @@ switched off is a **fully capable discovery node** — nothing about its P2P rol
 diminished. That is why the split is a configuration knob rather than a second binary:
 the overlap between "a P2P node" and "a social node" is nearly all of it.
 
-Region sets do not have to match across a network. An unrecognised top-level region is
-ignored on merge rather than rejected, so a `ROOT` node and a `NODE_ROOT` node
-interoperate on everything they share — which is what makes switching a region off a
-safe local decision, and lets an application be rolled out to part of a network without
-a coordinated upgrade.
+Region sets can differ across a network. The application selects the configured
+regions on both publication and merge, including individual entries under `:app`.
+Reopening a store with a smaller selection preserves the other regions locally
+and omits them from the announced root. Use a separate serving store to keep
+local data outside the reach of requests by hash. See [Local state](#local-state).
 
 Register application-specific state under `[:app <name>]` as specified by
 [CAD045](https://docs.convex.world/docs/cad/lattice_apps). This example serves

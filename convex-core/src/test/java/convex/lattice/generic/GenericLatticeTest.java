@@ -34,6 +34,20 @@ import convex.lattice.LatticeTest;
 
 public class GenericLatticeTest {
 
+	@Test public void projectionSelectsDeclaredBranchesWithoutMergingTheirValues() {
+		var app=KeyedLattice.create(Keywords.FOO,MaxLattice.INSTANCE);
+		var root=KeyedLattice.create(Keywords.APP,app);
+		var signed=KP1.signData(Index.of(Keywords.BAR,CVMLong.ONE));
+		Index<Keyword,ACell> full=Index.of(Keywords.APP,Index.of(Keywords.FOO,signed,Keywords.BAR,CVMLong.TWO),
+			Keywords.FS,Maps.empty());
+		var selected=root.project(full);
+		assertEquals(Index.of(Keywords.APP,Index.of(Keywords.FOO,signed)),selected);
+		assertSame(selected,root.project(selected));
+		assertEquals(Index.none(),root.project(Index.of(Keywords.APP,Maps.empty())));
+		assertTrue(app.project(Index.of(Keywords.FOO,null)).containsKey(Keywords.FOO));
+		assertNull(root.project(null));
+	}
+
 	@Test public void replacingARegionRuleCannotLeaveTheOldMergeActive() {
 		var key=Keyword.intern("region");
 		var original=KeyedLattice.create(key,MaxLattice.INSTANCE);

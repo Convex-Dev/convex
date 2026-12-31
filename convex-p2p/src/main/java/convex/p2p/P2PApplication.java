@@ -282,8 +282,8 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	 * through it and a node publishes through it.
 	 */
 	Index<Keyword,ACell> project(Index<Keyword,ACell> root) {
-		Index<Keyword,ACell> wanted=socialPolicy.projectRoot(root);
-		return (wanted==null)?null:wanted.dissoc(LocalLattice.KEY_LOCAL);
+		if (root==null) return null;
+		return socialPolicy.projectRoot(lattice.project(root.dissoc(LocalLattice.KEY_LOCAL)));
 	}
 
 	/** The social users this node holds. Reading needs no key; only registered local users can write. */

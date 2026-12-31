@@ -70,6 +70,36 @@ public class KeyedLattice extends AKeyedLattice<Keyword, Index<Keyword, ACell>> 
 		return (KeyedLattice) super.addLattice(key, lattice);
 	}
 
+	/**
+	 * Selects the declared keys, also within nested keyed indexes such as
+	 * {@code :app}. Leaves other values intact, including signed envelopes.
+	 * This is a projection only. Incoming values still require the child's merge.
+	 * Work is bounded by the declaration, even for a large foreign index.
+	 */
+	@SuppressWarnings("unchecked")
+	public Index<Keyword,ACell> project(Index<Keyword,ACell> value) {
+		if (value==null || value.isEmpty()) return value;
+		Index<Keyword,ACell> selected=Index.none();
+		boolean changed=false;
+		for (int i=0;i<keys.size();i++) {
+			Keyword key=keys.get(i);
+			var entry=value.getEntry(key);
+			if (entry==null) continue;
+			ACell child=entry.getValue();
+			if (child!=null && lattices.get(i) instanceof KeyedLattice nested) {
+				if (!(child instanceof Index<?,?>)) continue;
+				child=nested.project((Index<Keyword,ACell>)child);
+			}
+			if (child==entry.getValue()) {
+				selected=selected.assocEntry(entry);
+			} else {
+				changed=true;
+				selected=selected.assoc(key,child);
+			}
+		}
+		return !changed && selected.count()==value.count()?value:selected;
+	}
+
 	@Override
 	protected AKeyedLattice<Keyword, Index<Keyword, ACell>> construct(ArrayList<ALattice<?>> lattices, ArrayList<Keyword> keys) {
 		return new KeyedLattice(lattices, keys);

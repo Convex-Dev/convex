@@ -37,6 +37,24 @@ public class P2PPolicyTest {
 	private static final AKeyPair ALICE=AKeyPair.createSeeded(8481);
 	private static final AKeyPair BOB=AKeyPair.createSeeded(8482);
 
+	/** A previous configuration or another application can own other branches of the same host. */
+	@Test void reopeningWithFewerRegionsRetainsTheOthersWithoutAnnouncingThem() throws Exception {
+		var extra=Keyword.intern("example");
+		var old=Index.of(Keywords.FS,Maps.empty(),Keywords.APP,Index.of(extra,Maps.empty()));
+		var store=new MemoryStore();
+		store.setRootData(old);
+		try (var service=P2PService.open(store,NodeConfig.port(-1),ALICE)) {
+			var node=service.node();
+			var held=node.getCursor().get();
+			assertNotNull(held.get(Keywords.FS));
+			assertNotNull(RT.getIn(held,Keywords.APP,extra));
+			var announced=node.propagationGroup().getAnnouncedCursor().get();
+			assertNull(RT.getIn(announced,Keywords.FS));
+			assertNull(RT.getIn(announced,Keywords.APP,extra));
+			assertNotNull(node.getApplication().project(held).get(P2PLattice.KEY_P2P));
+		}
+	}
+
 	@Test void multiKeySignerAndExplicitNodeIdentityKeepTheBoundOwnerRule() {
 		var keys=Map.of(ALICE.getAccountKey(),ALICE,BOB.getAccountKey(),BOB);
 		var signatures=new AtomicInteger();
