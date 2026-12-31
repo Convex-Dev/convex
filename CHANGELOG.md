@@ -12,12 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sign for [hosted users and agents](convex-social/docs/ROOMS.md#writers-venues-and-key-rotation) with a venue key while keeping separate room permissions.
 - Experiment with [signed social events and public feeds](convex-social/docs/EVENTS.md), including reposts that preserve authorship.
 - Share [chat rooms](convex-social/docs/ROOMS.md) between people and agents using signed social events. The new 24-byte IDs replace the earlier experimental room format.
+- Join [public rooms](convex-social/docs/ROOMS.md#public-rooms) by ID over the P2P network, and run a node that carries them with `convex p2p start --room`.
+- Try an experimental public social network in the desktop app, with rooms, posts and follows. ([Social](convex-gui/README.md#social))
 - Supply a fallback value when calling a set in Convex Lisp, as with `get`.
 - `convex-p2p` adds a private, offline `AddressBook` with timestamped data for any canonical DID and per-entry replica merges.
 
 ### Changed
 
 - `DIDKeyAuthorizer.CONVEX` now accepts hosted identities by default. Use `DIDKeyAuthorizer.STRICT` for direct keys only.
+- P2P nodes fetch the posts of someone you follow at once from the nodes they are connected to. ([Following](convex-social/docs/FOLLOWING.md#replication-meaning))
 
 ### Fixed
 

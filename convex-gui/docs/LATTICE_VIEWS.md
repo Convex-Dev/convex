@@ -112,3 +112,6 @@ All three commands rely on watches to refresh the views. Each panel derives both
 current and next values in one render operation. The component uses max merge,
 which keeps the greater value rather than adding concurrent increments. The
 example uses no network or persistent store.
+
+The desktop app's [Social](../README.md#social) window, in `convex.gui.social`, is a
+larger example: several views of one P2P node, updated as other people's posts arrive.

@@ -22,6 +22,7 @@ import convex.gui.panels.HomePanel;
 import convex.gui.peer.PeerGUI;
 import convex.gui.peer.PeerLaunchDialog;
 import convex.gui.repl.REPLClient;
+import convex.gui.social.SocialBrowser;
 import convex.gui.tools.HackerTools;
 import convex.gui.utils.Async;
 import convex.gui.utils.SymbolIcon;
@@ -42,7 +43,7 @@ public class MainGUI extends AbstractGUI {
 		add(new HomePanel(),"dock center");
 		
 		ActionPanel actionPanel=new ActionPanel();
-		actionPanel.setLayout(new MigLayout("center,align center,wrap 4,gap 12 8"));
+		actionPanel.setLayout(new MigLayout("center,align center,wrap 5,gap 12 8"));
 		
 		JComponent wallet=createLaunchButton("Wallet",Toolkit.WALLET_ICON,this::launchWallet,"Open a Convex Wallet, connecting to any existing network");
 		actionPanel.add(wallet);
@@ -52,6 +53,9 @@ public class MainGUI extends AbstractGUI {
 		
 		JComponent latticeFS=createLaunchButton("Lattice Filesystem",Toolkit.DLFS_ICON,this::launchDLFS,"Launch a DLFS file browser. EXPERIMENTAL.");
 		actionPanel.add(latticeFS);
+
+		JComponent social=createLaunchButton("Social",SymbolIcon.get(0xe0bf,Toolkit.MAIN_ICON_SIZE),this::launchSocial,"Join public rooms and follow people over the P2P network. EXPERIMENTAL.");
+		actionPanel.add(social);
 
 		JComponent terminal=createLaunchButton("Terminal",Toolkit.TERMINAL_ICON,this::launchTerminalClient,"Open a Convex REPL terminal, connecting to any existing network");
 		actionPanel.add(terminal);
@@ -73,6 +77,13 @@ public class MainGUI extends AbstractGUI {
 	
 	public void launchDLFS() {
 		adopt(new DLFSBrowser()).run();
+	}
+
+	public void launchSocial() {
+		SocialBrowser.open().whenCompleteAsync((browser,failure)->{
+			if (failure!=null) Async.showFailure(this,failure);
+			else adopt(browser).run();
+		}, Async.EDT);
 	}
 
 	public void launchWallet() {

@@ -12,6 +12,7 @@ A full-featured desktop application for developers and power users working with 
 - **Wallet Management** - Secure key generation and account management
 - **Local Network** - Run a local Convex peer cluster for development
 - **Network Visualisation** - Real-time view of CPoS consensus and messaging
+- **Social** - Experimental public rooms, posts and follows over a P2P node of your own
 - **Testing Tools** - Simulations and stress testing capabilities
 
 ## Quick Start
@@ -45,6 +46,29 @@ On Windows, you can also double-click `convex.jar` if Java is properly configure
 - **Windows** — on the SmartScreen dialog, choose **More info → Run anyway**
 
 This is expected for an unsigned build; signed/notarised installers are tracked as a future improvement.
+
+## Social
+
+**Social** opens a small public social network with no central server. It runs a P2P
+node on your machine, and every room, post, profile and follow is lattice data that
+nodes share with each other. It is experimental, and everything you do there is public.
+
+- **Sign in** with a key from your key ring, or create one. Your DID is your identity.
+  Names are not unique, so the end of the DID is always shown beside them.
+- **Rooms** can be read and joined by anyone who has the room's ID. Create one, then
+  copy its ID to the people you want there.
+- **Timeline** shows your own posts and those of the people you follow.
+- **People** lists everyone your node knows of from your rooms and follows.
+- **Network** shows your node and its connections. Connect to a node that others can
+  reach and that carries your rooms, such as one run with `convex p2p start --room <id>`.
+  There is no built-in one.
+
+The node keeps its data in `~/.convex/social`. Its `node.json5` holds the node's own key
+and takes the same settings as [`convex p2p start`](../convex-p2p/README.md#running-a-node).
+The node only makes outbound connections unless you set a `port`.
+
+The same rooms and follows are available from Java, as
+[Public rooms](../convex-social/docs/ROOMS.md#public-rooms) describes.
 
 ## Building from Source
 
