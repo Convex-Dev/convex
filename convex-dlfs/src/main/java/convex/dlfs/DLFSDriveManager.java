@@ -128,6 +128,21 @@ public class DLFSDriveManager {
 	}
 
 	/**
+	 * Mounts an identity onto a drive component in place of any mounted for it. Once
+	 * this returns, the manager gives nothing out for the identity that reaches the old
+	 * component. A request already under way may complete on the old one.
+	 *
+	 * @param identity External identity, or null for anonymous requests
+	 * @param drives Owner-scoped component to route to
+	 * @return This manager
+	 */
+	public DLFSDriveManager remount(String identity, DLFSDrives drives) {
+		if (drives==null) throw new IllegalArgumentException("DLFS drives must not be null");
+		componentRoutes.put(identityKey(identity),drives);
+		return this;
+	}
+
+	/**
 	 * Mounts anonymous requests onto one owner-scoped drive component.
 	 *
 	 * @param drives Owner-scoped component to expose anonymously

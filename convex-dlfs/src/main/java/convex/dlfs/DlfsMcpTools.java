@@ -7,6 +7,7 @@ import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.ReadOnlyFileSystemException;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Base64;
@@ -31,6 +32,7 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.restapi.auth.AuthMiddleware;
 import convex.restapi.mcp.McpProtocol;
 import convex.restapi.mcp.McpServer;
@@ -100,11 +102,25 @@ public class DlfsMcpTools {
 		return this;
 	}
 
-	private AMap<AString, ACell> rejectUnauthenticatedWrite() {
-		if (requireAuthForWrites && getIdentity() == null) {
-			return McpProtocol.toolError("Authentication required");
+	/** A tool that changes drives, for callers allowed to and drives that can be changed. */
+	private abstract class ChangeTool extends McpTool {
+		ChangeTool(String metadata) {
+			super(McpTool.loadMetadata(TOOLS_PATH + metadata));
 		}
-		return null;
+
+		@Override
+		public final AMap<AString, ACell> handle(AMap<AString, ACell> arguments) {
+			if (requireAuthForWrites && getIdentity() == null) {
+				return McpProtocol.toolError("Authentication required");
+			}
+			try {
+				return change(arguments);
+			} catch (ReadOnlyFileSystemException | ReadOnlyCursorException e) {
+				return McpProtocol.toolError("This drive is read-only");
+			}
+		}
+
+		abstract AMap<AString, ACell> change(AMap<AString, ACell> arguments);
 	}
 
 	/**
@@ -316,15 +332,13 @@ public class DlfsMcpTools {
 		}
 	}
 
-	private class CreateDriveTool extends McpTool {
+	private class CreateDriveTool extends ChangeTool {
 		CreateDriveTool() {
-			super(McpTool.loadMetadata(TOOLS_PATH + "createDrive.json"));
+			super("createDrive.json");
 		}
 
 		@Override
-		public AMap<AString, ACell> handle(AMap<AString, ACell> arguments) {
-			AMap<AString, ACell> rejected = rejectUnauthenticatedWrite();
-			if (rejected != null) return rejected;
+		AMap<AString, ACell> change(AMap<AString, ACell> arguments) {
 			AString nameCell = RT.ensureString(arguments.get(FIELD_NAME));
 			if (nameCell == null) return McpProtocol.toolError("'name' is required");
 
@@ -340,15 +354,13 @@ public class DlfsMcpTools {
 		}
 	}
 
-	private class DeleteDriveTool extends McpTool {
+	private class DeleteDriveTool extends ChangeTool {
 		DeleteDriveTool() {
-			super(McpTool.loadMetadata(TOOLS_PATH + "deleteDrive.json"));
+			super("deleteDrive.json");
 		}
 
 		@Override
-		public AMap<AString, ACell> handle(AMap<AString, ACell> arguments) {
-			AMap<AString, ACell> rejected = rejectUnauthenticatedWrite();
-			if (rejected != null) return rejected;
+		AMap<AString, ACell> change(AMap<AString, ACell> arguments) {
 			AString nameCell = RT.ensureString(arguments.get(FIELD_NAME));
 			if (nameCell == null) return McpProtocol.toolError("'name' is required");
 
@@ -467,15 +479,13 @@ public class DlfsMcpTools {
 		}
 	}
 
-	private class WriteTool extends McpTool {
+	private class WriteTool extends ChangeTool {
 		WriteTool() {
-			super(McpTool.loadMetadata(TOOLS_PATH + "write.json"));
+			super("write.json");
 		}
 
 		@Override
-		public AMap<AString, ACell> handle(AMap<AString, ACell> arguments) {
-			AMap<AString, ACell> rejected = rejectUnauthenticatedWrite();
-			if (rejected != null) return rejected;
+		AMap<AString, ACell> change(AMap<AString, ACell> arguments) {
 			AString driveCell = RT.ensureString(arguments.get(FIELD_DRIVE));
 			if (driveCell == null) return McpProtocol.toolError("'drive' is required");
 
@@ -513,15 +523,13 @@ public class DlfsMcpTools {
 		}
 	}
 
-	private class MkdirTool extends McpTool {
+	private class MkdirTool extends ChangeTool {
 		MkdirTool() {
-			super(McpTool.loadMetadata(TOOLS_PATH + "mkdir.json"));
+			super("mkdir.json");
 		}
 
 		@Override
-		public AMap<AString, ACell> handle(AMap<AString, ACell> arguments) {
-			AMap<AString, ACell> rejected = rejectUnauthenticatedWrite();
-			if (rejected != null) return rejected;
+		AMap<AString, ACell> change(AMap<AString, ACell> arguments) {
 			AString driveCell = RT.ensureString(arguments.get(FIELD_DRIVE));
 			if (driveCell == null) return McpProtocol.toolError("'drive' is required");
 
@@ -542,15 +550,13 @@ public class DlfsMcpTools {
 		}
 	}
 
-	private class DeleteTool extends McpTool {
+	private class DeleteTool extends ChangeTool {
 		DeleteTool() {
-			super(McpTool.loadMetadata(TOOLS_PATH + "delete.json"));
+			super("delete.json");
 		}
 
 		@Override
-		public AMap<AString, ACell> handle(AMap<AString, ACell> arguments) {
-			AMap<AString, ACell> rejected = rejectUnauthenticatedWrite();
-			if (rejected != null) return rejected;
+		AMap<AString, ACell> change(AMap<AString, ACell> arguments) {
 			AString driveCell = RT.ensureString(arguments.get(FIELD_DRIVE));
 			if (driveCell == null) return McpProtocol.toolError("'drive' is required");
 

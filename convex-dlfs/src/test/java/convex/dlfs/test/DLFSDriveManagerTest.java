@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -82,6 +83,32 @@ public class DLFSDriveManagerTest {
 		assertEquals(List.of("work"),manager.listDrives("did:example:bob"));
 		assertNull(manager.getDrive("did:example:alice","work"));
 		assertNull(manager.getDrive("did:example:bob","home"));
+	}
+
+	@Test
+	public void testRemountReplacesEverythingTheManagerGivesOut() throws Exception {
+		DLFSDrives before=DLFSDrives.create();
+		DLFSDrives after=DLFSDrives.create();
+		after.createDrive("home");
+		DLFSDrives other=DLFSDrives.create();
+		DLFSDriveManager manager=DLFSDriveManager.createRouter().mount(null,before).mount("did:example:bob",other);
+		assertTrue(manager.createDrive(null,"home"));
+		Files.writeString(manager.getDrive(null,"home").getPath("/note.txt"),"before");
+		assertThrows(IllegalStateException.class,() -> manager.mount(null,after),"replacing is a separate act");
+
+		manager.remount(null,after);
+		Files.writeString(manager.getDrive(null,"home").getPath("/new.txt"),"after");
+		assertFalse(Files.exists(manager.getDrive(null,"home").getPath("/note.txt")));
+		assertFalse(Files.exists(before.drive("home").fileSystem().getPath("/new.txt")));
+		assertTrue(manager.createDrive(null,"work"));
+		assertEquals(List.of("home"),before.driveNames());
+		assertTrue(manager.createDrive("did:example:bob","bobs"));
+		assertEquals(List.of("bobs"),other.driveNames());
+
+		// An identity with nothing mounted can be given a component this way too
+		manager.remount("did:example:carol",before);
+		assertEquals(List.of("home"),manager.listDrives("did:example:carol"));
+		assertThrows(IllegalArgumentException.class,() -> manager.remount(null,null));
 	}
 
 	@Test

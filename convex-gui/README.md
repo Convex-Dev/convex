@@ -106,8 +106,11 @@ store you choose. It is experimental.
   drives, and **Unlock...** lets you change them.
 - With no owner picked, you see every drive in the store, read-only.
 - **WebDAV:** the address at the foot of the window opens the same drives in other programs
-  on your computer. It asks for no password, so while an owner's key is unlocked there, any
-  program on your computer can change their drives.
+  on your computer. It asks for no password, so any program there can read them, but none can
+  change them.
+- **Changes by other programs:** tick **Let other programs on this computer change these
+  drives** to allow them. Any program on your computer can then change the owner's drives,
+  signed with their key, until you untick it, pick another owner or store, or close the window.
 
 ## Building from Source
 

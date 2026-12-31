@@ -196,7 +196,8 @@ DELETE, MKCOL, MOVE, COPY) return 401 if no valid token is present. Read operati
 closed for unmounted identities. `mount(identity, drives)` and
 `mountAnonymous(drives)` route requests to an owner's `DLFSDrives` component,
 whose lattice map is authoritative and whose cached `DLFSDrive` objects are local
-views only. One manager may therefore span owners, physical regions and hosted
+views only. `remount(identity, drives)` replaces an identity's component while the
+server runs. One manager may therefore span owners, physical regions and hosted
 roots without changing the physical `DLFSRegion` model. `createEphemeral()` is the
 explicit test/demo mode; it maintains a process-local
 `ConcurrentHashMap<String, FileSystem>` keyed by `"{identity}:{driveName}"`.
@@ -1050,8 +1051,8 @@ Files.createFile(drive.getPath("data.txt"));
 ### WebDAV Access
 
 See [WebDAV Layer](#webdav-layer) above for the full HTTP server architecture.
-Since WebDAV and the GUI share the same `DLFSLocal` instances (backed by the same
-cursors), operations through either path are automatically consistent.
+WebDAV serves drives over the same lattice cursors as other views of them, such as
+the [DLFSBrowser](#dlfsbrowser), so a change made through one is seen by all.
 
 ### Hosted Components and Network Sync
 
@@ -1125,14 +1126,17 @@ the drives are read-only. With no owner picked, it shows every owner's drives in
 the store, read-only, each named with the start of its owner's key.
 
 A WebDAV server starts alongside, serving the drives shown to programs on the same
-computer, without a login. Since both GUI and WebDAV share the same `DLFSLocal`
-instances (same cursors), operations through either path are automatically
-consistent, and a change through either is signed by the owner. A change to a
-read-only drive is refused with `403 Forbidden`. The status bar shows the store
-path, WebDAV URL, and UNC path (Windows).
+computer, live and without a login. The status bar shows the store path, WebDAV URL,
+and UNC path (Windows). The server routes to one of two components:
 
-Drive management: create, delete, and switch drives via the UI. New drives are
-cursor-backed and registered in WebDAV automatically.
+- **Read-only, as it starts:** the drives over a read-only cursor, with nothing to
+  sign with. A change is refused with `403 Forbidden`, or a tool error over MCP.
+- **The browser's own drives, once the user allows changes:** other programs can
+  change files and create, rename and delete drives, each change signed by the
+  owner. This ends when the user turns it off, or when the owner or store changes.
+  It is never saved, and is offered only while the user can change the drives.
+
+Drive management: create, delete, and switch drives via the UI.
 
 ### Persistence
 

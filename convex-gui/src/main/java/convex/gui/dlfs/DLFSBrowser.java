@@ -1,15 +1,15 @@
 package convex.gui.dlfs;
 
+import java.awt.EventQueue;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.util.List;
-import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 import javax.swing.BorderFactory;
@@ -43,6 +43,7 @@ import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
+import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
 import convex.core.util.Cleanup;
 import convex.core.util.FileUtils;
@@ -66,9 +67,11 @@ import convex.gui.keys.KeyRing;
 import convex.gui.keys.NewKey;
 import convex.gui.node.UserAddressBook;
 import convex.gui.utils.Async;
+import convex.gui.utils.Refresh;
 import convex.gui.utils.SymbolIcon;
 import convex.gui.utils.Toolkit;
 import convex.lattice.LatticeContext;
+import convex.lattice.cursor.Cursors;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFileSystem;
@@ -97,10 +100,10 @@ import net.miginfocom.swing.MigLayout;
  * while none is picked. The browser and its node have no key of their own. Each drive
  * is shown through its component's {@link DLFSDrive#fileSystem}.
  *
- * <p>A WebDAV server starts alongside the viewer, exposing the drives shown to this
- * computer over HTTP. Since both GUI and WebDAV share the same file systems,
- * operations through either path are automatically consistent, and writes through
- * either are signed by the owner.
+ * <p>A WebDAV server starts alongside the viewer, serving the drives shown to other
+ * programs on this computer, live and without a login. What it serves is read-only and
+ * has nothing to sign with, until the user turns on changes through it. It then serves
+ * the same drives as the viewer, signed by the owner, until the owner or the store changes.
  *
  * <p>The node runs locally, with no listener. The host retains edits every second
  * and writes them to disk every 30 seconds, and saves in full when it closes: when
@@ -134,13 +137,16 @@ public class DLFSBrowser extends AbstractGUI {
 	/** The owner's key, or null while the drives shown are read-only */
 	private AKeyPair signer;
 
-	/** The owner's drives, which sign each write with their key, or null while no owner is picked */
-	private DLFSDrives ownerDrives;
+	/** The drives shown: the owner's, or every owner's while none is picked */
+	private DLFSDrives shown;
 
-	/** Drives shown, by name (insertion ordered). The name says whose a drive is while every owner's are shown. */
-	private final Map<String, DLFileSystem> drives = new LinkedHashMap<>();
+	/** Whether other programs can change the owner's drives through the WebDAV server, as the user allowed */
+	private boolean programsMayWrite;
 
-	/** WebDAV server sharing our drives */
+	/** What the file panel shows when there is no drive: nothing, and nowhere to put anything */
+	private final DLFileSystem noDrive = DLFSDrive.create().snapshot().fileSystem();
+
+	/** WebDAV server, serving the drives shown */
 	private DLFSServer webdavServer;
 
 	/** Currently selected drive name */
@@ -166,6 +172,7 @@ public class DLFSBrowser extends AbstractGUI {
 	private final DefaultListModel<String> driveListModel;
 	private DLFSPanel panel;
 	private JTextField webdavField;
+	private final JCheckBox programsMayWriteBox;
 	private JTextField uncField;
 	private JTextField storeField;
 
@@ -198,7 +205,7 @@ public class DLFSBrowser extends AbstractGUI {
 			throw new UncheckedIOException(e);
 		}
 
-		// Start WebDAV, seeding with existing drives
+		// Start WebDAV, serving the drives just opened
 		startWebDAV();
 
 		// Layout
@@ -216,7 +223,7 @@ public class DLFSBrowser extends AbstractGUI {
 		add(ownerBar, "growx, wrap");
 
 		// -- Create file browser content (manages tree, file list, preview) --
-		panel = new DLFSPanel(noDrive(), null);
+		panel = new DLFSPanel(noDrive, null);
 
 		// -- Drives column --
 		driveListModel = new DefaultListModel<>();
@@ -230,6 +237,8 @@ public class DLFSBrowser extends AbstractGUI {
 				switchDrive(sel);
 			}
 		});
+		// Other programs may create, rename and delete drives through WebDAV
+		Refresh.whileShowing(driveList, 1000, () -> EventQueue.invokeLater(this::refreshDrives));
 
 		JPanel driveButtons = new JPanel(new MigLayout("insets 2", "[][]"));
 		newDriveButton = new JButton(SymbolIcon.get(0xe2cc, Toolkit.SMALL_ICON_SIZE));
@@ -277,7 +286,10 @@ public class DLFSBrowser extends AbstractGUI {
 		JButton exploreBtn = new JButton(SymbolIcon.get(0xe89e, Toolkit.SMALL_ICON_SIZE));
 		exploreBtn.setToolTipText("Open in file explorer");
 		exploreBtn.addActionListener(e -> openInExplorer());
-		statusBar.add(exploreBtn);
+		statusBar.add(exploreBtn, "wrap");
+		programsMayWriteBox = new JCheckBox("Let other programs on this computer change these drives, signed with the owner's key");
+		programsMayWriteBox.addActionListener(e -> setProgramsMayWrite(programsMayWriteBox.isSelected()));
+		statusBar.add(programsMayWriteBox, "skip 2, spanx, wmin 0");
 		add(statusBar, "growx");
 		showDrives();
 
@@ -342,46 +354,46 @@ public class DLFSBrowser extends AbstractGUI {
 				.thenAcceptAsync(error -> log.warn("DLFS store flush failed", error));
 
 			openDrives();
-			log.info("Opened {} drives from store: {}", drives.size(), file);
+			log.info("Opened {} drives from store: {}", listDrives().size(), file);
 		} catch (Exception e) {
 			closeNodeServer();
 			throw new IOException("Failed to open DLFS store: " + file, e);
 		}
 	}
 
-	/** The region holding every owner's drives, live, and read-only without the owner's key. */
-	private DLFSRegion region() {
-		var cursor = nodeServer.getCursor();
-		return DLFSRegion.connect((signer == null) ? cursor.readOnly() : cursor, null);
+	/** Every owner's drives in the store, live. Read-only, with nothing to sign with. */
+	private DLFSRegion readOnlyRegion() {
+		return DLFSRegion.connect(nodeServer.getCursor().readOnly(), null);
 	}
 
-	/** Opens the drives to show: the owner's, or every owner's if none is picked. */
+	/** The owner's drives, live, or every owner's if none is picked. Read-only, with nothing to sign with. */
+	private DLFSDrives readOnlyDrives() {
+		return (owner == null) ? everyOwnersDrives() : readOnlyRegion().drives(DID.keyFromDID(owner.did()));
+	}
+
+	/**
+	 * Every owner's drives, each named with its owner, as they are now. They stay
+	 * current, as nothing changes a drive while no owner is picked.
+	 */
+	private DLFSDrives everyOwnersDrives() {
+		DLFSRegion region = readOnlyRegion();
+		AHashMap<AString, AVector<ACell>> all = Maps.empty();
+		for (ACell each : region.value().keySet()) {
+			AccountKey key = LatticeContext.ownerAccountKey(each);
+			String label = (key == null) ? each.toString() : Names.shortIdentifier(DID.forKey(key));
+			DLFSDrives owned = region.drives(each);
+			for (String name : owned.driveNames()) {
+				all = all.assoc(Strings.create(name + " (" + label + ")"), owned.value().get(Strings.create(name)));
+			}
+		}
+		return DLFSDrives.wrap(Cursors.root(all).readOnly());
+	}
+
+	/** Opens the drives to show. Any use of the owner's key by other programs ends with those shown before. */
 	private void openDrives() {
-		drives.clear();
-		ownerDrives = null;
-		DLFSRegion region = region();
-		if (owner == null) {
-			for (ACell each : region.value().keySet()) {
-				AccountKey key = LatticeContext.ownerAccountKey(each);
-				String label = (key == null) ? each.toString() : Names.shortIdentifier(DID.forKey(key));
-				openDrives(region.drives(each), " (" + label + ")");
-			}
-		} else {
-			AccountKey key = DID.keyFromDID(owner.did());
-			ownerDrives = (signer == null) ? region.drives(key) : region.drives(key, signer::signData);
-			openDrives(ownerDrives, "");
-		}
-	}
-
-	private void openDrives(DLFSDrives owned, String suffix) {
-		for (String name : owned.driveNames()) {
-			DLFSDrive drive = owned.drive(name);
-			if (drive == null) {
-				log.warn("Not opening drive '{}': not a valid drive name", name);
-				continue;
-			}
-			drives.put(name + suffix, drive.fileSystem());
-		}
+		programsMayWrite = false;
+		shown = (signer == null) ? readOnlyDrives()
+			: DLFSRegion.connect(nodeServer.getCursor(), null).drives(DID.keyFromDID(owner.did()), signer::signData);
 	}
 
 	/**
@@ -413,7 +425,7 @@ public class DLFSBrowser extends AbstractGUI {
 	 * @return true if the user can change the drives shown
 	 */
 	public boolean isEditable() {
-		return signer != null;
+		return (signer != null) && (nodeServer != null);
 	}
 
 	/** Shows the drives now open, with the first one's files, and what the user can do with them. */
@@ -425,17 +437,9 @@ public class DLFSBrowser extends AbstractGUI {
 		newDriveButton.setEnabled(isEditable());
 		deleteDriveButton.setEnabled(isEditable());
 
-		List<String> names = listDrives();
-		currentDriveName = names.isEmpty() ? null : names.get(0);
-		refreshDriveList();
-		if (currentDriveName == null) panel.setDrive(noDrive());
-		else panel.setDrive(getDrive(currentDriveName), currentDriveName);
+		currentDriveName = null;
+		refreshDrives();
 		updateStatusBar();
-	}
-
-	/** What the file panel shows when there is no drive: nothing, and nowhere to put anything. */
-	private static DLFileSystem noDrive() {
-		return DLFSDrive.create().snapshot().fileSystem();
 	}
 
 	/**
@@ -495,7 +499,7 @@ public class DLFSBrowser extends AbstractGUI {
 				}
 			});
 		}
-		cleanup.run(drives::clear);
+		shown = DLFSDrives.create().snapshot();
 		if (store != null) cleanup.run(store::close);
 		cleanup.finish();
 	}
@@ -516,25 +520,15 @@ public class DLFSBrowser extends AbstractGUI {
 	 *         or the drives are read-only
 	 */
 	public boolean createDrive(String name) {
-		if (!isEditable() || drives.containsKey(name)) return false;
-		DLFSDrive drive = ownerDrives.createDrive(name);
-		if (drive == null) return false;
-
-		DLFileSystem driveFS = drive.fileSystem();
-		drives.put(name, driveFS);
-
-		// Register in WebDAV if running
-		if (webdavServer != null) {
-			webdavServer.getDriveManager().seedDrive(null, name, driveFS);
-		}
-		return true;
+		return isEditable() && (shown.createDrive(name) != null);
 	}
 
 	/**
 	 * Gets an existing drive by name.
 	 */
 	public DLFileSystem getDrive(String name) {
-		return drives.get(name);
+		DLFSDrive drive = shown.drive(name);
+		return (drive == null) ? null : drive.fileSystem();
 	}
 
 	/**
@@ -542,14 +536,14 @@ public class DLFSBrowser extends AbstractGUI {
 	 */
 	public DLFileSystem getCurrentDrive() {
 		if (currentDriveName == null) return null;
-		return drives.get(currentDriveName);
+		return getDrive(currentDriveName);
 	}
 
 	/**
 	 * Lists all drive names.
 	 */
 	public List<String> listDrives() {
-		return new ArrayList<>(drives.keySet());
+		return shown.driveNames().stream().filter(DLFSDriveManager::isValidDriveName).toList();
 	}
 
 	/**
@@ -558,16 +552,7 @@ public class DLFSBrowser extends AbstractGUI {
 	 * @return true if deleted, false if there is no such drive or the drives are read-only
 	 */
 	public boolean deleteDrive(String name) {
-		if (!isEditable()) return false;
-		DLFileSystem removed = drives.remove(name);
-		if (removed == null) return false;
-		ownerDrives.deleteDrive(name);
-
-		// Remove from WebDAV
-		if (webdavServer != null) {
-			webdavServer.getDriveManager().deleteDrive(null, name);
-		}
-		return true;
+		return isEditable() && shown.deleteDrive(name);
 	}
 
 	// ========== UI Actions ==========
@@ -588,7 +573,7 @@ public class DLFSBrowser extends AbstractGUI {
 
 	/** Whether no owner has a drive in the store. */
 	private boolean isStoreEmpty() {
-		DLFSRegion region = region();
+		DLFSRegion region = readOnlyRegion();
 		for (ACell each : region.value().keySet()) {
 			if (!region.drives(each).driveNames().isEmpty()) return false;
 		}
@@ -616,9 +601,8 @@ public class DLFSBrowser extends AbstractGUI {
 			return;
 		}
 		if (first && examples.isSelected()) populateDemoDrive(getDrive(name));
-		refreshDriveList();
-		driveList.setSelectedValue(name, true);
-		switchDrive(name);
+		currentDriveName = name;
+		refreshDrives();
 	}
 
 	private void promptDeleteDrive() {
@@ -629,16 +613,7 @@ public class DLFSBrowser extends AbstractGUI {
 		if (confirm != JOptionPane.YES_OPTION) return;
 
 		deleteDrive(currentDriveName);
-		refreshDriveList();
-
-		List<String> remaining = listDrives();
-		if (!remaining.isEmpty()) {
-			driveList.setSelectedValue(remaining.get(0), true);
-			switchDrive(remaining.get(0));
-		} else {
-			currentDriveName = null;
-			panel.setDrive(noDrive());
-		}
+		refreshDrives();
 	}
 
 	private void promptChangeStore() {
@@ -674,21 +649,28 @@ public class DLFSBrowser extends AbstractGUI {
 		}
 	}
 
-	private void refreshDriveList() {
-		List<String> driveNames = listDrives();
-		String selected = currentDriveName;
-		driveListModel.clear();
-		for (String d : driveNames) driveListModel.addElement(d);
-		if (selected != null && driveNames.contains(selected)) {
-			driveList.setSelectedValue(selected, true);
+	/** Shows the drives there are now, with the files of the current one, or of the first if it has gone. */
+	private void refreshDrives() {
+		List<String> names = listDrives();
+		if (!names.contains(currentDriveName)) currentDriveName = names.isEmpty() ? null : names.get(0);
+		if (!names.equals(Collections.list(driveListModel.elements()))) {
+			driveListModel.clear();
+			driveListModel.addAll(names);
 		}
+		if (!Objects.equals(currentDriveName, driveList.getSelectedValue())) {
+			driveList.setSelectedValue(currentDriveName, true); // scrolls to it, so only on a change
+		}
+
+		DLFileSystem drive = getCurrentDrive();
+		if (drive == null) drive = noDrive;
+		if (drive != panel.getFileSystem()) panel.setDrive(drive, currentDriveName);
 	}
 
 	// ========== WebDAV ==========
 
 	private void startWebDAV() {
 		try {
-			webdavServer = DLFSServer.createEphemeral();
+			webdavServer = DLFSServer.create(DLFSDriveManager.createRouter());
 			serveDrives();
 			webdavServer.start(0);
 			log.info("WebDAV server started on port {}", webdavServer.getPort());
@@ -698,14 +680,27 @@ public class DLFSBrowser extends AbstractGUI {
 		}
 	}
 
-	/** Serves the drives shown over WebDAV, in place of any served before. */
+	/**
+	 * Serves the drives shown over WebDAV, in place of any served before. Unless the
+	 * user allowed changes, what is served has no way to sign one.
+	 */
 	private void serveDrives() {
 		if (webdavServer == null) return;
-		DLFSDriveManager served = webdavServer.getDriveManager();
-		for (String name : served.listDrives(null)) served.deleteDrive(null, name);
-		drives.forEach((name, drive) -> {
-			if (DLFSDriveManager.isValidDriveName(name)) served.seedDrive(null, name, drive);
-		});
+		boolean asShown = programsMayWrite || !isEditable();
+		webdavServer.getDriveManager().remount(null, asShown ? shown : readOnlyDrives());
+	}
+
+	/**
+	 * Lets other programs on this computer change the drives shown, signed with the
+	 * owner's key, or stops them. Covers all that the WebDAV server offers, its MCP
+	 * tools included. Allowed only while the user can change the drives, and ends when
+	 * the owner or the store changes. Call on the EDT.
+	 * @param allow true to let other programs change the drives
+	 */
+	void setProgramsMayWrite(boolean allow) {
+		programsMayWrite = allow && isEditable();
+		serveDrives();
+		updateStatusBar();
 	}
 
 	String getWebDAVUrl() {
@@ -717,6 +712,8 @@ public class DLFSBrowser extends AbstractGUI {
 		storeField.setText(storeFile != null ? storeFile.getAbsolutePath() : "None");
 		String url = getWebDAVUrl();
 		webdavField.setText(url != null ? url : "Not available");
+		programsMayWriteBox.setSelected(programsMayWrite);
+		programsMayWriteBox.setEnabled(url != null && isEditable());
 		String unc = getUNCPath();
 		uncField.setText(unc != null ? unc : "Not available");
 	}

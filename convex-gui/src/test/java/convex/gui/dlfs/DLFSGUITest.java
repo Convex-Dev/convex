@@ -12,11 +12,13 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import java.awt.GraphicsEnvironment;
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -26,7 +28,14 @@ import org.junit.jupiter.api.Test;
 
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.wallet.HotWalletEntry;
+import convex.core.data.ACell;
+import convex.core.data.AMap;
+import convex.core.data.AString;
 import convex.core.data.Blobs;
+import convex.core.data.Maps;
+import convex.core.util.JSON;
+import convex.dlfs.DLFSRegion;
+import convex.etch.EtchStore;
 import convex.gui.identity.Identity;
 import convex.gui.identity.Names;
 import convex.gui.keys.KeyRing;
@@ -34,6 +43,7 @@ import convex.gui.node.TestNodes;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSProvider;
 import convex.lattice.fs.DLFileSystem;
+import convex.node.RelayHost;
 
 public class DLFSGUITest {
 
@@ -78,11 +88,27 @@ public class DLFSGUITest {
 		return store;
 	}
 
-	private static int webDAV(DLFSBrowser browser,String method,String path) throws Exception {
-		try (var client=HttpClient.newHttpClient()) {
+	/** Another program on this computer, which uses the browser's WebDAV server */
+	private record Program(HttpClient client,DLFSBrowser browser) implements AutoCloseable {
+		Program(DLFSBrowser browser) { this(HttpClient.newHttpClient(),browser); }
+
+		/** Sends a request, with a destination for the methods that need one */
+		HttpResponse<String> send(String method,String path,String body) throws Exception {
 			return client.send(HttpRequest.newBuilder(URI.create(browser.getWebDAVUrl()+path))
-				.method(method,HttpRequest.BodyPublishers.noBody()).build(),HttpResponse.BodyHandlers.discarding()).statusCode();
+				.header("Destination",browser.getWebDAVUrl()+path+"-2")
+				.method(method,HttpRequest.BodyPublishers.ofString(body)).build(),HttpResponse.BodyHandlers.ofString());
 		}
+
+		int status(String method,String path) throws Exception { return send(method,path,"").statusCode(); }
+
+		String callTool(String tool,AMap<AString,ACell> arguments) throws Exception {
+			var call=Maps.of("jsonrpc","2.0","id",1,"method","tools/call","params",Maps.of("name",tool,"arguments",arguments));
+			return client.send(HttpRequest.newBuilder(URI.create(browser.getWebDAVUrl()).resolve("/mcp"))
+				.header("Content-Type","application/json")
+				.POST(HttpRequest.BodyPublishers.ofString(JSON.print(call).toString())).build(),HttpResponse.BodyHandlers.ofString()).body();
+		}
+
+		@Override public void close() { client.close(); }
 	}
 
 	/** Drives belong to the key the user picked, so the next browser can open them again. */
@@ -99,14 +125,13 @@ public class DLFSGUITest {
 				assertTrue(browser.isEditable());
 				assertTrue(browser.createDrive("photos"));
 				Files.createDirectory(browser.getDrive("photos").getPath("/2026"));
-				assertEquals(201,webDAV(browser,"MKCOL","photos/2027"),"WebDAV writes as the owner too");
 			}
 			try (DLFSBrowser browser=open(store)) {
 				// Until an owner is picked, whatever the store holds can be seen
 				String shown="photos ("+Names.shortIdentifier(alice.identity().did())+")";
 				assertEquals(List.of(shown),browser.listDrives());
 				var drive=browser.getDrive(shown);
-				assertTrue(Files.isDirectory(drive.getPath("/2026")) && Files.isDirectory(drive.getPath("/2027")));
+				assertTrue(Files.isDirectory(drive.getPath("/2026")));
 				assertTrue(drive.isReadOnly());
 				assertThrows(UnsupportedOperationException.class,() -> Files.createDirectory(drive.getPath("/2028")));
 				assertFalse(browser.deleteDrive(shown));
@@ -124,7 +149,7 @@ public class DLFSGUITest {
 	/** Picking an owner unlocks nothing: their drives are shown, and nothing can change them. */
 	@Test public void testLockedOwnersDrivesAreReadOnly() throws Exception {
 		assumeFalse(GraphicsEnvironment.isHeadless());
-		try (OwnerKey alice=new OwnerKey(); DLFSBrowser browser=open(newStore())) {
+		try (OwnerKey alice=new OwnerKey(); DLFSBrowser browser=open(newStore()); Program program=new Program(browser)) {
 			onEDT(() -> browser.setOwner(alice.identity()));
 			assertTrue(browser.createDrive("photos"));
 			alice.entry().lock("secret".toCharArray());
@@ -137,8 +162,101 @@ public class DLFSGUITest {
 			assertTrue(browser.getDrive("photos").isReadOnly());
 			assertFalse(browser.createDrive("music"));
 			assertFalse(browser.deleteDrive("photos"));
-			assertEquals(403,webDAV(browser,"MKCOL","photos/2026"));
-			assertEquals(200,webDAV(browser,"GET","photos/"));
+			onEDT(() -> browser.setProgramsMayWrite(true));
+			assertEquals(403,program.status("MKCOL","photos/2026"),"there is no key to let other programs use");
+			assertEquals(200,program.status("GET","photos/"));
+		}
+	}
+
+	/** Other programs can read the drives shown and change nothing, even while the user can. */
+	@Test public void testOtherProgramsOnlyRead() throws Exception {
+		assumeFalse(GraphicsEnvironment.isHeadless());
+		try (OwnerKey alice=new OwnerKey(); DLFSBrowser browser=open(newStore()); Program program=new Program(browser)) {
+			onEDT(() -> browser.setOwner(alice.identity()));
+			assertTrue(browser.createDrive("photos"));
+			var drive=browser.getDrive("photos");
+			Files.writeString(drive.getPath("/note.txt"),"kept");
+			var before=drive.getRootHash();
+
+			for (var write:List.of(
+					List.of("PUT","photos/note.txt"),
+					List.of("PUT","photos/new.txt"),
+					List.of("MKCOL","photos/folder"),
+					List.of("DELETE","photos/note.txt"),
+					List.of("MOVE","photos/note.txt"),
+					List.of("COPY","photos/note.txt"),
+					List.of("MKCOL","music"),
+					List.of("DELETE","photos"),
+					List.of("MOVE","photos"))) {
+				assertEquals(403,program.status(write.get(0),write.get(1)),write.toString());
+			}
+			assertTrue(program.callTool("dlfs_write",Maps.of("drive","photos","path","note.txt","content","changed")).contains("read-only"));
+			assertTrue(program.callTool("dlfs_delete_drive",Maps.of("name","photos")).contains("read-only"));
+			assertEquals(before,drive.getRootHash());
+			assertEquals(List.of("photos"),browser.listDrives());
+
+			// They read each change the user makes
+			assertEquals("kept",program.send("GET","photos/note.txt","").body());
+			Files.writeString(drive.getPath("/note.txt"),"changed");
+			assertEquals("changed",program.send("GET","photos/note.txt","").body());
+		}
+	}
+
+	/** Other programs can change the drives once the user lets them, until that use of the key ends. */
+	@Test public void testOtherProgramsWriteOnlyWhileAllowed() throws Exception {
+		assumeFalse(GraphicsEnvironment.isHeadless());
+		File store=newStore();
+		try (OwnerKey alice=new OwnerKey(); OwnerKey bob=new OwnerKey()) {
+			try (DLFSBrowser browser=open(store); Program program=new Program(browser)) {
+				onEDT(() -> browser.setOwner(alice.identity()));
+				assertTrue(browser.createDrive("photos"));
+				var drive=browser.getDrive("photos");
+				assertEquals(403,program.status("PUT","photos/note.txt"));
+
+				onEDT(() -> browser.setProgramsMayWrite(true));
+				assertEquals(201,program.send("PUT","photos/note.txt","from a program").statusCode());
+				assertEquals("from a program",Files.readString(drive.getPath("/note.txt")));
+				assertTrue(program.callTool("dlfs_mkdir",Maps.of("drive","photos","path","2026")).contains("created"));
+				assertTrue(Files.isDirectory(drive.getPath("/2026")));
+				assertEquals(201,program.status("MKCOL","music"));
+				assertEquals(List.of("music","photos"),browser.listDrives(),"a drive made by a program is the owner's");
+
+				// Turned off, the same program's next write is refused, and the user can still edit
+				onEDT(() -> browser.setProgramsMayWrite(false));
+				assertEquals(403,program.status("PUT","photos/note.txt"));
+				assertTrue(program.callTool("dlfs_mkdir",Maps.of("drive","photos","path","2027")).contains("read-only"));
+				assertSame(drive,browser.getDrive("photos"));
+				Files.createDirectory(drive.getPath("/2027"));
+
+				// It does not outlast the owner, or no owner, or the store
+				for (Identity next:Arrays.asList(bob.identity(),null)) {
+					onEDT(() -> browser.setProgramsMayWrite(true));
+					assertEquals(204,program.send("PUT","photos/note.txt","from a program").statusCode());
+					onEDT(() -> browser.setOwner(next));
+					assertEquals(403,program.status("MKCOL","videos"));
+					onEDT(() -> browser.setOwner(alice.identity()));
+					assertEquals(403,program.status("PUT","photos/note.txt"));
+				}
+				onEDT(() -> browser.setProgramsMayWrite(true));
+				onEDT(() -> {
+					try {
+						browser.switchStore(store);
+					} catch (IOException e) {
+						throw new UncheckedIOException(e);
+					}
+				});
+				assertEquals(List.of("music","photos"),browser.listDrives());
+				assertEquals(403,program.status("PUT","photos/note.txt"));
+			}
+
+			// What the program wrote is in the owner's slot, signed with their key
+			try (EtchStore etch=EtchStore.create(store); var host=RelayHost.open(DLFSBrowser.OWNER_LATTICE,etch)) {
+				var signed=host.cursor().get().get(alice.entry().getPublicKey());
+				assertEquals(alice.entry().getPublicKey(),signed.getAccountKey());
+				assertTrue(signed.checkSignature());
+				var drives=DLFSRegion.connect(host.cursor().readOnly(),null).drives(alice.entry().getPublicKey());
+				assertEquals("from a program",Files.readString(drives.drive("photos").fileSystem().getPath("/note.txt")));
+			}
 		}
 	}
 

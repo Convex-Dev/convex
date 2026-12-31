@@ -6,6 +6,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -29,6 +30,8 @@ import convex.auth.did.DIDVerifier;
 import convex.auth.jwt.JWT;
 import convex.auth.ucan.Capability;
 import convex.auth.ucan.UCAN;
+import convex.dlfs.DLFSDriveManager;
+import convex.dlfs.DLFSDrives;
 import convex.dlfs.DLFSServer;
 
 /**
@@ -321,6 +324,27 @@ public class AuthTest {
 		HttpResponse<String> resp = client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
 		assertEquals(200, resp.statusCode(), "MCP request should return 200");
 		return RT.castMap(JSON.parse(resp.body()));
+	}
+
+	/** A drive no one can change says so to an MCP caller, as it does over WebDAV. */
+	@Test
+	void testMcpReadOnlyDrives() throws Exception {
+		var drives = DLFSDrives.create();
+		Files.writeString(drives.createDrive("fixed").fileSystem().getPath("/note.txt"), "kept");
+		try (var readOnly = DLFSServer.create(new DLFSDriveManager(drives.snapshot()))) {
+			readOnly.start(0);
+			for (var change : List.of(
+					Vectors.of("dlfs_write", Maps.of("drive", "fixed", "path", "note.txt", "content", "changed")),
+					Vectors.of("dlfs_mkdir", Maps.of("drive", "fixed", "path", "folder")),
+					Vectors.of("dlfs_delete", Maps.of("drive", "fixed", "path", "note.txt")),
+					Vectors.of("dlfs_create_drive", Maps.of("name", "new")),
+					Vectors.of("dlfs_delete_drive", Maps.of("name", "fixed")))) {
+				var result = mcpToolCall(readOnly, change.get(0).toString(), RT.castMap(change.get(1)), null);
+				assertTrue(result.toString().contains("This drive is read-only"), () -> change + " gave " + result);
+			}
+			var read = mcpToolCall(readOnly, "dlfs_read", Maps.of("drive", "fixed", "path", "note.txt"), null);
+			assertTrue(read.toString().contains("kept"));
+		}
 	}
 
 	@Test
