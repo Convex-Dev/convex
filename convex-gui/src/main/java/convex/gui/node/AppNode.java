@@ -39,6 +39,7 @@ public final class AppNode implements AutoCloseable {
 	private final Callable<P2PService> opener;
 	private final NodeAccess access;
 	private final UserAddressBook addressBook=new UserAddressBook();
+	private volatile UserDrives drives;
 	private final UpdateSignal changes=new UpdateSignal();
 	/** The latest start, or null before the first. Guarded by this, as is closed. */
 	private CompletableFuture<P2PService> service;
@@ -110,11 +111,12 @@ public final class AppNode implements AutoCloseable {
 		return service.thenApply(P2PService::node);
 	}
 
-	/** Opens the node, and the address book and access before anyone has the node. */
+	/** Opens the node, and the address book, drives and access before anyone has the node. */
 	private P2PService open() throws Exception {
 		P2PService opened=opener.call();
 		try {
 			addressBook.open(opened.node());
+			drives=new UserDrives(opened.node());
 			access.open(opened.node());
 			return opened;
 		} catch (Exception e) {
@@ -125,6 +127,9 @@ public final class AppNode implements AutoCloseable {
 
 	/** The user's address book, which this node keeps. It opens when the node starts. */
 	public UserAddressBook addressBook() { return addressBook; }
+
+	/** The user's drives, which this node keeps, or null until it has started. */
+	public UserDrives drives() { return drives; }
 
 	/** How the user lets other nodes connect to this node. It opens when the node starts. */
 	public NodeAccess access() { return access; }

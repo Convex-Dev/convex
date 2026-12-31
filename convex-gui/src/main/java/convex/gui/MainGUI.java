@@ -2,7 +2,6 @@ package convex.gui;
 
 import java.awt.Color;
 import java.awt.EventQueue;
-import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -107,11 +106,7 @@ public class MainGUI extends AbstractGUI {
 	}
 
 	public void launchDLFS() {
-		try {
-			adopt(new DLFSBrowser(node.addressBook())).run();
-		} catch (UncheckedIOException e) {
-			Async.showFailure(this,e.getCause());
-		}
+		withNode(running->new DLFSBrowser(node.drives(),node.addressBook()));
 	}
 
 	public void launchSocial() {

@@ -1111,14 +1111,16 @@ explicitly synced.
 | Standalone multi-drive management | ✅ Working in process (GUI + WebDAV) |
 | Cursor-backed drive registry | ✅ Atomic create/rename/delete with explicit sync |
 | Hosted DLFS components | ✅ Generic root parent, arbitrary region path, owner drive maps, temporary forks |
-| DLFSBrowser with NodeServer | ✅ Etch-backed drive contents and persistent registry |
+| DLFSBrowser on the desktop's P2P node | ✅ Private drives, not replicated |
 | Network replication via NodeServer | ⚠️ Signed owner maps; peer selection and bootstrap orchestration remain limited |
 
 ### DLFSBrowser
 
-The DLFSBrowser runs a `NodeServer` backed by an Etch store (default
-`~/.convex/dlfs/dlfs.db`), with no network listener and no key of its own. The
-store holds [owner-signed drives](#owner-signed-drives).
+The DLFSBrowser shows the user's [owner-signed drives](#owner-signed-drives), which
+Convex Desktop's P2P node keeps at `[:local <node key> :drives :fs]`. That slot is private
+to the node ([Local state](../../convex-p2p/README.md#local-state)), so drives are not
+shared with other nodes. Every browser window works on the same drives. A browser can
+instead open a store file, which it saves itself. It has no key of its own.
 
 The user picks an owner from the keys in their key ring. The browser shows that
 owner's drives and signs each change with their key. Until the key is unlocked,
@@ -1126,7 +1128,7 @@ the drives are read-only. With no owner picked, it shows every owner's drives in
 the store, read-only, each named with the start of its owner's key.
 
 A WebDAV server starts alongside, serving the drives shown to programs on the same
-computer, live and without a login. The status bar shows the store path, WebDAV URL,
+computer, live and without a login. The status bar shows where the drives are, the WebDAV URL,
 and UNC path (Windows). The server routes to one of two components:
 
 - **Read-only, as it starts:** the drives over a read-only cursor, with nothing to

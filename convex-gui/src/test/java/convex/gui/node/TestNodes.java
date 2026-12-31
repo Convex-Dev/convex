@@ -53,6 +53,11 @@ public final class TestNodes implements AfterEachCallback {
 		return book;
 	}
 
+	/** The user's drives, kept on a node. */
+	public static UserDrives drives(P2PNode node) {
+		return new UserDrives(node);
+	}
+
 	/** An address book in memory. */
 	public static UserAddressBook addressBook() {
 		var book=new UserAddressBook();

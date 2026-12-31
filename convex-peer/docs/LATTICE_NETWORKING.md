@@ -51,7 +51,7 @@ shared host store only when that disclosure is acceptable.
 
 `LatticeNode` is the standard TCP assembly: the DLFS server, `convex dlfs start` and
 `P2PNode` use it. A host replicated without a listener, such as a Convex DB managed
-instance or the GUI DLFS browser, uses `NodeServer` directly.
+instance, uses `NodeServer` directly.
 
 The node may configure a default transport identity with `setIdentity`.
 Its primary DID names the node for this configuration. Applications on the

@@ -6,7 +6,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -44,16 +43,15 @@ import convex.core.data.AVector;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
-import convex.core.data.prim.CVMLong;
 import convex.core.util.Cleanup;
 import convex.core.util.FileUtils;
 import convex.core.util.Shutdown;
+import convex.core.util.Utils;
 import convex.dlfs.DLFSDrive;
 import convex.dlfs.DLFSDriveManager;
 import convex.dlfs.DLFSDrives;
 import convex.dlfs.DLFSRegion;
 import convex.dlfs.DLFSServer;
-import convex.etch.EtchStore;
 import convex.gui.components.AbstractGUI;
 import convex.gui.components.ActionButton;
 import convex.gui.components.Toast;
@@ -66,6 +64,7 @@ import convex.gui.keys.KeyAccess;
 import convex.gui.keys.KeyRing;
 import convex.gui.keys.NewKey;
 import convex.gui.node.UserAddressBook;
+import convex.gui.node.UserDrives;
 import convex.gui.utils.Async;
 import convex.gui.utils.Refresh;
 import convex.gui.utils.SymbolIcon;
@@ -73,31 +72,21 @@ import convex.gui.utils.Toolkit;
 import convex.lattice.LatticeContext;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.fs.DLFS;
-import convex.lattice.fs.DLFSLattice;
 import convex.lattice.fs.DLFileSystem;
 import convex.lattice.fs.DLPath;
-import convex.lattice.generic.MapLattice;
-import convex.lattice.generic.OwnerLattice;
-import convex.node.NodeConfig;
-import convex.node.NodeServer;
-import convex.node.RelayHost;
 import net.miginfocom.swing.MigLayout;
 
 /**
- * Data Lattice File System browser showcasing a {@link NodeServer} hosting
- * DLFS as a persistent lattice node with a WebDAV interface on top.
+ * Data Lattice File System browser, with a WebDAV interface on top.
  *
- * <p>The browser runs a NodeServer backed by an Etch store (default
- * {@code ~/.convex/dlfs/dlfs.db}). The lattice uses an
- * {@link OwnerLattice} wrapping a {@link MapLattice} of
- * {@link DLFSLattice} — matching the {@code :fs} branch of
- * {@code Lattice.ROOT}.
+ * <p>The browser shows the {@linkplain UserDrives user's own drives}, which Convex
+ * Desktop's node keeps and does not share, or those in a store file the user opens.
  *
  * <p>Each drive belongs to an owner, one of the user's keys, whom the user picks. The
  * browser works on that owner's drives through {@link DLFSRegion#drives}, which
  * creates, opens and deletes them and signs each write with the owner's key. Until
  * the key is unlocked the drives are shown read-only, as are those of every owner
- * while none is picked. The browser and its node have no key of their own. Each drive
+ * while none is picked. The browser has no key of its own. Each drive
  * is shown through its component's {@link DLFSDrive#fileSystem}.
  *
  * <p>A WebDAV server starts alongside the viewer, serving the drives shown to other
@@ -105,31 +94,25 @@ import net.miginfocom.swing.MigLayout;
  * has nothing to sign with, until the user turns on changes through it. It then serves
  * the same drives as the viewer, signed by the owner, until the owner or the store changes.
  *
- * <p>The node runs locally, with no listener. The host retains edits every second
- * and writes them to disk every 30 seconds, and saves in full when it closes: when
- * the browser closes or switches store, and at JVM shutdown.
+ * <p>A store file is saved in full when the browser closes or switches store, and at JVM
+ * shutdown. The node saves the user's own drives.
  */
 @SuppressWarnings("serial")
 public class DLFSBrowser extends AbstractGUI {
 
 	private static final Logger log = LoggerFactory.getLogger(DLFSBrowser.class);
 
-	/** Default store path */
+	/** Where the browser kept drives before the desktop's node did, and on its own still does */
 	static final String DEFAULT_STORE_PATH = "~/.convex/dlfs/dlfs.db";
 
 	/** Which keys sign for a drive's owner: the owner alone, as {@link DLFSRegion}'s standard rule has it */
 	private static final DIDKeyAuthorizer OWNERS = DIDKeyAuthorizer.STRICT;
 
-	/** Inner lattice: map of drive names to DLFS trees */
-	static final MapLattice<AString, AVector<ACell>> DRIVES_MAP_LATTICE =
-		MapLattice.create(DLFSLattice.INSTANCE);
+	/** The user's own drives, or null for a browser that only opens store files */
+	private final UserDrives ownDrives;
 
-	/** Outer lattice: owner-signed map of drives (matches Lattice.ROOT :fs) */
-	static final OwnerLattice<AHashMap<AString, AVector<ACell>>> OWNER_LATTICE =
-		OwnerLattice.create(DRIVES_MAP_LATTICE);
-
-	/** NodeServer hosting the DLFS lattice with persistence and networking */
-	private NodeServer<AHashMap<ACell, SignedData<AHashMap<AString, AVector<ACell>>>>> nodeServer;
+	/** Where the drives shown are kept, or null once closed */
+	private DriveSource source;
 
 	/** Owner whose drives are shown, or null for every owner's */
 	private Identity owner;
@@ -152,12 +135,6 @@ public class DLFSBrowser extends AbstractGUI {
 	/** Currently selected drive name */
 	private String currentDriveName;
 
-	/** Path to current store file */
-	private File storeFile;
-
-	/** Current Etch store (owned by this browser — must be closed on shutdown) */
-	private EtchStore etchStore;
-
 	/** Shutdown, run once: when the browser closes, or at JVM shutdown if that comes first */
 	private final Shutdown.Once shutdownTask = Shutdown.once(this::shutdown);
 
@@ -177,20 +154,36 @@ public class DLFSBrowser extends AbstractGUI {
 	private JTextField storeField;
 
 	/**
-	 * Opens the user's default store, with no owner picked. Call on the EDT.
+	 * Opens the user's own drives, with no owner picked. Call on the EDT.
+	 * @param drives The user's drives
 	 * @param addressBook The user's address book, which names owners
 	 */
-	public DLFSBrowser(UserAddressBook addressBook) {
-		this(FileUtils.getFile(DEFAULT_STORE_PATH), addressBook);
+	public DLFSBrowser(UserDrives drives, UserAddressBook addressBook) {
+		this(drives, DriveSource.of(drives), addressBook);
 	}
 
 	/**
-	 * Opens a store, creating it if absent, with no owner picked. Call on the EDT.
+	 * Opens a store file, creating it if absent, with no owner picked. Call on the EDT.
 	 * @param storeFile Etch file holding the drives
 	 * @param addressBook The user's address book, which names owners
+	 * @throws UncheckedIOException if the store cannot be opened
 	 */
 	public DLFSBrowser(File storeFile, UserAddressBook addressBook) {
+		this(null, openFile(storeFile), addressBook);
+	}
+
+	private static DriveSource openFile(File storeFile) {
+		try {
+			return DriveSource.open(storeFile);
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
+	}
+
+	private DLFSBrowser(UserDrives ownDrives, DriveSource source, UserAddressBook addressBook) {
 		super("DLFS Browser");
+		this.ownDrives = ownDrives;
+		this.source = source;
 		// Saves at JVM shutdown too (Ctrl+C, logging off), before Etch files close
 		Shutdown.addHook(Shutdown.SERVICE, shutdownTask);
 		own(() -> {
@@ -198,12 +191,7 @@ public class DLFSBrowser extends AbstractGUI {
 			shutdownTask.run();
 		});
 
-		// Launch NodeServer with Etch store
-		try {
-			openStore(storeFile);
-		} catch (IOException e) {
-			throw new UncheckedIOException(e);
-		}
+		openDrives();
 
 		// Start WebDAV, serving the drives just opened
 		startWebDAV();
@@ -295,7 +283,10 @@ public class DLFSBrowser extends AbstractGUI {
 
 		// -- Menus --
 		JMenu fileMenu = new JMenu("File");
-		fileMenu.add(Toolkit.makeMenu("Change Store...", this::promptChangeStore));
+		var ownDrivesItem = Toolkit.makeMenu("Your Drives", this::showOwnDrives);
+		ownDrivesItem.setEnabled(ownDrives != null);
+		fileMenu.add(ownDrivesItem);
+		fileMenu.add(Toolkit.makeMenu("Open Store File...", this::promptOpenStore));
 		fileMenu.addSeparator();
 		fileMenu.add(Toolkit.makeMenu("Explore Node...", () -> {
 			panel.exploreSelectedNode();
@@ -311,59 +302,11 @@ public class DLFSBrowser extends AbstractGUI {
 		menuBar.add(driveMenu);
 	}
 
-	// ========== NodeServer / Store ==========
-
-	/**
-	 * Opens an Etch store, launches a NodeServer for the DLFS lattice and opens the
-	 * drives to show. Creates no drive. On failure, closes whatever it opened.
-	 */
-	private void openStore(File file) throws IOException {
-		this.storeFile = file;
-		try {
-			etchStore = EtchStore.create(FileUtils.ensureFilePath(file));
-		} catch (java.nio.channels.OverlappingFileLockException e) {
-			log.warn("Store is already locked: {}", file);
-			int choice = JOptionPane.showOptionDialog(this,
-				"Store file is already in use:\n" + file.getAbsolutePath()
-					+ "\n\nAnother DLFS browser may be open. Use a temporary store instead?",
-				"Store Locked",
-				JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
-				null, new String[]{"Use Temp Store", "Cancel"}, "Use Temp Store");
-			if (choice == 0) {
-				etchStore = EtchStore.createTemp("dlfs-temp");
-				this.storeFile = new File(etchStore.getFileName());
-				log.info("Using temporary store: {}", storeFile);
-			} else {
-				throw new IOException("Store is locked: " + file);
-			}
-		}
-
-		try {
-			// Local-only mode (port -1): persistence + cursor, no Netty network server
-			NodeConfig localConfig = NodeConfig.create(Maps.of(NodeConfig.PORT, CVMLong.create(-1)));
-
-			// The relay host's live application verifies owners and signs nothing;
-			// the node replicates; the host's timers save, and its close saves the rest.
-			nodeServer = new NodeServer<>(RelayHost.open(OWNER_LATTICE, etchStore), localConfig);
-			nodeServer.launch();
-			// Drives write straight into the host root, so there is no application sync
-			var host = nodeServer.getHost();
-			host.autoSync(Duration.ofSeconds(1)).failure()
-				.thenAcceptAsync(error -> log.warn("DLFS store sync failed", error));
-			host.autoFlush(Duration.ofSeconds(30)).failure()
-				.thenAcceptAsync(error -> log.warn("DLFS store flush failed", error));
-
-			openDrives();
-			log.info("Opened {} drives from store: {}", listDrives().size(), file);
-		} catch (Exception e) {
-			closeNodeServer();
-			throw new IOException("Failed to open DLFS store: " + file, e);
-		}
-	}
+	// ========== Drives shown ==========
 
 	/** Every owner's drives in the store, live. Read-only, with nothing to sign with. */
 	private DLFSRegion readOnlyRegion() {
-		return DLFSRegion.connect(nodeServer.getCursor().readOnly(), null);
+		return DLFSRegion.connect(source.cursor().readOnly(), null);
 	}
 
 	/** The owner's drives, live, or every owner's if none is picked. Read-only, with nothing to sign with. */
@@ -410,7 +353,8 @@ public class DLFSBrowser extends AbstractGUI {
 	private void openDrives() {
 		programsMayWrite = false;
 		shown = (signer == null) ? readOnlyDrives()
-			: DLFSRegion.connect(nodeServer.getCursor(), null).drives(DID.keyFromDID(owner.did()), signer::signData);
+			: DLFSRegion.connect(source.cursor(), source.persister(), null, Utils::getCurrentTimestampCell)
+				.drives(DID.keyFromDID(owner.did()), signer::signData);
 	}
 
 	/**
@@ -442,7 +386,7 @@ public class DLFSBrowser extends AbstractGUI {
 	 * @return true if the user can change the drives shown
 	 */
 	public boolean isEditable() {
-		return (signer != null) && (nodeServer != null);
+		return (signer != null) && (source != null);
 	}
 
 	/** Shows the drives now open, with the first one's files, and what the user can do with them. */
@@ -460,65 +404,27 @@ public class DLFSBrowser extends AbstractGUI {
 	}
 
 	/**
-	 * Switches to another store. WebDAV stops before the store it serves closes,
-	 * and the current host saves as it closes. If the new store cannot be opened,
-	 * the previous one is reopened and the failure is thrown for the caller to report.
+	 * Shows the drives in a store file, or the user's own. If the file cannot be
+	 * opened, nothing changes.
+	 * @param file Store file, created if absent, or null for the user's own drives
+	 * @throws IOException if the file cannot be opened
 	 */
-	void switchStore(File newFile) throws IOException {
-		File previous = storeFile;
-		stopWebDAV();
-		closeNodeServer();
-
-		IOException failure = null;
-		try {
-			openStore(newFile);
-		} catch (IOException e) {
-			failure = e;
-			try {
-				openStore(previous);
-			} catch (IOException restore) {
-				failure.addSuppressed(restore);
-			}
-		}
-
-		// Restart WebDAV with the drives now open
-		startWebDAV();
-
+	void switchStore(File file) throws IOException {
+		DriveSource previous = source;
+		boolean reopened = Objects.equals(file, previous.file());
+		if (!reopened) source = (file == null) ? DriveSource.of(ownDrives) : DriveSource.open(file);
+		openDrives();
+		// Serves the new drives before the store of the old ones closes
+		serveDrives();
 		showDrives();
-		if (failure != null) throw failure;
+		if (!reopened) previous.close();
 	}
 
-	/**
-	 * Closes the node, then the host, which saves, then the store, the reverse of
-	 * opening. The node has no peers to send a final checkpoint to. Drives close with
-	 * them.
-	 */
-	private void closeNodeServer() {
-		var node = nodeServer;
-		EtchStore store = etchStore;
-		nodeServer = null;
-		etchStore = null;
-		// Any failure closing the node still leaves the host to save and the store to close
-		Cleanup cleanup = new Cleanup();
-		if (node != null) {
-			cleanup.run(() -> {
-				try {
-					node.close();
-				} catch (IOException e) {
-					log.warn("Error closing NodeServer: {}", e.getMessage());
-				}
-			});
-			cleanup.run(() -> {
-				try {
-					node.getHost().close();
-				} catch (IOException e) {
-					log.warn("Error saving DLFS store: {}", e.getMessage());
-				}
-			});
-		}
+	private void closeStore() {
+		DriveSource open = source;
+		source = null;
 		shown = DLFSDrives.create().snapshot();
-		if (store != null) cleanup.run(store::close);
-		cleanup.finish();
+		if (open != null) open.close();
 	}
 
 	private void stopWebDAV() {
@@ -633,14 +539,21 @@ public class DLFSBrowser extends AbstractGUI {
 		refreshDrives();
 	}
 
-	private void promptChangeStore() {
+	private void showOwnDrives() {
+		try {
+			switchStore(null);
+		} catch (IOException e) {
+			throw new UncheckedIOException(e); // only opening a file fails
+		}
+	}
+
+	private void promptOpenStore() {
 		JFileChooser chooser = new JFileChooser();
 		chooser.setDialogTitle("Select DLFS Store");
 		chooser.setFileFilter(new FileNameExtensionFilter("Etch database (*.db)", "db"));
-		if (storeFile != null) {
-			chooser.setCurrentDirectory(storeFile.getParentFile());
-			chooser.setSelectedFile(storeFile);
-		}
+		File current = (source.file() != null) ? source.file() : FileUtils.getFile(DEFAULT_STORE_PATH);
+		chooser.setCurrentDirectory(current.getParentFile());
+		if (current.exists()) chooser.setSelectedFile(current);
 
 		JCheckBox createNew = new JCheckBox("Create new store if file doesn't exist", true);
 		chooser.setAccessory(createNew);
@@ -726,7 +639,7 @@ public class DLFSBrowser extends AbstractGUI {
 	}
 
 	private void updateStatusBar() {
-		storeField.setText(storeFile != null ? storeFile.getAbsolutePath() : "None");
+		storeField.setText((source == null) ? "None" : source.description());
 		String url = getWebDAVUrl();
 		webdavField.setText(url != null ? url : "Not available");
 		programsMayWriteBox.setSelected(programsMayWrite);
@@ -835,18 +748,19 @@ public class DLFSBrowser extends AbstractGUI {
 		super.afterRun();
 	}
 
-	/** Stops the browser, WebDAV and the NodeServer, saving state. Runs once, as {@link #shutdownTask}. */
+	/** Stops the browser and WebDAV, and closes any store file, saving it. Runs once, as {@link #shutdownTask}. */
 	private void shutdown() {
 		Cleanup cleanup = new Cleanup();
 		if (panel != null) cleanup.run(panel::close);
 		cleanup.run(this::stopWebDAV);
-		cleanup.run(this::closeNodeServer);
+		cleanup.run(this::closeStore);
 		cleanup.finish();
 	}
 
 	public static void main(String[] args) {
 		Toolkit.init();
-		DLFSBrowser gui = CompletableFuture.supplyAsync(() -> new DLFSBrowser(new UserAddressBook()), Async.EDT).join();
+		DLFSBrowser gui = CompletableFuture.supplyAsync(
+			() -> new DLFSBrowser(FileUtils.getFile(DEFAULT_STORE_PATH), new UserAddressBook()), Async.EDT).join();
 		gui.run();
 		gui.waitForClose();
 		System.exit(0);

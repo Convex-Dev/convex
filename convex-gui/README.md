@@ -69,8 +69,9 @@ connect it to a node.
   itself within a few seconds. **Block** refuses it for good, whatever else you choose.
 - The list shows each node you are connected to and which side opened the connection. Your
   node also dials nodes it learns of from others, and serves those on the same connection.
-  Connected nodes share the public data they carry, such as rooms and posts. Your private
-  address book is not part of what your node publishes.
+  Connected nodes share the public data they carry, such as rooms and posts. Your address
+  book and your [drives](#lattice-filesystem) stay private: your node neither sends them
+  nor lets other nodes request them.
 
 The node keeps its data in `~/.convex/p2p`. Its `node.json5` holds the node's own key,
 separate from the keys in your key ring, and takes the same settings as
@@ -79,9 +80,10 @@ separate from the keys in your key ring, and takes the same settings as
 `inbound`. That rewrites the file, which keeps your other settings but not comments.
 
 Only one copy of Convex Desktop can use the folder at a time. A second copy runs without a
-node, and so without your address book, and opening **Social** tries to start it again.
+node, and so without your address book and drives, and opening a window that needs the node
+tries to start it again.
 
-The Lattice Filesystem and Peer Manager windows run nodes and peers of their own.
+The Peer Manager window runs peers of its own.
 
 ## Social
 
@@ -118,8 +120,8 @@ The same rooms and follows are available from Java, as
 
 ## Lattice Filesystem
 
-**Lattice Filesystem** opens the drives kept in `~/.convex/dlfs/dlfs.db`, or in another
-store you choose. It is experimental.
+**Lattice Filesystem** opens your drives, which your [P2P node](#p2p-node) keeps. They are
+private to you: other nodes cannot see them. It is experimental.
 
 - **Owner:** each drive belongs to one of your keys. Pick the key to see its drives and
   change them, or use **New Key** to create one. If the key is locked, you can look at its
@@ -131,6 +133,10 @@ store you choose. It is experimental.
 - **Changes by other programs:** tick **Let other programs on this computer change these
   drives** to allow them. Any program on your computer can then change the owner's drives,
   signed with their key, until you untick it, pick another owner or store, or close the window.
+
+- **Store files:** **File > Open Store File...** shows the drives in a store file instead,
+  such as `~/.convex/dlfs/dlfs.db`, where the desktop kept drives before. **File > Your
+  Drives** goes back.
 
 ## Building from Source
 

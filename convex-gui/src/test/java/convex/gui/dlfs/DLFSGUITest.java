@@ -45,11 +45,13 @@ import convex.gui.identity.Identity;
 import convex.gui.identity.Names;
 import convex.gui.keys.KeyRing;
 import convex.gui.node.TestNodes;
+import convex.gui.node.UserDrives;
+import convex.lattice.LatticeHost;
 import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLFSProvider;
 import convex.lattice.fs.DLFileSystem;
-import convex.node.RelayHost;
+import convex.p2p.P2PService;
 
 public class DLFSGUITest {
 
@@ -86,6 +88,22 @@ public class DLFSGUITest {
 		var opened=new AtomicReference<DLFSBrowser>();
 		onEDT(() -> opened.set(new DLFSBrowser(store,TestNodes.addressBook())));
 		return opened.get();
+	}
+
+	private static DLFSBrowser open(UserDrives drives) throws Exception {
+		var opened=new AtomicReference<DLFSBrowser>();
+		onEDT(() -> opened.set(new DLFSBrowser(drives,TestNodes.addressBook())));
+		return opened.get();
+	}
+
+	private static void switchStore(DLFSBrowser browser,File store) throws Exception {
+		onEDT(() -> {
+			try {
+				browser.switchStore(store);
+			} catch (IOException e) {
+				throw new UncheckedIOException(e);
+			}
+		});
 	}
 
 	private static File newStore() throws IOException {
@@ -148,6 +166,37 @@ public class DLFSGUITest {
 				assertEquals(List.of("photos"),browser.listDrives());
 				Files.createDirectory(browser.getDrive("photos").getPath("/2028"));
 				assertTrue(browser.deleteDrive("photos"));
+			}
+		}
+	}
+
+	/** Browsers share the drives on the user's node, and any of them can look in a store file instead. */
+	@Test public void testBrowsersShareTheUsersDrives() throws Exception {
+		assumeFalse(GraphicsEnvironment.isHeadless());
+		File store=newStore();
+		try (P2PService service=TestNodes.service(); OwnerKey alice=new OwnerKey()) {
+			UserDrives drives=TestNodes.drives(service.node());
+			try (DLFSBrowser first=open(drives); DLFSBrowser second=open(drives); Program program=new Program(second)) {
+				onEDT(() -> first.setOwner(alice.identity()));
+				onEDT(() -> second.setOwner(alice.identity()));
+				assertTrue(first.createDrive("photos"));
+				assertEquals(List.of("photos"),second.listDrives());
+				Files.writeString(second.getDrive("photos").getPath("/note.txt"),"kept");
+				assertEquals("kept",Files.readString(first.getDrive("photos").getPath("/note.txt")));
+
+				switchStore(second,store);
+				assertEquals(List.of(),second.listDrives());
+				assertEquals(404,program.status("GET","photos/note.txt"));
+				assertTrue(second.createDrive("old"));
+				assertEquals(List.of("photos"),first.listDrives());
+
+				switchStore(second,null);
+				assertEquals(List.of("photos"),second.listDrives());
+				assertEquals("kept",program.send("GET","photos/note.txt","").body());
+			}
+			try (DLFSBrowser browser=open(store)) {
+				onEDT(() -> browser.setOwner(alice.identity()));
+				assertEquals(List.of("old"),browser.listDrives(),"saved when the browser left it");
 			}
 		}
 	}
@@ -275,19 +324,13 @@ public class DLFSGUITest {
 					assertEquals(403,program.status("PUT","photos/note.txt"));
 				}
 				onEDT(() -> browser.setProgramsMayWrite(true));
-				onEDT(() -> {
-					try {
-						browser.switchStore(store);
-					} catch (IOException e) {
-						throw new UncheckedIOException(e);
-					}
-				});
+				switchStore(browser,store);
 				assertEquals(List.of("music","photos"),browser.listDrives());
 				assertEquals(403,program.status("PUT","photos/note.txt"));
 			}
 
 			// What the program wrote is in the owner's slot, signed with their key
-			try (EtchStore etch=EtchStore.create(store); var host=RelayHost.open(DLFSBrowser.OWNER_LATTICE,etch)) {
+			try (EtchStore etch=EtchStore.create(store); var host=LatticeHost.open(DLFSRegion.LATTICE.zero(),etch)) {
 				var signed=host.cursor().get().get(alice.entry().getPublicKey());
 				assertEquals(alice.entry().getPublicKey(),signed.getAccountKey());
 				assertTrue(signed.checkSignature());
