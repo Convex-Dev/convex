@@ -1,7 +1,6 @@
 package convex.gui.node;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,11 +37,7 @@ final class NodeSettings {
 	}
 
 	synchronized AMap<AString,ACell> read() throws IOException {
-		if (file==null) return held;
-		// Closed after reading: Windows does not replace a file that is open
-		try (var in=new FileInputStream(file)) {
-			return ConfigUtils.readConfig(in);
-		}
+		return file==null?held:ConfigUtils.readConfig(file.toURI());
 	}
 
 	/** Changes the settings, creating them if there are none. */

@@ -16,8 +16,9 @@ public class ConfigUtils {
 
 	
 	public static AMap<AString,ACell> readConfig(URL url) throws IOException {	
-		AMap<AString,ACell> result=readConfig(url.openStream());
-		return result;
+		try (InputStream resource=url.openStream()) {
+			return readConfig(resource);
+		}
 	}
 	
 	public static AMap<AString,ACell> readConfig(URI uri) throws IOException {	
