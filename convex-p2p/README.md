@@ -526,7 +526,20 @@ publishes its own record and when the service shuts down as
 root, so the records survive a restart. A node without a key keeps none. See
 [Local Evidence](../convex-peer/docs/P2P_DESIGN.md#46-local-evidence-partial).
 
-The same record holds the node's blocklist. `node.block(nodeKey)` refuses a node: its
+An application that runs a node can keep private state of its own beside it, on the same
+terms. `addLocal` adds a record at `[:local <node key> <service>]`, and components bind
+to its fields:
+
+```java
+var record = node.getApplication().addLocal(Keyword.intern("address-book"));
+var book = AddressBook.bind(record.field(Keyword.intern("entries"), null));
+```
+
+The application syncs and persists every added record with its own. To keep an edit at
+once, sync the record and then the node's host. A record belongs to one service, so adding
+it twice fails, as does adding one to a node without a key.
+
+The `:p2p` record also holds the node's blocklist. `node.block(nodeKey)` refuses a node: its
 record, its connections and its point messages. `node.block(address)` takes a
 transport address such as `tcp://203.0.113.5:18888`, which the node then never dials,
 or a host, which it never dials and, for an IP address, takes no connection from.

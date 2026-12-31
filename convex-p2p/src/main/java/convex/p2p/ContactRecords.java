@@ -16,11 +16,8 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.prim.CVMLong;
-import convex.lattice.ALocalComponent;
 import convex.lattice.AccessList;
-import convex.lattice.cursor.DefaultCursor;
 import convex.lattice.cursor.AForkableCursor;
-import convex.lattice.cursor.LazyCursor;
 
 /**
  * What this node has learned about other nodes, kept as local state at
@@ -54,7 +51,7 @@ import convex.lattice.cursor.LazyCursor;
  * After a restart the copy starts from the record the host retained. The record is
  * small and synced whole, so it is not persisted separately.</p>
  */
-public final class ContactRecords extends ALocalComponent {
+public final class ContactRecords extends LocalRecord {
 
 	/** Most nodes with a record. Each is about 90 bytes, or 140 with an address, so the slot stays under 150 KB. */
 	static final int MAX_NODES=1024;
@@ -89,11 +86,6 @@ public final class ContactRecords extends ALocalComponent {
 	/** The IDs of joined public rooms this record holds at {@code :rooms}. */
 	AccessList<Blob> rooms() {
 		return new AccessList<>(field(ROOMS,null),clock);
-	}
-
-	/** A field of this record, which its first changed write creates with the record. */
-	private <T extends ACell> AForkableCursor<T> field(Keyword key,T defaultValue) {
-		return LazyCursor.create(DefaultCursor.create(cursor(),Maps.empty()),key,defaultValue);
 	}
 
 	/** Records authenticated contact with a node, clearing its failures. */

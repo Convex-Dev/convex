@@ -290,6 +290,7 @@ Bind one book per owner to a private `AForkableCursor<ACell>`. The embedding
 application controls who can read or edit it, where it persists and when to
 delete it. Keep this slot out of published regions, discovery records and
 application exports. A private slot provides no encryption on its own.
+A P2P node can keep the book in a [record of its own](../README.md#local-state).
 
 ```java
 var book = AddressBook.bind(privateSlot);

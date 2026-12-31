@@ -3,6 +3,8 @@ package convex.p2p;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
@@ -55,7 +57,8 @@ import convex.lattice.LatticeComponent;
  * <p>It assembles each region's components side by side: the registry at
  * {@code [:p2p]} with its validated view, the {@link NodeDirectory}, and this node's
  * record at {@code [:local <node key> :p2p]}, the {@link ContactRecords} holding the
- * {@link Blocklist}, the {@link Seeds} and the joined rooms. The registry reads the local record only through what the
+ * {@link Blocklist}, the {@link Seeds} and the joined rooms, beside those of any
+ * services {@linkplain #addLocal added} to the node. The registry reads the local record only through what the
  * application supplies to it. It imports nothing from the node package. A
  * {@link P2PNode} assembles it with replication and calls it at the moments
  * replication knows about; a local application may use the same component over a
@@ -83,6 +86,8 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	private final DIDKeyAuthorizer didAuthorizer;
 	private final ASet<Keyword> servedRegions;
 	private final NodeDirectory directory;
+	/** This node's records in its {@code :local} slot, by service: its contacts and any {@link #addLocal added} */
+	private final Map<Keyword,LocalRecord> locals=new ConcurrentHashMap<>();
 	private final ContactRecords contacts;
 	private final Blocklist blocklist;
 	private final Seeds seeds;
@@ -114,7 +119,6 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		return new P2PApplication(lattice,host,ownKey,signer,clock,didAuthorizer);
 	}
 
-	@SuppressWarnings("unchecked")
 	private P2PApplication(KeyedLattice lattice,LatticeHost<Index<Keyword,ACell>> host,
 			AccountKey ownKey,BiFunction<ACell,ACell,SignedData<ACell>> signer,
 			Supplier<CVMLong> clock,DIDKeyAuthorizer didAuthorizer) {
@@ -129,8 +133,8 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		this.regions=new Regions(cursor());
 		this.directory=new NodeDirectory(this);
 		// Only a node that can sign its own :local slot keeps contact records
-		this.contacts=(ownKey==null || signer==null)?null:new ContactRecords(cursor(),ownKey,
-			value -> (SignedData<AHashMap<Keyword,ACell>>)(SignedData<?>)signer.apply(ownKey,value),clock);
+		this.contacts=ownsSlot()?new ContactRecords(cursor(),ownKey,this::signSlot,clock):null;
+		if (contacts!=null) locals.put(P2PLattice.KEY_P2P,contacts);
 		// The blocklist and seed list share the contact records' :local record; a node
 		// without that record keeps them in memory of its own
 		this.blocklist=(contacts==null)?new Blocklist(new Root<>(),clock):contacts.blocklist();
@@ -154,6 +158,32 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	/** This node's contact records, or null for a node without a key. */
 	ContactRecords contacts() { return contacts; }
 
+	/**
+	 * Adds a private record of a service's own at {@code [:local <node key> <service>]},
+	 * beside the node's records, starting from what the host retains there. It is synced
+	 * and persisted with this application, and neither published nor accepted from other
+	 * nodes. Services can be added at any time, before or after the node is launched.
+	 *
+	 * @param service keyword naming the service's record
+	 * @return the service's record, which only it should edit
+	 * @throws IllegalArgumentException if the record is already in use, as the node's own {@code :p2p} is
+	 * @throws IllegalStateException if this node has no key to sign its slot with
+	 */
+	public LocalRecord addLocal(Keyword service) {
+		if (!ownsSlot()) throw new IllegalStateException("A node needs a key to keep local records");
+		var record=new LocalRecord(cursor(),service,ownKey,this::signSlot,clock);
+		if (locals.putIfAbsent(service,record)!=null) throw new IllegalArgumentException("Local record already in use: "+service);
+		return record;
+	}
+
+	private boolean ownsSlot() { return ownKey!=null && signer!=null; }
+
+	/** Signs this node's own {@code :local} slot. */
+	@SuppressWarnings("unchecked")
+	private SignedData<AHashMap<Keyword,ACell>> signSlot(AHashMap<Keyword,ACell> slot) {
+		return (SignedData<AHashMap<Keyword,ACell>>)(SignedData<?>)signer.apply(ownKey,slot);
+	}
+
 	/** The nodes and addresses this node refuses. */
 	Blocklist blocklist() { return blocklist; }
 
@@ -171,16 +201,16 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		return added;
 	}
 
-	/** Syncs this node's contact records and blocklist into its {@code :local} slot, signing it once if they changed. */
+	/** Syncs each local record into this node's {@code :local} slot, signing it once for each that changed. */
 	@Override
 	protected void syncChildren() {
-		if (contacts!=null) contacts.sync();
+		for (LocalRecord record:locals.values()) record.sync();
 	}
 
-	/** Persists this node's contact records, which it keeps in a working copy of their own. */
+	/** Persists the local records, each of which is a working copy of its own. */
 	@Override
 	protected void persistChildren(Persister persister) throws IOException {
-		if (contacts!=null) contacts.persist(persister);
+		for (LocalRecord record:locals.values()) record.persist(persister);
 	}
 
 	/** The regions this node's record names as its interests: the keys of the root lattice it was connected with, never {@code :local}. */
