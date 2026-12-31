@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Limit the threads, connections and statement time of the PostgreSQL server, and cancel its running queries. ([Running queries](convex-db/README.md#running-queries))
 - Stop a running SQL statement with JDBC's `cancel` and `setQueryTimeout`. ([Stopping a statement](convex-db/docs/JDBC.md#stopping-a-statement))
 - `convex-p2p` adds a private, offline `AddressBook` with timestamped data for any canonical DID and per-entry replica merges.
+- See in the desktop's account bar which key an account holds and whether you can sign with it.
 - Keep an application's own private state on its P2P node with `addLocal`. ([Local state](convex-p2p/README.md#local-state))
 
 ### Changed
@@ -29,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Open drives made earlier in the desktop's DLFS browser, by picking the key that owns them. ([Lattice Filesystem](convex-gui/README.md#lattice-filesystem))
+- Stop the desktop's account bar signing with the previous key after you choose an account whose key you do not hold.
 - Reject invalid key derivation paths instead of using the master key, and accept the `m/44'/864'/0'/0'/0'` form.
 - Import a BIP39 mnemonic file as the same key that `convex key generate` made.
 - Return every matching row from SQL queries with several or nested subqueries, and from joins with a `COUNT` of nothing.

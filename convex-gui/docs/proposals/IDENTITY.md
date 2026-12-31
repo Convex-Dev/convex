@@ -75,8 +75,8 @@ to the desktop.
 | Desktop node | Hosts the desktop's private and shared lattice state | Process, saved in its store | Desktop user | `AppNode` |
 | Names | The local and claimed name known for one identity, cleaned for display | Value | The view's snapshot | `Names` |
 | Identity chip | Shows one identity | Component | View | `IdentityChip` |
-| Identity picker | Chooses whom to act as in a context | Component | View | `IdentityPicker`, used by Social |
-| Identity field | Reads an identity the user enters | Component | View | To add; replaces free-text DID prompts |
+| Identity picker | Chooses whom to act as in a context | Component | View | `IdentityPicker`, used by Social and the DLFS browser |
+| Identity field | Reads an identity the user enters | Component | View | `IdentityField`, used to follow someone and by `AddIdentity` |
 | Identities view | Lists the user's identities and contacts | View | Window | To add, as a `LatticePanel` over the address book |
 
 An identity is saved when the address book has an entry for it, which may hold
