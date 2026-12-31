@@ -9,6 +9,8 @@ import org.junit.jupiter.api.extension.ExtensionContext;
 import convex.core.crypto.AKeyPair;
 import convex.core.store.MemoryStore;
 import convex.node.NodeConfig;
+import convex.lattice.cursor.Root;
+import convex.p2p.AddressBook;
 import convex.p2p.P2PNode;
 import convex.p2p.P2PService;
 
@@ -32,6 +34,13 @@ public final class TestNodes implements AfterEachCallback {
 	public static UserAddressBook addressBook(P2PNode node) {
 		var book=new UserAddressBook();
 		book.open(node);
+		return book;
+	}
+
+	/** An address book in memory. */
+	public static UserAddressBook addressBook() {
+		var book=new UserAddressBook();
+		book.open(AddressBook.bind(new Root<>()),() -> {});
 		return book;
 	}
 

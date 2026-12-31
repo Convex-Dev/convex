@@ -5,7 +5,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import javax.swing.ListModel;
 import javax.swing.Timer;
+import javax.swing.event.ListDataEvent;
+import javax.swing.event.ListDataListener;
 
 import convex.gui.models.StateModel;
 import convex.lattice.ALatticeComponent;
@@ -34,6 +37,20 @@ public interface UpdateTrigger {
 			} catch (UnsupportedOperationException unsupported) {
 				return polling(200).subscribe(refresh);
 			}
+		};
+	}
+
+	/** Adapts a Swing list model's events, without polling. */
+	static UpdateTrigger changes(ListModel<?> model) {
+		Objects.requireNonNull(model);
+		return refresh -> {
+			ListDataListener listener=new ListDataListener() {
+				@Override public void intervalAdded(ListDataEvent e) { refresh.run(); }
+				@Override public void intervalRemoved(ListDataEvent e) { refresh.run(); }
+				@Override public void contentsChanged(ListDataEvent e) { refresh.run(); }
+			};
+			model.addListDataListener(listener);
+			return () -> model.removeListDataListener(listener);
 		};
 	}
 

@@ -70,7 +70,9 @@ The Lattice Filesystem and Peer Manager windows run nodes and peers of their own
 profile and follow is lattice data that your [P2P node](#p2p-node) shares with others. It
 is experimental, and everything you do there is public, except the names you give others.
 
-- **Sign in** with a key from your key ring, or create one. Your DID is your identity.
+- **Sign in** as any key in your key ring, or create one. Your DID is your identity. An
+  identity that one of your keys hosts, such as an agent's `did:key:…:g:scout`, is offered
+  too once you have given it a name of your own.
 - **Names** are not unique. One that someone claims for themselves is shown in italics
   beside the start of their key. You can give anyone a name of your own instead, which
   only you see. It is kept in the private address book on your node.

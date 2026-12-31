@@ -75,13 +75,13 @@ class SocialSessionTest {
 			b.connect(address).get(10,TimeUnit.SECONDS);
 			assertEquals(1,a.node().getSeeds().size(),"A node someone connects to is there for the next start");
 
-			a.signIn(alice);
+			a.signIn(DID.forKey(alice.getAccountKey()),alice);
 			a.setName("Alice");
 			Blob room=a.createRoom("Gardening");
 			hub.joinRoom(room);
 			a.postInRoom(room,"Which roses?",null);
 
-			b.signIn(bob);
+			b.signIn(DID.forKey(bob.getAccountKey()),bob);
 			b.joinRoom(room);
 			await(b,() -> Strings.create("Alice").equals(last(b.posts(room),SocialSession.NAME)));
 			var question=post(b.posts(room),"Which roses?");
@@ -123,10 +123,10 @@ class SocialSessionTest {
 			assertThrows(IllegalStateException.class,() -> session.postToFeed("hello",null));
 			assertThrows(IllegalStateException.class,() -> session.follow(DID.forKey(bob.getAccountKey()),true));
 
-			session.signIn(alice);
+			session.signIn(DID.forKey(alice.getAccountKey()),alice);
 			assertEquals(DID.forKey(alice.getAccountKey()),session.me().get(SocialSession.ID));
 			session.postToFeed("hello",null);
-			session.signIn(null);
+			session.signOut();
 			assertNull(session.me());
 			assertThrows(IllegalStateException.class,() -> session.postToFeed("again",null));
 		}
@@ -135,7 +135,7 @@ class SocialSessionTest {
 	/** Such as an agent speaking with its owner's key. */
 	@Test void hostedAuthorsHaveDistinctProfilesAndFeeds() throws Exception {
 		try (var session=session()) {
-			session.signIn(alice);
+			session.signIn(DID.forKey(alice.getAccountKey()),alice);
 			session.setName("Alice");
 			Blob room=session.createRoom("Gardening");
 			var agent=DID.forKey(alice.getAccountKey()).append(":g:scout");
@@ -154,7 +154,7 @@ class SocialSessionTest {
 	/** A name the user gives someone is shown to them alone, for that identity alone. */
 	@Test void theUsersOwnNamesAreShownBesideClaimedOnesAndStayPrivate() throws Exception {
 		try (var session=session()) {
-			session.signIn(alice);
+			session.signIn(DID.forKey(alice.getAccountKey()),alice);
 			var agent=DID.forKey(alice.getAccountKey()).append(":g:scout");
 			var bobDID=DID.forKey(bob.getAccountKey());
 			Blob room=session.createRoom("Gardening");
@@ -181,10 +181,38 @@ class SocialSessionTest {
 		}
 	}
 
+	/** Everything done as a hosted identity names that identity, though its owner's key signs. */
+	@Test void aHostedIdentitySignsInAndActsAsItself() throws Exception {
+		try (var session=session()) {
+			var aliceDID=DID.forKey(alice.getAccountKey());
+			var agent=aliceDID.append(":g:scout");
+			session.signIn(agent,alice);
+			assertEquals(agent,session.me().get(SocialSession.ID));
+			session.setName("Scout");
+			Blob room=session.createRoom("Pruning");
+			assertEquals(agent,session.node().rooms().room(room).creatorDID());
+			session.postInRoom(room,"Pruning time",null);
+			assertEquals(agent,post(session.posts(room),"Pruning time").get(SocialSession.AUTHOR));
+			session.postToFeed("Agent news",null);
+			assertEquals(agent,post(session.timeline(),"Agent news").get(SocialSession.AUTHOR));
+			session.follow(DID.forKey(bob.getAccountKey()),true);
+			assertTrue(session.node().social().user(agent).follows().isFollowing(bob.getAccountKey()));
+			assertNull(session.node().social().user(aliceDID).follows().getActive(),"nothing in the name of the key's owner");
+			assertNull(session.node().social().user(aliceDID).profile().name());
+
+			// A key the node does not accept changes nothing
+			assertThrows(IllegalArgumentException.class,() -> session.signIn(agent,bob));
+			assertEquals(Strings.create("Scout"),session.me().get(SocialSession.NAME));
+			session.postToFeed("Still here",null);
+			session.signOut();
+			assertThrows(RuntimeException.class,() -> session.node().social().user(agent).profile().setName("Mallory"));
+		}
+	}
+
 	@Test void aRoomNotYetReceivedIsListedButCannotTakePosts() throws Exception {
 		Blob id=Blob.parse("01".repeat(22)+"0000");
 		try (var session=session()) {
-			session.signIn(alice);
+			session.signIn(DID.forKey(alice.getAccountKey()),alice);
 			session.joinRoom(id);
 			assertEquals(id,last(session.rooms(),SocialSession.ID));
 			assertNull(last(session.rooms(),SocialSession.NAME));
@@ -198,14 +226,14 @@ class SocialSessionTest {
 		AString did=DID.forKey(alice.getAccountKey());
 		var first=session(node);
 		var second=new SocialSession(node,first.addressBook());
-		first.signIn(alice);
-		second.signIn(alice);
+		first.signIn(DID.forKey(alice.getAccountKey()),alice);
+		second.signIn(DID.forKey(alice.getAccountKey()),alice);
 		node.social().user(did).profile().setName("Alice");
 		first.close();
 		assertThrows(RuntimeException.class,() -> node.social().user(did).profile().setName("Mallory"));
 		assertEquals(Strings.create("Alice"),second.me().get(SocialSession.NAME));
 		second.postToFeed("Still here",null);
-		second.signIn(bob);
+		second.signIn(DID.forKey(bob.getAccountKey()),bob);
 		assertThrows(RuntimeException.class,() -> node.social().user(did).profile().setName("Mallory"));
 		assertNotNull(node.social().user(did).profile().name(),"The node still carries what they published");
 		second.close();

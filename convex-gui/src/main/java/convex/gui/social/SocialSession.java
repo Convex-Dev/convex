@@ -10,7 +10,6 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
-import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
@@ -44,7 +43,7 @@ import convex.social.TimelineEntry;
 /**
  * One person's use of a P2P node: what they see of its public rooms and social users,
  * and what they do there. All of it is lattice state held by the node; the session adds
- * only the key they signed in with.
+ * only the identity they signed in as, and the key that signs for it.
  *
  * <p>Views are immutable rows for {@link convex.gui.components.LatticePanel}s, read again
  * whenever {@link #changes()} signals. Views and actions can block, so call them off the
@@ -72,7 +71,10 @@ public final class SocialSession implements AutoCloseable {
 	private final P2PNode node;
 	private final UserAddressBook addressBook;
 	private final StateModel<AString> user=new StateModel<>();
-	private volatile AKeyPair key;
+	private volatile Actor actor;
+
+	/** An identity acting in this session, and the key that signs for it */
+	private record Actor(AString did,AKeyPair key) {}
 
 	/** Uses a node and the user's address book, which outlive this session. */
 	SocialSession(P2PNode node,UserAddressBook addressBook) {
@@ -92,7 +94,7 @@ public final class SocialSession implements AutoCloseable {
 	}
 
 	/** Signs out, so that the node no longer holds this person's key. */
-	@Override public void close() { signIn(null); }
+	@Override public void close() { signOut(); }
 
 	// ===== Views =====
 
@@ -192,25 +194,36 @@ public final class SocialSession implements AutoCloseable {
 
 	// ===== Actions =====
 
-	/** Uses a key as the person acting in this session, or none if null. */
-	void signIn(AKeyPair key) {
-		AString before=user.getValue(), did=key==null?null:DID.forKey(key.getAccountKey());
-		if (key!=null) node().social(key);
-		this.key=key;
+	/**
+	 * Acts from now on as an identity that a key signs for.
+	 *
+	 * @throws IllegalArgumentException if the node does not accept the key for the identity
+	 */
+	void signIn(AString did,AKeyPair key) {
+		node().social(did,key);
+		act(new Actor(did,key));
+	}
+
+	/** Acts as no one, and has the node forget the key of whoever was signed in. */
+	void signOut() { act(null); }
+
+	private synchronized void act(Actor next) {
+		AString before=user.getValue(), did=next==null?null:next.did();
+		actor=next;
 		if (before!=null && !before.equals(did)) node().releaseSocial(before);
 		user.setValue(did);
 	}
 
-	private AKeyPair signedIn() {
-		AKeyPair current=key;
+	private Actor signedIn() {
+		Actor current=actor;
 		if (current==null) throw new IllegalStateException("Sign in first");
 		return current;
 	}
 
 	private SocialUser self() {
-		AKeyPair current=signedIn();
+		Actor me=signedIn();
 		// Registered each time: another session for the same person may have signed out since
-		return node().social(current).user(current.getAccountKey());
+		return node().social(me.did(),me.key()).user(me.did());
 	}
 
 	private void share() { node().getNodeServer().getHost().sync(); }
@@ -222,7 +235,8 @@ public final class SocialSession implements AutoCloseable {
 
 	/** Creates and joins a room, returning its ID. */
 	Blob createRoom(String name) {
-		Blob id=node().createRoom(signedIn(),name).roomID();
+		Actor me=signedIn();
+		Blob id=node().createRoom(me.did(),me.key(),name).roomID();
 		share();
 		return id;
 	}
@@ -241,8 +255,8 @@ public final class SocialSession implements AutoCloseable {
 	void postInRoom(Blob id,String text,AHashMap<Keyword,ACell> parent) {
 		Room room=node().rooms().room(id);
 		if (room==null) throw new IllegalStateException("This room has not arrived yet");
-		AKeyPair author=signedIn();
-		room.post(DID.forKey(author.getAccountKey()),author::signData,text,parent==null?null:(Blob)parent.get(ID));
+		Actor me=signedIn();
+		room.post(me.did(),me.key()::signData,text,parent==null?null:(Blob)parent.get(ID));
 		share();
 	}
 

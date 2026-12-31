@@ -8,9 +8,12 @@ import java.awt.EventQueue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import javax.swing.DefaultListModel;
+import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JTextArea;
 
@@ -28,6 +31,7 @@ import convex.core.data.AVector;
 import convex.core.data.Blob;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
+import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.MemoryStore;
@@ -75,7 +79,7 @@ class SocialViewsTest {
 	@Test void viewsShowWhatTheSessionHolds() throws Exception {
 		Toolkit.init();
 		try (var session=session()) {
-			session.signIn(alice);
+			session.signIn(DID.forKey(alice.getAccountKey()),alice);
 			session.setName("Alice");
 			var room=session.createRoom("Gardening");
 			session.postInRoom(room,"Which roses?",null);
@@ -139,7 +143,7 @@ class SocialViewsTest {
 
 	@Test void leavingTheSelectedRoomSelectsAnother() throws Exception {
 		try (var session=session()) {
-			session.signIn(alice);
+			session.signIn(DID.forKey(alice.getAccountKey()),alice);
 			var first=session.createRoom("Gardening");
 			var second=session.createRoom("Cooking");
 			edt(() -> {
@@ -186,7 +190,7 @@ class SocialViewsTest {
 	/** A name someone claims comes with who they are, and gives way to the user's own name for them. */
 	@Test void namesNeverHideWhoSomeoneIs() throws Exception {
 		try (var session=session()) {
-			session.signIn(alice);
+			session.signIn(DID.forKey(alice.getAccountKey()),alice);
 			session.setName("Bob\u202E\nadmin\u0000");
 			edt(() -> {
 				var chip=SocialWidgets.chip(Form.COMPACT,session,aliceDID,session.me());
@@ -200,6 +204,39 @@ class SocialViewsTest {
 				assertFalse(chip.isNameClaimed());
 				return null;
 			});
+		}
+	}
+
+	/** The user's identities are theirs to sign in as, whether or not a key names them. */
+	@Test void choosingAnIdentitySignsInAsIt() throws Exception {
+		var agent=aliceDID.append(":g:scout");
+		var entry=HotWalletEntry.create(alice,"test");
+		KeyRing.get().add(entry);
+		try (var session=session()) {
+			session.addressBook().setName(agent,"Scout");
+			var panel=edt(() -> new IdentityPanel(session));
+			var signedIn=new CompletableFuture<Void>();
+			Runnable stop=edt(() -> session.changes().subscribe(() -> {
+				if (session.me()!=null) signedIn.complete(null);
+			}));
+			edt(() -> {
+				@SuppressWarnings("unchecked")
+				var combo=(JComboBox<Object>)panel.picker.getComponent(0);
+				combo.getModel().setSelectedItem(Vectors.of(agent,Strings.create("Scout")));
+				return null;
+			});
+			signedIn.get(10,TimeUnit.SECONDS);
+			assertEquals(agent,session.me().get(SocialSession.ID));
+			edt(() -> {
+				stop.run();
+				panel.render(session.me());
+				assertEquals(agent,panel.picker.getSelected());
+				assertTrue(text(panel).contains("Scout"));
+				return null;
+			});
+			panel.close();
+		} finally {
+			KeyRing.get().remove(entry);
 		}
 	}
 

@@ -67,12 +67,12 @@ to the desktop.
 | Identity | A DID as a value, with the resolution last seen | Value | Whoever holds it | `Identity` |
 | Binding | Decides which keys sign for an identity | The context's, or the desktop default | Context | `DIDKeyAuthorizer` |
 | Resolver | Reads an identity's document | The context's, or the desktop default | Context | `DIDResolver`: `KEY`, `DIDWebResolver`, `DIDConvex.resolver` |
-| Address book | The user's private data about any identity: local name, notes | Persistent | Desktop user | `AddressBook`, as its own record in the desktop node's `:local` slot, beside the node's `:p2p` record |
+| Address book | The user's private data about any identity: local name, notes | Persistent | Desktop user | `UserAddressBook`: an `AddressBook` as its own record in the desktop node's `:local` slot, beside the node's `:p2p` record |
 | Claimed names | What subjects publish about themselves | Replicated | Each subject | `P2PIdentities`, social `Profile` |
 | Desktop node | Hosts the desktop's private and shared lattice state | Process, saved in its store | Desktop user | `AppNode` |
 | Names | The local and claimed name known for one identity, cleaned for display | Value | The view's snapshot | `Names` |
 | Identity chip | Shows one identity | Component | View | `IdentityChip` |
-| Identity picker | Chooses whom to act as | Component | View | To add; replaces choosing a key |
+| Identity picker | Chooses whom to act as | Component | View | `IdentityPicker`, used by Social |
 | Identity field | Reads an identity someone else gave | Component | View | To add; replaces free-text DID prompts |
 | Identities view | Lists the user's identities and contacts | View | Window | To add, as a `LatticePanel` over the address book |
 
@@ -136,8 +136,6 @@ over HTTPS when the user asks. `did:convex` is resolved locally, from the
 
 ## Open questions
 
-- **A context's binding.** `P2PNode` does not expose the authoriser it verifies
-  with, so a view cannot yet ask its node the question in principle 3.
 - **DLFS drive owner.** The DLFS browser opens a node of its own and signs
   drives with a new key each time, where the owner should be an identity the
   user chose.
