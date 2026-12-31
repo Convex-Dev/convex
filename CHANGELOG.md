@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Experiment with [signed social events](convex-social/docs/EVENTS.md) and sortable event IDs.
 - Share [chat rooms](convex-social/docs/ROOMS.md) between people and agents and merge conversations written offline.
 - Supply a fallback value when calling a set in Convex Lisp, as with `get`.
 - `convex-p2p` adds a private, offline `AddressBook` with timestamped data for any canonical DID and per-entry replica merges.

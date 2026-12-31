@@ -132,6 +132,12 @@ An application that holds a `:social` region binds it by passing the region's
 cursor to `Social.connect(cursor, authoriser, signer, clock)`. The no-policy
 `Social.connect(cursor)` overload is a relay view.
 
+### Experimental social events
+
+Try the [draft social event model](docs/EVENTS.md) independently of existing
+feeds and rooms. Edit an unsigned map in a transaction, sign a snapshot and
+use its 24-byte ID as a chronological index key.
+
 ### Node integration
 
 The public social graph uses the `:social` region. Rooms have no default
