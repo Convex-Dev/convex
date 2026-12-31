@@ -6,6 +6,7 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
@@ -23,6 +24,7 @@ import convex.gui.components.Toast;
 import convex.gui.dlfs.DLFSBrowser;
 import convex.gui.node.AppNode;
 import convex.gui.node.AppNodeStatus;
+import convex.gui.node.NetworkWindow;
 import convex.gui.panels.HomePanel;
 import convex.gui.peer.PeerGUI;
 import convex.gui.peer.PeerLaunchDialog;
@@ -33,6 +35,7 @@ import convex.gui.utils.Async;
 import convex.gui.utils.SymbolIcon;
 import convex.gui.utils.Toolkit;
 import convex.gui.wallet.WalletApp;
+import convex.p2p.P2PNode;
 import net.miginfocom.swing.MigLayout;
 
 @SuppressWarnings("serial")
@@ -77,6 +80,9 @@ public class MainGUI extends AbstractGUI {
 		JComponent social=createLaunchButton("Social",SymbolIcon.get(0xe0bf,Toolkit.MAIN_ICON_SIZE),this::launchSocial,"Join public rooms and follow people over the P2P network. EXPERIMENTAL.");
 		actionPanel.add(social);
 
+		JComponent network=createLaunchButton("Network",SymbolIcon.get(0xe335,Toolkit.MAIN_ICON_SIZE),this::launchNetwork,"See your P2P node's connections, and choose which nodes can connect to it. EXPERIMENTAL.");
+		actionPanel.add(network);
+
 		JComponent terminal=createLaunchButton("Terminal",Toolkit.TERMINAL_ICON,this::launchTerminalClient,"Open a Convex REPL terminal, connecting to any existing network");
 		actionPanel.add(terminal);
 		
@@ -109,9 +115,18 @@ public class MainGUI extends AbstractGUI {
 	}
 
 	public void launchSocial() {
+		withNode(running->new SocialBrowser(running,node.addressBook(),node.access()));
+	}
+
+	public void launchNetwork() {
+		withNode(running->new NetworkWindow(running,node.addressBook(),node.access()));
+	}
+
+	/** Opens a window on the P2P node, once it runs */
+	private void withNode(Function<P2PNode,AbstractGUI> window) {
 		node.start().whenCompleteAsync((running,failure)->{
 			if (failure!=null) Async.showFailure(this,failure);
-			else adopt(new SocialBrowser(running,node.addressBook())).run();
+			else adopt(window.apply(running)).run();
 		}, Async.EDT);
 	}
 

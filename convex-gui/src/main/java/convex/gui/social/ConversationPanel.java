@@ -23,6 +23,7 @@ import convex.gui.components.BaseListComponent;
 import convex.gui.components.LatticePanel;
 import convex.gui.components.RightCopyMenu;
 import convex.gui.components.ScrollyList;
+import convex.gui.components.Widgets;
 import convex.gui.identity.IdentityChip;
 import convex.gui.identity.IdentityChip.Form;
 import convex.gui.identity.LocalName;
@@ -92,7 +93,7 @@ class ConversationPanel extends LatticePanel<AVector<AHashMap<Keyword,ACell>>> {
 	@Override protected void render(AVector<AHashMap<Keyword,ACell>> rows) {
 		JScrollBar bar=list.getVerticalScrollBar();
 		boolean atEnd=posts.isEmpty() || bar.getValue()+bar.getVisibleAmount()>=bar.getMaximum()-bar.getBlockIncrement();
-		SocialWidgets.update(posts,rows);
+		Widgets.update(posts,rows);
 		list.revalidate();
 		list.repaint();
 		// Someone reading earlier posts keeps their place

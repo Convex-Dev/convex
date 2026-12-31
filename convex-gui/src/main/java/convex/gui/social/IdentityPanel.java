@@ -11,6 +11,7 @@ import convex.core.data.Keyword;
 import convex.gui.components.ActionButton;
 import convex.gui.components.LatticePanel;
 import convex.gui.components.Toast;
+import convex.gui.components.Widgets;
 import convex.gui.identity.AddIdentity;
 import convex.gui.identity.Identity;
 import convex.gui.identity.IdentityPicker;
@@ -70,7 +71,7 @@ class IdentityPanel extends LatticePanel<AHashMap<Keyword,ACell>> {
 	}
 
 	private void rename(ActionEvent e) {
-		String name=SocialWidgets.ask(this,"Your Name","Name others see. Anyone can use any name, so your DID is shown beside it:");
+		String name=Widgets.ask(this,"Your Name","Name others see. Anyone can use any name, so your DID is shown beside it:");
 		if (name!=null) Async.whileBusy(e,Async.background(() -> {
 			session.setName(name);
 			return null;
@@ -78,7 +79,7 @@ class IdentityPanel extends LatticePanel<AHashMap<Keyword,ACell>> {
 	}
 
 	private void copyDID() {
-		if (did!=null) SocialWidgets.copy(this,"DID",did.toString());
+		if (did!=null) Widgets.copy(this,"DID",did.toString());
 	}
 
 	@Override protected void render(AHashMap<Keyword,ACell> me) {

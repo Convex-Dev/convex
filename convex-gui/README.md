@@ -12,7 +12,7 @@ A full-featured desktop application for developers and power users working with 
 - **Wallet Management** - Secure key generation and account management
 - **Local Network** - Run a local Convex peer cluster for development
 - **Network Visualisation** - Real-time view of CPoS consensus and messaging
-- **P2P Node** - A node of your own that runs while Convex Desktop is open
+- **P2P Node** - A node of your own that runs while Convex Desktop is open, and connects to others you choose
 - **Social** - Experimental public rooms, posts and follows over that node
 - **Testing Tools** - Simulations and stress testing capabilities
 
@@ -51,13 +51,32 @@ This is expected for an unsigned build; signed/notarised installers are tracked 
 ## P2P node
 
 Convex Desktop runs one P2P node, which its windows share. It starts and stops with the
-application, and the line at the bottom of the launcher shows whether it is running and
-how many nodes it is connected to.
+application, and the line at the bottom of the launcher shows whether it is running, how
+many nodes it is connected to and how many ask to connect. It contacts no one until you
+connect it to a node.
+
+**Network** opens a view of the node, which is also a tab in **Social**:
+
+- **Connect...** connects your node to another by its address.
+- **Let nodes connect...** listens for connections from other nodes, on a port you choose.
+  It is off until you turn it on. Choose whether the nodes are run by programs on this
+  computer, or by any computer that can reach this one. **Copy address** then copies what
+  the other side enters to connect to you, and **Stop** closes the port and the
+  connections made through it.
+- **Who may connect** is decided by you, one node at a time, unless you tick **Let any node
+  connect**. A node you have not allowed is refused, and appears at the top of the list
+  asking to connect once it has proved its key. **Allow** lets it in, and it comes back by
+  itself within a few seconds. **Block** refuses it for good, whatever else you choose.
+- The list shows each node you are connected to and which side opened the connection. Your
+  node also dials nodes it learns of from others, and serves those on the same connection.
+  A connected node exchanges the public data your node carries, such as rooms and posts,
+  and never your private address book.
 
 The node keeps its data in `~/.convex/p2p`. Its `node.json5` holds the node's own key,
 separate from the keys in your key ring, and takes the same settings as
-[`convex p2p start`](../convex-p2p/README.md#running-a-node). The node only makes outbound
-connections unless you set a `port`, and contacts no one until you connect it to a node.
+[`convex p2p start`](../convex-p2p/README.md#running-a-node), except that `inbound` is
+`"allowed"` unless set. **Network** keeps what you choose there under `port`, `bind` and
+`inbound`. That rewrites the file, which keeps your other settings but not comments.
 
 Only one copy of Convex Desktop can use the folder at a time. A second copy runs without a
 node, and so without your address book, and opening **Social** tries to start it again.
@@ -81,9 +100,10 @@ is experimental, and everything you do there is public, except the names you giv
 - **Timeline** shows text posts selected by your feed and the feeds you follow.
   Reposts keep their original author and time.
 - **People** lists everyone your node knows of from your rooms and follows.
-- **Network** shows your node and its connections. Connect it to a node that others can
-  reach and that carries your rooms, such as one run with `convex p2p start --room <id>`.
-  There is no built-in one.
+- **Network** shows your [P2P node](#p2p-node) and its connections. Connect it to a node
+  that others can reach and that carries your rooms, such as one run with
+  `convex p2p start --room <id>`, or let the other node connect to yours. There is no
+  built-in one.
 
 Closing the window signs you out. Your node goes on carrying your rooms and the people you
 follow until Convex Desktop closes.

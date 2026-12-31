@@ -24,6 +24,7 @@ import convex.core.data.Keyword;
 import convex.gui.components.ActionButton;
 import convex.gui.components.ActionPanel;
 import convex.gui.components.LatticePanel;
+import convex.gui.components.Widgets;
 import convex.gui.identity.Names;
 import convex.gui.utils.Async;
 import convex.p2p.P2PNode;
@@ -49,7 +50,7 @@ class RoomsPanel extends JPanel {
 		actions.add(ActionButton.build("New",0xe145,this::create,"Create a public room"));
 		actions.add(ActionButton.build("Join",0xe157,this::join,"Join a public room by its ID"));
 		actions.add(ActionButton.build(0xe14d,e -> {
-			if (shown!=null) SocialWidgets.copy(this,"Room ID",shown.toString());
+			if (shown!=null) Widgets.copy(this,"Room ID",shown.toString());
 		},"Copy the room's ID, which others join with"));
 		actions.add(ActionButton.build(0xe879,this::leave,"Leave the room and drop this copy of it"));
 		left.add(actions,"growx");
@@ -73,13 +74,13 @@ class RoomsPanel extends JPanel {
 	}
 
 	private void create(ActionEvent e) {
-		String name=SocialWidgets.ask(this,"New Public Room","Name of the room:");
+		String name=Widgets.ask(this,"New Public Room","Name of the room:");
 		if (name!=null) Async.whileBusy(e,Async.background(() -> session.createRoom(name))
 			.thenAcceptAsync(rooms::select,Async.EDT));
 	}
 
 	private void join(ActionEvent e) {
-		String text=SocialWidgets.ask(this,"Join Public Room","Room ID:");
+		String text=Widgets.ask(this,"Join Public Room","Room ID:");
 		if (text!=null) Async.whileBusy(e,Async.background(() -> {
 			Blob id=P2PNode.roomID(text);
 			session.joinRoom(id);
@@ -127,7 +128,7 @@ class RoomsPanel extends JPanel {
 			// Rows change as posts arrive, which must not look like the user choosing another room
 			updating=true;
 			try {
-				SocialWidgets.update(model,rows);
+				Widgets.update(model,rows);
 			} finally {
 				updating=false;
 			}

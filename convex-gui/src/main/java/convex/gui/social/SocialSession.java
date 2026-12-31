@@ -7,7 +7,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 import convex.core.crypto.AKeyPair;
@@ -30,8 +29,6 @@ import convex.gui.identity.ClaimedNames;
 import convex.gui.models.StateModel;
 import convex.gui.node.UserAddressBook;
 import convex.gui.utils.UpdateTrigger;
-import convex.net.PeerName;
-import convex.net.PeerResolver;
 import convex.p2p.P2PNode;
 import convex.social.Room;
 import convex.social.SignedSocialEvent;
@@ -282,18 +279,5 @@ public final class SocialSession implements AutoCloseable {
 		if (following) follows.follow(did);
 		else follows.unfollow(did);
 		share();
-	}
-
-	/**
-	 * Connects to a node and remembers it as a seed, so that the next start can use it.
-	 *
-	 * @param address peer name, as {@link PeerResolver#parse} reads it
-	 */
-	CompletableFuture<Void> connect(String address) {
-		PeerName name=PeerResolver.parse(address.trim());
-		return node().connect(name).thenAccept(peer -> {
-			node().addSeed(name);
-			share();
-		});
 	}
 }

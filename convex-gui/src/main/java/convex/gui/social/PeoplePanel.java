@@ -16,6 +16,7 @@ import convex.gui.components.ActionPanel;
 import convex.gui.components.BaseListComponent;
 import convex.gui.components.LatticePanel;
 import convex.gui.components.ScrollyList;
+import convex.gui.components.Widgets;
 import convex.gui.identity.Identity;
 import convex.gui.identity.IdentityChip.Form;
 import convex.gui.identity.IdentityField;
@@ -55,7 +56,7 @@ class PeoplePanel extends LatticePanel<AVector<AHashMap<Keyword,ACell>>> {
 	}
 
 	@Override protected void render(AVector<AHashMap<Keyword,ACell>> rows) {
-		SocialWidgets.update(people,rows);
+		Widgets.update(people,rows);
 		list.revalidate();
 		list.repaint();
 	}
@@ -67,7 +68,7 @@ class PeoplePanel extends LatticePanel<AVector<AHashMap<Keyword,ACell>>> {
 			boolean following=CVMBool.TRUE.equals(row.get(SocialSession.FOLLOWING));
 			add(SocialWidgets.chip(Form.FULL,session,did,row),"growx");
 			add(LocalName.button(session.addressBook(),() -> did));
-			add(ActionButton.build(0xe14d,e -> SocialWidgets.copy(this,"DID",did.toString()),"Copy DID"));
+			add(ActionButton.build(0xe14d,e -> Widgets.copy(this,"DID",did.toString()),"Copy DID"));
 			add(new ActionButton(following?"Unfollow":"Follow",e -> follow(e,did,!following)));
 		}
 	}

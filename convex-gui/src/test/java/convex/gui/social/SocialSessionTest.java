@@ -22,6 +22,7 @@ import convex.core.data.Strings;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.gui.node.TestNodes;
+import convex.net.PeerResolver;
 import convex.p2p.P2PNode;
 
 /** What a person sees and does in a session, without a display. */
@@ -70,10 +71,9 @@ class SocialSessionTest {
 
 	@Test void twoPeopleTalkInARoomAndFollowEachOther() throws Exception {
 		try (var hub=session(); var a=session(); var b=session()) {
-			String address="0x"+hub.node().getNodeKey().toHexString()+"@tcp://localhost:"+hub.node().getPort();
-			a.connect(address).get(10,TimeUnit.SECONDS);
-			b.connect(address).get(10,TimeUnit.SECONDS);
-			assertEquals(1,a.node().getSeeds().size(),"A node someone connects to is there for the next start");
+			var address=PeerResolver.parse("0x"+hub.node().getNodeKey().toHexString()+"@tcp://localhost:"+hub.node().getPort());
+			a.node().connect(address).get(10,TimeUnit.SECONDS);
+			b.node().connect(address).get(10,TimeUnit.SECONDS);
 
 			a.signIn(DID.forKey(alice.getAccountKey()),alice);
 			a.setName("Alice");

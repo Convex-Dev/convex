@@ -1,5 +1,6 @@
 package convex.gui.node;
 
+import java.io.IOException;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
@@ -20,12 +21,27 @@ public final class TestNodes implements AfterEachCallback {
 
 	/** A node in memory, which the caller closes. */
 	public static P2PService service() throws Exception {
-		return P2PService.open(new MemoryStore(),NodeConfig.localNetwork(),AKeyPair.generate());
+		return service(NodeConfig.localNetwork());
+	}
+
+	static P2PService service(NodeConfig config) throws Exception {
+		return P2PService.open(new MemoryStore(),config,AKeyPair.generate());
+	}
+
+	/** A way to let nodes connect to a node, kept in memory. */
+	public static NodeAccess access(P2PNode node) throws IOException {
+		var access=new NodeAccess(new NodeSettings(null));
+		access.open(node);
+		return access;
 	}
 
 	/** Starts a node that runs until the test ends. */
 	public P2PNode node() throws Exception {
-		var service=service();
+		return node(NodeConfig.localNetwork());
+	}
+
+	P2PNode node(NodeConfig config) throws Exception {
+		var service=service(config);
 		open.add(service);
 		return service.node();
 	}

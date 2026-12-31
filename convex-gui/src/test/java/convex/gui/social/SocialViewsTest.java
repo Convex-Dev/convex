@@ -35,6 +35,7 @@ import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.MemoryStore;
+import convex.gui.components.Widgets;
 import convex.gui.identity.Identity.Status;
 import convex.gui.identity.IdentityChip.Form;
 import convex.gui.identity.Names;
@@ -120,14 +121,6 @@ class SocialViewsTest {
 			});
 			assertTrue(people.contains(Names.shortIdentifier(bob)));
 
-			String network=edt(() -> {
-				var panel=new NetworkPanel(session);
-				panel.render(session.node().routes().value());
-				panel.close();
-				return text(panel);
-			});
-			assertTrue(network.contains(session.node().getNodeKey().toChecksumHex()) && network.contains("To no one yet"));
-
 			// The picker alone shows who is signed in, with the name they claim
 			assertEquals(Strings.create("Alice"),session.claimedNames().name(aliceDID));
 			assertNull(session.claimedNames().name(bob));
@@ -171,8 +164,9 @@ class SocialViewsTest {
 	@Test void windowsShareANodeThatOutlivesThem() throws Exception {
 		var node=nodes.node();
 		var addressBook=TestNodes.addressBook(node);
-		var first=edt(() -> new SocialBrowser(node,addressBook));
-		var second=edt(() -> new SocialBrowser(node,addressBook));
+		var access=TestNodes.access(node);
+		var first=edt(() -> new SocialBrowser(node,addressBook,access));
+		var second=edt(() -> new SocialBrowser(node,addressBook,access));
 		first.close();
 		second.close();
 		assertTrue(node.isRunning());
@@ -184,7 +178,7 @@ class SocialViewsTest {
 			for (long[] rows:new long[][] {{1,2,3},{2,3,4},{2,3,4},{2,9,4},{5},{},{7,8}}) {
 				AVector<CVMLong> wanted=Vectors.empty();
 				for (long row:rows) wanted=wanted.conj(CVMLong.create(row));
-				SocialWidgets.update(model,wanted);
+				Widgets.update(model,wanted);
 				assertEquals(wanted,Vectors.of(model.toArray()));
 			}
 			return null;

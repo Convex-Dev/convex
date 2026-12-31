@@ -115,4 +115,6 @@ example uses no network or persistent store.
 
 The desktop app's [Social](../README.md#social) window, in `convex.gui.social`, is a
 larger example: several views of the application's P2P node, `convex.gui.node.AppNode`,
-updated as other people's posts arrive. Closing a view leaves the node running.
+updated as other people's posts arrive. Closing a view leaves the node running. Its
+**Network** tab, `convex.gui.node.NetworkPanel`, builds one snapshot from several sources
+and is also a window of its own.
