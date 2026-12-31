@@ -1,6 +1,7 @@
 package convex.db.lattice;
 
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,6 +24,7 @@ import convex.lattice.Watcher;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Cursors;
 import convex.lattice.cursor.DefaultCursor;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Transactions;
 
 /**
@@ -170,6 +172,20 @@ public final class DatabaseComponent extends AMapComponent<AString, AVector<ACel
 	/** Remove the table, its definition and all its index names together. */
 	public boolean dropTable(String name) {
 		return remove(Strings.create(name)) != null;
+	}
+
+	/**
+	 * Stream inserts through any bulk provider. Only the private catalogue
+	 * fork is claimed while reading. Sync once into this database on success.
+	 * A conflict propagates without retrying the input. The caller owns the source.
+	 */
+	public <T extends BulkTable> long insertStream(String name, TableProvider<?, T> provider,
+			Iterator<? extends AVector<ACell>> rows, int batchSize) {
+		if (isReadOnly()) throw new ReadOnlyCursorException();
+		var draft = fork();
+		long count = draft.transactTable(name, provider, table -> BulkInserts.drain(table, rows, batchSize));
+		if (count != 0) draft.sync();
+		return count;
 	}
 
 	/** Run native table operations on one private draft. Retained handles cannot edit the published database. */

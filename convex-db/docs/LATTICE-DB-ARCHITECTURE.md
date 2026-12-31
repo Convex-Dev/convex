@@ -491,6 +491,30 @@ Preparing or rebuilding a secondary index sorts its composite keys in
 memory. Allow space for those keys when sizing a load. For a large import
 you can load rows in chunks and build secondary indexes afterwards.
 
+### Streaming inserts
+
+Pass a one-shot iterator of rows in any order to `insertStream`. The database
+accepts any provider whose handle implements `BulkTable`. A standalone
+`BTreeTable` also supports `table.insertStream(rows, batchSize)`.
+
+```java
+// rows is an Iterator<AVector<ACell>>. The caller owns the input resource.
+long inserted = db.insertStream("ITEMS", BTreeTableProvider.INSTANCE, rows, 4096);
+```
+
+The loader takes up to `batchSize` rows, calls `insertAll` on a private fork,
+then pulls the next batch. The size must be positive. This bounds the input
+buffer. The growing table and its indexes still require storage. An empty
+iterator returns zero without publication.
+
+The live database remains available while the iterator runs. After the last
+batch, a single sync publishes the import into the receiver. Calling this
+on an application fork leaves its parent untouched. A source error, duplicate
+key or sync conflict aborts the import without publishing any batch. The
+iterator may already be exhausted. The loader never rewinds or retries it.
+Keep one-shot sources outside optimistic transaction callbacks that can run
+again. Close the underlying source in the caller.
+
 ### Preparing a secondary index
 
 Use `table.createIndex(name, unique, columns)` to build immediately, for

@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 
@@ -16,6 +17,9 @@ import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.Vectors;
 import convex.db.jdbc.ConvexDriver;
+import convex.lattice.MergeConflictException;
+import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Root;
 import convex.test.db.TableViewChecks;
 
@@ -37,6 +41,119 @@ class BulkTableTest {
 		t.createIndex("labels", unique, List.of(new BTreeTable.Order(1, true)));
 		t.createIndex("composite", false, List.of(new BTreeTable.Order(2, false), new BTreeTable.Order(1, true)));
 		return t;
+	}
+
+	@Test void streamPublishesOnceAndStopsAtTheFirstFailingBatch() {
+		var t = indexed(true);
+		var before = t.value();
+		var calls = new AtomicInteger();
+		try (var watch = t.watch((a,b) -> calls.incrementAndGet())) {
+			var rows = IntStream.range(0, 103).mapToObj(i -> {
+				assertSame(before, t.value());
+				return row(102-i, "v"+i);
+			}).iterator();
+			assertEquals(103, t.insertStream(rows, 13));
+			assertEquals(1, calls.get());
+			assertEquals(0, t.insertStream(rows, 13));
+			assertNull(TableViewChecks.check(t.view()));
+			var held = t.value();
+			var input = List.of(row(110,"a"), row(111,"b"), row(112,"c"),
+					row(113,"a"), row(114,"unread")).iterator();
+			assertThrows(DuplicateKeyException.class, () -> t.insertStream(input, 2));
+			assertEquals(row(114,"unread"), input.next());
+			assertSame(held, t.value());
+			assertEquals(1, calls.get());
+		}
+	}
+
+	@Test void streamDoesNotReplayOrPublishAnEnclosingFork() {
+		var t = indexed(false);
+		var outer = t.fork();
+		var input = List.of(row(1,"a"),row(2,"b")).iterator();
+		assertThrows(IllegalArgumentException.class, () -> outer.insertStream(input, 0));
+		assertThrows(ReadOnlyCursorException.class, () -> t.snapshot().insertStream(input, 1));
+		assertEquals(2, outer.insertStream(input, 1));
+		assertEquals(0, t.view().countRows());
+		var earlier = outer.value();
+		var failure = new IllegalStateException("source failed");
+		var failing = IntStream.range(3, 10).mapToObj(i -> {
+			if (i == 8) throw failure;
+			return row(i, "c");
+		}).iterator();
+		assertSame(failure, assertThrows(IllegalStateException.class, () -> outer.insertStream(failing, 2)));
+		assertSame(earlier, outer.value());
+		outer.sync();
+		assertEquals(2, t.view().countRows());
+	}
+
+	@Test void catalogueStreamKeepsLiveWritesIndependentAndRejectsConflicts() {
+		var db = DatabaseComponent.create();
+		var provider = BTreeTableProvider.INSTANCE;
+		db.createTable("T", Items.INSTANCE.columnNames(), Items.INSTANCE.columnTypes(), Items.INSTANCE.primaryKey());
+		var calls = new AtomicInteger();
+		var read = new AtomicInteger();
+		try (var watch = db.getWatcher().watch((a,b) -> calls.incrementAndGet())) {
+			var input = IntStream.range(0, 9).mapToObj(i -> {
+				read.incrementAndGet();
+				if (i == 5) db.edit("T", provider, t -> t.insert(row(10, "live")));
+				return row(i, "draft");
+			}).iterator();
+			assertThrows(MergeConflictException.class, () -> db.insertStream("T", provider, input, 2));
+			assertEquals(9, read.get());
+			assertEquals(1, calls.get());
+			assertNull(TableViewChecks.check(db.getTableView("T"), List.of(row(10, "live")), List.of()));
+			var retry = IntStream.range(0, 9).mapToObj(i -> row(i, "new")).iterator();
+			assertEquals(9, db.insertStream("T", provider, retry, 2));
+			assertEquals(2, calls.get());
+			assertEquals(10, db.getTableView("T").countRows());
+		}
+	}
+
+	@Test void vectorProviderReceivesBoundedBatchesBeforeMoreInputIsRead() {
+		var sizes = new ArrayList<Long>();
+		var accepted = new AtomicInteger();
+		record Handle(AForkableCursor<AVector<AVector<ACell>>> state, List<Long> sizes, AtomicInteger accepted)
+				implements BulkTable {
+			@Override public long insertAll(Iterable<? extends AVector<ACell>> rows) {
+				var data = state.get();
+				if (data == null) data = Vectors.empty();
+				long previous = data.count();
+				for (var row : rows) data = data.append(row);
+				state.set(data);
+				long n = data.count() - previous;
+				sizes.add(n);
+				accepted.addAndGet(Math.toIntExact(n));
+				return n;
+			}
+			@Override public long putAll(Iterable<? extends AVector<ACell>> rows) { return fail(); }
+			@Override public long deleteAll(Iterable<? extends ACell> keys) { return fail(); }
+		}
+		var provider = new TableProvider<AVector<AVector<ACell>>, Handle>() {
+			@Override public String type() { return "vector-test-v1"; }
+			@Override public Handle open(AForkableCursor<ACell> definition, AForkableCursor<AVector<AVector<ACell>>> state) {
+				return new Handle(state, sizes, accepted);
+			}
+			@Override public TableView view(Handle table) {
+				var data = table.state().get();
+				return new TableView() {
+					@Override public Binding getBinding() { return Items.INSTANCE; }
+					@Override public void forEachRow(java.util.function.Consumer<AVector<ACell>> action) {
+						if (data != null) data.forEach(action);
+					}
+				};
+			}
+		};
+		var db = DatabaseComponent.create(provider);
+		db.createTable("V", provider, null);
+		var input = IntStream.range(0, 11).mapToObj(i -> {
+			assertEquals(4 * (i / 4), accepted.get());
+			assertEquals(0, db.getTableView("V").countRows());
+			return row(10-i, "v");
+		}).iterator();
+		assertEquals(11, db.insertStream("V", provider, input, 4));
+		assertEquals(List.of(4L, 4L, 3L), sizes);
+		assertEquals(11, db.getTableView("V").countRows());
+		assertNull(TableViewChecks.checkDatabase(db));
 	}
 
 	@Test void onePublicationAndFinalUniqueness() throws Exception {

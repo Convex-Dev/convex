@@ -36,6 +36,7 @@ import convex.lattice.BTreeComponent;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.DefaultCursor;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.cursor.Transactions;
 
 /**
@@ -436,6 +437,19 @@ public final class BTreeTable extends ALatticeComponent<AVector<ACell>>
 			if (parts[i] == null) return null;
 		}
 		return Vectors.create(parts);
+	}
+
+	/**
+	 * Consume the remaining rows in any order, buffering at most batchSize input
+	 * rows on a private fork. Sync once on success. A failed read, constraint
+	 * or publication leaves all batches unpublished. The caller owns the source.
+	 */
+	public long insertStream(Iterator<? extends AVector<ACell>> rows, int batchSize) {
+		if (storage.isReadOnly()) throw new ReadOnlyCursorException();
+		var draft = fork();
+		long count = BulkInserts.drain(draft, rows, batchSize);
+		if (count != 0) draft.sync();
+		return count;
 	}
 
 	@Override public long insertAll(Iterable<? extends AVector<ACell>> rows) {
