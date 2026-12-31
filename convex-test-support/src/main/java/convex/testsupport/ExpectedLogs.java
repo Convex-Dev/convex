@@ -1,4 +1,4 @@
-package convex.peer;
+package convex.testsupport;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -50,19 +50,6 @@ public final class ExpectedLogs implements AutoCloseable, BeforeAllCallback, Aft
 	public record Entry(Level level, String logger, String format, Throwable thrown) {}
 
 	private static final List<ExpectedLogs> OPEN=new CopyOnWriteArrayList<>();
-
-	static {
-		// Before Capture, which extends a logback class, is loaded: tests patched into
-		// convex.peer run in that module, which does not read logback's modules. Only
-		// Capture names Capture as a TurboFilter, so verifying this class does not load it.
-		Module self=ExpectedLogs.class.getModule();
-		ModuleLayer layer=self.getLayer();
-		if (layer!=null) {
-			for (String name: List.of("ch.qos.logback.classic","ch.qos.logback.core")) {
-				layer.findModule(name).ifPresent(self::addReads);
-			}
-		}
-	}
 
 	/** Keeps, instead of writing, each record at warn or above that an open scope matches. */
 	private static final class Capture extends TurboFilter {

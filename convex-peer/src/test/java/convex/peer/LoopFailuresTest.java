@@ -23,6 +23,7 @@ import convex.core.data.Keyword;
 import convex.core.store.MemoryStore;
 import convex.core.util.Utils;
 import convex.net.RequestFailuresTest.RecordingLogger;
+import convex.testsupport.ExpectedLogs;
 
 /**
  * Tests that a failure reaching the top of a peer loop drops only that iteration,

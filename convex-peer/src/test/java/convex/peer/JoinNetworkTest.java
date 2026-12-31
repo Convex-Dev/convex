@@ -39,6 +39,7 @@ import convex.core.exceptions.BadSignatureException;
 import convex.core.exceptions.ResultException;
 import convex.core.init.Init;
 import convex.core.store.MemoryStore;
+import convex.testsupport.ExpectedLogs;
 
 public class JoinNetworkTest {
 	private static TestNetwork network;

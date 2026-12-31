@@ -24,19 +24,6 @@
 	<build>
 		<plugins>
 			<plugin>
-				<groupId>org.codehaus.mojo</groupId>
-				<artifactId>build-helper-maven-plugin</artifactId>
-				<executions>
-					<execution>
-						<id>test-logging</id>
-						<goals>
-							<goal>add-test-source</goal>
-							<goal>add-test-resource</goal>
-						</goals>
-					</execution>
-				</executions>
-			</plugin>
-			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-compiler-plugin</artifactId>
 				<configuration>
@@ -133,6 +120,14 @@
 			<groupId>io.javalin.community.openapi</groupId>
 			<artifactId>javalin-redoc-plugin</artifactId>
 			<version>${javalin.version}</version>
+		</dependency>
+
+		<!-- Log capture and logging configuration for tests -->
+		<dependency>
+			<groupId>world.convex</groupId>
+			<artifactId>convex-test-support</artifactId>
+			<version>${convex.version}</version>
+			<scope>test</scope>
 		</dependency>
 
 		<!-- MCP SDK for client tests -->

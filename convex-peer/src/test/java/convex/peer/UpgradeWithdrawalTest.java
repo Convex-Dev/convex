@@ -41,6 +41,7 @@ import convex.core.exceptions.UpgradeError;
 import convex.core.init.Init;
 import convex.core.lang.Core;
 import convex.core.store.MemoryStore;
+import convex.testsupport.ExpectedLogs;
 
 /**
  * Tests the peer-level response to a required upgrade this release cannot apply:

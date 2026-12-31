@@ -41,7 +41,7 @@ import convex.lattice.LatticeHost;
 import convex.lattice.generic.SetLattice;
 import convex.net.PeerResolver;
 import convex.net.Transports;
-import convex.peer.ExpectedLogs;
+import convex.testsupport.ExpectedLogs;
 
 /** Optional networking preserves the existing host, application boundaries and store ownership. */
 class LatticeNodeTest {

@@ -47,8 +47,15 @@
 			<artifactId>slf4j-api</artifactId>
 			<version>${slf4j.version}</version>
 		</dependency>
+		<!-- Log capture and logging configuration for tests -->
+		<dependency>
+			<groupId>world.convex</groupId>
+			<artifactId>convex-test-support</artifactId>
+			<version>${convex.version}</version>
+			<scope>test</scope>
+		</dependency>
 		<!-- Test logging backend: tests capture the records they cause on purpose
-		     (convex.p2p.ExpectedLogs), which needs logback's turbo filters -->
+		     (convex.testsupport.ExpectedLogs), which needs logback's turbo filters -->
 		<dependency>
 			<groupId>ch.qos.logback</groupId>
 			<artifactId>logback-classic</artifactId>

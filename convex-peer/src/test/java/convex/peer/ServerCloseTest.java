@@ -44,6 +44,7 @@ import convex.core.message.Message;
 import convex.core.message.MessageType;
 import convex.core.store.AStore;
 import convex.core.store.MemoryStore;
+import convex.testsupport.ExpectedLogs;
 
 /**
  * Tests that closing a peer finishes every step of its shutdown when one of them

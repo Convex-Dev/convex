@@ -1,6 +1,6 @@
 <configuration>
   <!-- Tests write warnings and errors only. A test that causes one on purpose
-       captures it with convex.peer.ExpectedLogs instead of writing it. -->
+       captures it with convex.testsupport.ExpectedLogs instead of writing it. -->
   <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
     <target>System.err</target>
     <encoder>

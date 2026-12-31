@@ -26,7 +26,7 @@ import convex.core.store.MemoryStore;
 import convex.lattice.generic.MaxLattice;
 import convex.net.IncomingHandler;
 import convex.net.impl.netty.NettyServer;
-import convex.peer.ExpectedLogs;
+import convex.testsupport.ExpectedLogs;
 
 class IncomingHandlerTest {
 

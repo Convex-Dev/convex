@@ -1,5 +1,5 @@
-<project xmlns="https://maven.apache.org/POM/4.0.0"
-	xmlns:xsi="https://www.w3.org/2001/XMLSchema-instance"
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
 	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
 	<modelVersion>4.0.0</modelVersion>
 	<groupId>world.convex</groupId>
@@ -13,6 +13,7 @@
 
 	<modules>
 		<module>convex-core</module>
+		<module>convex-test-support</module>
 		<module>convex-cli</module>
 		<module>convex-gui</module>
 		<module>convex-peer</module>
@@ -55,6 +56,9 @@
 		     Override on the command line, e.g. -Dsurefire.timeout=1200. -->
 		<surefire.timeout>600</surefire.timeout>
 		<failsafe.timeout>600</failsafe.timeout>
+		<!-- Eclipse's Maven support (m2e) resets source roots in a way Maven warns about,
+		     for every module on every project update. -->
+		<maven.project.sourceRoots.warningsDisabled>true</maven.project.sourceRoots.warningsDisabled>
 	</properties>
 
 	<dependencyManagement>
@@ -128,8 +132,10 @@
 						<configuration>
 							<publishingServerId>central</publishingServerId>
 							<!-- convex-integration is reactor assembly/test plumbing. It builds
-							     convex.jar but is not a consumer-facing Maven component. -->
+							     convex.jar but is not a consumer-facing Maven component.
+							     convex-test-support is used only by this build's own tests. -->
 							<excludeArtifacts>
+								<excludeArtifact>convex-test-support</excludeArtifact>
 								<excludeArtifact>convex-integration</excludeArtifact>
 							</excludeArtifacts>
 							<checksums>all</checksums>
@@ -176,7 +182,7 @@
 						<configuration>
 							<rules>
 								<requireMavenVersion>
-									<version>3.7</version>
+									<version>3.9.0</version>
 								</requireMavenVersion>
 							</rules>
 						</configuration>
@@ -214,26 +220,10 @@
 		
 		<pluginManagement>
 			<plugins>
-				<!-- Modules using ExpectedLogs opt in with the test-logging goals. -->
 				<plugin>
 					<groupId>org.codehaus.mojo</groupId>
 					<artifactId>build-helper-maven-plugin</artifactId>
 					<version>3.8.0</version>
-					<executions>
-						<execution>
-							<id>test-logging</id>
-							<configuration>
-								<sources>
-									<source>${project.basedir}/../test-support/java</source>
-								</sources>
-								<resources>
-									<resource>
-										<directory>${project.basedir}/../test-support/resources</directory>
-									</resource>
-								</resources>
-							</configuration>
-						</execution>
-					</executions>
 				</plugin>
 				<plugin>
 					<groupId>org.apache.maven.plugins</groupId>

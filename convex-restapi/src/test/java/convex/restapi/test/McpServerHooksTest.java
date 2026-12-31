@@ -24,9 +24,9 @@ import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.lang.RT;
 import convex.core.util.JSON;
-import convex.peer.ExpectedLogs;
 import convex.restapi.mcp.McpProtocol;
 import convex.restapi.mcp.McpServer;
+import convex.testsupport.ExpectedLogs;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
 

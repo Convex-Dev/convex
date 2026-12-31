@@ -27,7 +27,7 @@ import convex.core.store.AStore;
 import convex.core.store.MemoryStore;
 import convex.lattice.LatticeHost;
 import convex.lattice.generic.MaxLattice;
-import convex.peer.ExpectedLogs;
+import convex.testsupport.ExpectedLogs;
 
 /** Removing a policy group must leave the authoritative host and other groups live. */
 public class NodeServerGroupLifecycleTest {

@@ -27,6 +27,7 @@ import convex.core.data.prim.CVMLong;
 import convex.core.init.Init;
 import convex.core.store.MemoryStore;
 import convex.core.util.Utils;
+import convex.testsupport.ExpectedLogs;
 
 /**
  * Tests that the CVM executor shuts the peer down only when it cannot advance

@@ -29,7 +29,7 @@ import convex.core.exceptions.MissingDataException;
 import convex.core.message.Message;
 import convex.core.store.MemoryStore;
 import convex.node.BlockingWriteStore;
-import convex.peer.ExpectedLogs;
+import convex.testsupport.ExpectedLogs;
 
 /** Tests for lifecycle-aware remote data acquisition. */
 public class AcquirorTest {

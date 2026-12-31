@@ -16,24 +16,6 @@
 	<url>https://convex.world</url>
 
 
-	<build>
-		<plugins>
-			<plugin>
-				<groupId>org.codehaus.mojo</groupId>
-				<artifactId>build-helper-maven-plugin</artifactId>
-				<executions>
-					<execution>
-						<id>test-logging</id>
-						<goals>
-							<goal>add-test-source</goal>
-							<goal>add-test-resource</goal>
-						</goals>
-					</execution>
-				</executions>
-			</plugin>
-		</plugins>
-	</build>
-
 	<dependencies>
 		<dependency>
 			<groupId>world.convex</groupId>
@@ -41,8 +23,15 @@
 			<version>${convex.version}</version>
         	<scope>compile</scope>
 		</dependency>		
+		<!-- Log capture and logging configuration for tests -->
+		<dependency>
+			<groupId>world.convex</groupId>
+			<artifactId>convex-test-support</artifactId>
+			<version>${convex.version}</version>
+			<scope>test</scope>
+		</dependency>
 		<!-- Test logging backend: tests capture the records they cause on purpose
-		     (convex.peer.ExpectedLogs), which needs logback's turbo filters -->
+		     (convex.testsupport.ExpectedLogs), which needs logback's turbo filters -->
 		<dependency>
 			<groupId>ch.qos.logback</groupId>
 			<artifactId>logback-classic</artifactId>

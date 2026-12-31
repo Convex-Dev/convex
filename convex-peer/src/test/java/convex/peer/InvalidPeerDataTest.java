@@ -64,6 +64,7 @@ import convex.core.store.AStore;
 import convex.core.store.MemoryStore;
 import convex.etch.EtchStore;
 import convex.node.NodeServerTest;
+import convex.testsupport.ExpectedLogs;
 
 /**
  * A peer that receives data it cannot use, from a staked peer or any connection,

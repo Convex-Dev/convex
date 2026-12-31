@@ -53,7 +53,7 @@ import convex.lattice.Lattice;
 import convex.lattice.LatticeContext;
 import convex.lattice.generic.LWWLattice;
 import convex.lattice.generic.SetLattice;
-import convex.peer.ExpectedLogs;
+import convex.testsupport.ExpectedLogs;
 
 /**
  * Tests for automatic lattice propagation using LatticePropagator.

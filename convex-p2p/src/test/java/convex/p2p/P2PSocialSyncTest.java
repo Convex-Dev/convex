@@ -44,6 +44,7 @@ import convex.node.LatticePropagatorConfig;
 import convex.node.NodeConfig;
 import convex.social.Social;
 import convex.social.SocialUser;
+import convex.testsupport.ExpectedLogs;
 
 /**
  * End-to-end follow-filtered social replication, independent served views and
@@ -142,7 +143,7 @@ public class P2PSocialSyncTest {
 
 		aliceNode.launch();
 		// Bob's node warns, as it launches, of the view it isolates
-		try (ExpectedLogs logs=ExpectedLogs.carrying(bobBrokenView)) {
+		try (ExpectedLogs logs=ExpectedLogs.carrying(bobBrokenView).open()) {
 			bobNode.launch();
 		}
 		carolNode.launch();

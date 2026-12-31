@@ -18,7 +18,7 @@ import org.slf4j.event.Level;
 
 import convex.db.ConvexDB;
 import convex.db.lattice.RowLWW;
-import convex.peer.ExpectedLogs;
+import convex.testsupport.ExpectedLogs;
 
 /**
  * Tests for PgServer bind-address defaults, authentication enforcement, and

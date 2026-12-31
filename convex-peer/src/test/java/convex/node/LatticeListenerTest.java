@@ -31,7 +31,7 @@ import convex.core.store.AStore;
 import convex.core.store.MemoryStore;
 import convex.lattice.generic.MaxLattice;
 import convex.net.IncomingHandler;
-import convex.peer.ExpectedLogs;
+import convex.testsupport.ExpectedLogs;
 
 /** Tests application-owned inbound transport composition. */
 public class LatticeListenerTest {

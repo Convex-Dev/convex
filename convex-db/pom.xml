@@ -38,24 +38,6 @@
 		</profile>
 	</profiles>
 
-	<build>
-		<plugins>
-			<plugin>
-				<groupId>org.codehaus.mojo</groupId>
-				<artifactId>build-helper-maven-plugin</artifactId>
-				<executions>
-					<execution>
-						<id>test-logging</id>
-						<goals>
-							<goal>add-test-source</goal>
-							<goal>add-test-resource</goal>
-						</goals>
-					</execution>
-				</executions>
-			</plugin>
-		</plugins>
-	</build>
-
 	<dependencies>
 		<dependency>
 			<groupId>world.convex</groupId>
@@ -96,6 +78,13 @@
 		</dependency>
 
 		<!-- Testing -->
+		<!-- Log capture and logging configuration for tests -->
+		<dependency>
+			<groupId>world.convex</groupId>
+			<artifactId>convex-test-support</artifactId>
+			<version>${convex.version}</version>
+			<scope>test</scope>
+		</dependency>
 		<dependency>
 			<groupId>org.junit.platform</groupId>
 			<artifactId>junit-platform-commons</artifactId>

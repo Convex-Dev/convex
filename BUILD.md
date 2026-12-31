@@ -181,9 +181,9 @@ one on purpose captures it, so it is asserted and not written:
 
 - Core tests use `convex.test.LogCapture`, which takes what a `System.Logger` logs
   on the test's own thread.
-- Peer, REST and database tests share `convex.peer.ExpectedLogs` and the
-  warning-level logback configuration in [test-support](test-support). Maven
-  includes them only in those modules' test builds. A scope takes the records carrying an
+- Peer, P2P, REST and database tests share `convex.testsupport.ExpectedLogs` and the
+  warning-level logback configuration in [convex-test-support](convex-test-support),
+  a test-scope dependency that is not published. A scope takes the records carrying an
   object the test created, such as the exception it injects or the component it
   isolates, or the records of one logger on threads the test owns: its own, or
   the threads of a component it created. Code a test injects into a component

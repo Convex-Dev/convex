@@ -84,7 +84,7 @@ import convex.lattice.generic.MaxLattice;
 import convex.lattice.generic.SetLattice;
 import convex.net.PeerConnectionException;
 import convex.net.impl.netty.NettyServer;
-import convex.peer.ExpectedLogs;
+import convex.testsupport.ExpectedLogs;
 
 /**
  * Tests for NodeServer class.

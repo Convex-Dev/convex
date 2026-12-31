@@ -68,6 +68,7 @@ import convex.core.message.MessageType;
 import convex.core.store.AStore;
 import convex.core.store.MemoryStore;
 import convex.core.util.Utils;
+import convex.testsupport.ExpectedLogs;
 
 /**
  * Tests that a peer contains the failure of one external request, whatever is thrown,
