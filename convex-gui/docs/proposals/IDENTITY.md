@@ -160,6 +160,10 @@ over HTTPS when the user asks. `did:convex` is resolved locally, from the
 - **Drives.** The DLFS browser shows the drives of the owner the user picks
   from their keys, and signs changes with that key. It makes no key of its own.
   With no owner picked it shows every owner's drives in the store, read-only.
+  Its WebDAV server shows the same drives to other programs on the computer,
+  read-only. Letting those programs change the owner's drives, signed with the
+  owner's key, is something the user turns on in the browser, and it ends when
+  they pick another owner.
 - **Entering someone.** One field accepts a DID. It rejects a DID URL, which
   names a resource of an identity and not the identity. Adding an identity one
   of the user's keys hosts needs no typed DID: the user picks the key and types
@@ -176,10 +180,6 @@ over HTTPS when the user asks. `did:convex` is resolved locally, from the
   record its network, as the hash of that network's genesis state, and show
   only in windows on it. An address book entry is keyed by the DID alone, so
   the same account number on two networks cannot both be named.
-- **Writing through WebDAV.** The DLFS browser's WebDAV server passes changes
-  from other programs on the computer to the drives shown, signed with the
-  owner's key while the browser holds it. By principle 10 that should be
-  something the user turns on in the browser; today it is always on.
 - **Drive owners other than keys.** `DLFSRegion` can verify an owner that is a
   DID with a rule the application supplies. The browser could then accept
   hosted identities as owners, with the same binding in its picker and its
