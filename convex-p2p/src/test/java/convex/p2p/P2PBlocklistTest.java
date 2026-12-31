@@ -76,6 +76,14 @@ public class P2PBlocklistTest {
 		return store;
 	}
 
+	/** Opens a store's file afresh, as a new process does, so that everything is decoded from it. */
+	private EtchStore reopen(EtchStore store) throws Exception {
+		store.close();
+		EtchStore reopened=EtchStore.create(store.getFile());
+		resources.add(reopened);
+		return reopened;
+	}
+
 	/** Closes the node after the test, then the host it opened, which closing the node leaves open */
 	private P2PNode track(P2PNode node) {
 		resources.add(node.getNodeServer().getHost());
@@ -117,13 +125,16 @@ public class P2PBlocklistTest {
 		assertTrue(first.isBlocked(s("blocked.example.")),"the same host, root-qualified");
 		closeKeepingStore(first);
 
+		store=reopen(store);
 		P2PNode second=track(P2PNode.create(store,NodeConfig.localNetwork(),hubKey));
 		assertTrue(second.isBlocked(bob));
+		assertEquals(List.of(bob),second.blockedNodes());
+		assertEquals(List.of(s("10.0.0.9"),s("blocked.example")),second.blockedAddresses());
 		assertTrue(second.isBlocked(s("10.0.0.9")));
 		assertTrue(second.unblock(bob));
 		closeKeepingStore(second);
 
-		P2PNode third=track(P2PNode.create(store,NodeConfig.localNetwork(),hubKey));
+		P2PNode third=track(P2PNode.create(reopen(store),NodeConfig.localNetwork(),hubKey));
 		assertFalse(third.isBlocked(bob),"the removal carried over too");
 		assertTrue(third.isBlocked(s("10.0.0.9")));
 	}

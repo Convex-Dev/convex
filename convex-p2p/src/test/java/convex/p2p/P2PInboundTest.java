@@ -126,6 +126,13 @@ class P2PInboundTest {
 		assertInstanceOf(PeerRefusedException.class,PeerConnectionException.unwrap(failure));
 	}
 
+	/** Connects a refused node again now, instead of after its usual wait to reconnect. */
+	private static void reconnect(P2PNode refused,P2PNode node) throws Exception {
+		// It may not have noticed yet that its old connection has closed
+		refused.propagationGroup().getConnectionManager().removePeer(node.getNodeKey());
+		await(refused.connect(address(node)));
+	}
+
 	private static boolean knows(P2PNode node,AccountKey other) {
 		return node.getCursor().path(P2PLattice.KEY_P2P,P2PLattice.KEY_NODES,other).exists();
 	}
@@ -136,7 +143,8 @@ class P2PInboundTest {
 
 	/**
 	 * Tau's node, whose authors are identities it hosts, dials the desktop. Its user sees
-	 * the request and allows it, and then each side shares a room with the other.
+	 * the request and allows it. Tau's node comes back unprompted, after its usual wait to
+	 * reconnect, and then each side shares a room with the other.
 	 */
 	@Test void aNodeAllowedOnRequestSharesRoomsBothWays() throws Exception {
 		P2PNode desktop=desktop();
@@ -245,8 +253,7 @@ class P2PInboundTest {
 		assertEquals(ErrorCodes.TRUST,query.getErrorCode());
 
 		desktop.allow(tau);
-		await(desktop.whenInboundConnectionUpgraded(tau));
-		await(when(desktop,() -> knows(desktop,tau)));
+		reconnect(tauNode,desktop);
 		assertTrue(tauNode.sendMessage(desk,Strings.create("allowed")));
 		assertEquals(Strings.create("allowed"),received.poll(10,TimeUnit.SECONDS),"and nothing before it");
 	}
@@ -270,6 +277,7 @@ class P2PInboundTest {
 
 		desktop.setInbound(Inbound.ANYONE);
 		assertTrue(desktop.requests().value().isEmpty());
+		reconnect(tauNode,desktop);
 		AConnection route=await(desktop.whenInboundConnectionUpgraded(tau));
 
 		desktop.setInbound(Inbound.ALLOWED);
@@ -289,7 +297,11 @@ class P2PInboundTest {
 		try (var host=first.getNodeServer().getHost(); first) {
 			first.getApplication().sync();
 		}
-		P2PNode second=node(store,config(),deskKey);
+		store.close();
+		// Its file opened afresh, as a new process does, so that everything is decoded from it
+		EtchStore reopened=EtchStore.create(store.getFile());
+		resources.add(reopened);
+		P2PNode second=node(reopened,config(),deskKey);
 		assertTrue(second.isAllowed(tau));
 		assertEquals(List.of(tau),second.allowedNodes());
 	}

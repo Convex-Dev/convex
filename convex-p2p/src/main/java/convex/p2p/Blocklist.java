@@ -5,6 +5,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
+import java.util.List;
 import java.util.Locale;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -20,6 +21,7 @@ import convex.core.data.Keyword;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.lattice.AccessList;
 import convex.lattice.cursor.AForkableCursor;
 import convex.net.Transports;
@@ -90,6 +92,16 @@ final class Blocklist {
 	/** Whether a node is blocked. */
 	boolean isBlocked(AccountKey node) {
 		return node!=null && list.contains(node);
+	}
+
+	/** The blocked nodes, in key order. */
+	List<AccountKey> nodes() {
+		return P2PApplication.listed(list).stream().filter(key -> !(key instanceof AString)).map(RT::ensureAccountKey).toList();
+	}
+
+	/** The blocked transport addresses and hosts, in stored form and byte order. */
+	List<AString> addresses() {
+		return P2PApplication.listed(list).stream().filter(AString.class::isInstance).map(AString.class::cast).toList();
 	}
 
 	/** Whether this transport address or host is itself on the list. */

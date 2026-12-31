@@ -63,7 +63,6 @@ import convex.core.store.AStore;
 import convex.core.util.ConfigUtils;
 import convex.core.util.ThreadUtils;
 import convex.core.util.Utils;
-import convex.lattice.AccessList;
 import convex.lattice.LatticeHost;
 import convex.lattice.ValueComponent;
 import convex.lattice.Watch;
@@ -839,15 +838,7 @@ public class P2PNode implements Closeable {
 
 	/** The nodes allowed to connect to this one, in key order. */
 	public List<AccountKey> allowedNodes() {
-		AccessList<AccountKey> allowed=application.allowed();
-		Index<AccountKey,ACell> listed=allowed.exists()?allowed.value():null;
-		List<AccountKey> nodes=new ArrayList<>();
-		if (listed!=null) for (ACell key:listed.keySet()) {
-			// An index may hold its keys as plain blobs
-			AccountKey node=RT.ensureAccountKey(key);
-			if (allowed.contains(node)) nodes.add(node);
-		}
-		return nodes;
+		return P2PApplication.listed(application.allowed()).stream().map(RT::ensureAccountKey).toList();
 	}
 
 	/**
@@ -1685,6 +1676,16 @@ public class P2PNode implements Closeable {
 	 */
 	public boolean isBlocked(AString address) {
 		return application.blocklist().isBlocked(address);
+	}
+
+	/** The nodes this node blocks, in key order. */
+	public List<AccountKey> blockedNodes() {
+		return application.blocklist().nodes();
+	}
+
+	/** The transport addresses and hosts this node blocks, in the form {@link #unblock(AString)} takes. */
+	public List<AString> blockedAddresses() {
+		return application.blocklist().addresses();
 	}
 
 	private CompletableFuture<Void> initialisePeer(Convex peer) {

@@ -13,6 +13,7 @@ import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
+import convex.core.data.ABlobLike;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.ASet;
@@ -191,6 +192,20 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 
 	/** The nodes this node allows to connect to it when it serves only those. */
 	AccessList<AccountKey> allowed() { return allowed; }
+
+	/**
+	 * The keys on a list whose entries have not expired, in byte order. A node key read
+	 * from storage may be a plain blob, so these are typed as cells.
+	 */
+	static <K extends ABlobLike<?>> List<ACell> listed(AccessList<K> list) {
+		Index<K,ACell> entries=list.exists()?list.value():null;
+		List<ACell> keys=new ArrayList<>();
+		if (entries!=null) for (long i=0; i<entries.count(); i++) {
+			K key=entries.entryAt(i).getKey();
+			if (list.contains(key)) keys.add(key);
+		}
+		return keys;
+	}
 
 	/** The seed nodes this node joins the network through. */
 	Seeds seeds() { return seeds; }
