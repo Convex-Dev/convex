@@ -167,6 +167,7 @@ public final class SocialSession implements AutoCloseable {
 		if (me==null) return Vectors.empty();
 		Set<AString> authors=new HashSet<>(following(me));
 		authors.add(me);
+		authors.removeIf(did -> !hasPublicState(did));
 		Map<AString,Index<Blob,ACell>> feeds=new HashMap<>();
 		List<TimelineEntry> entries=new ArrayList<>();
 		for (AString author:authors) {
@@ -213,7 +214,12 @@ public final class SocialSession implements AutoCloseable {
 	}
 
 	private AHashMap<Keyword,ACell> person(AString did) {
-		return Maps.of(ID,did,NAME,node().social().user(did).profile().name());
+		return Maps.of(ID,did,NAME,hasPublicState(did)?node().social().user(did).profile().name():null);
+	}
+
+	/** Whether someone can have a profile and feed. An identity hosted by another key can only post in rooms. */
+	private static boolean hasPublicState(AString did) {
+		return !did.startsWith("did:key:") || DID.keyFromDID(did)!=null;
 	}
 
 	private AHashMap<Keyword,ACell> post(Blob id,AString author,long timestamp,ACell content) {
@@ -292,6 +298,9 @@ public final class SocialSession implements AutoCloseable {
 
 	void follow(AString did,boolean following) {
 		var follows=self().follows();
+		if (following && !hasPublicState(did)) {
+			throw new IllegalArgumentException("A hosted identity has no posts to follow: "+did);
+		}
 		if (following) follows.follow(did);
 		else follows.unfollow(did);
 		share();

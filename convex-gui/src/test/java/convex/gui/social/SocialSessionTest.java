@@ -129,6 +129,21 @@ class SocialSessionTest {
 		}
 	}
 
+	/** Such as an agent speaking with its owner's key. */
+	@Test void hostedAuthorsAppearInRoomsWithoutAProfile() throws Exception {
+		try (var session=session()) {
+			session.signIn(alice);
+			session.setName("Alice");
+			Blob room=session.createRoom("Gardening");
+			var agent=DID.forKey(alice.getAccountKey()).append(":g:scout");
+			session.node().rooms().room(room).post(agent,alice::signData,"Pruning time",null);
+			var row=post(session.posts(room),"Pruning time");
+			assertEquals(agent,row.get(SocialSession.AUTHOR));
+			assertNull(row.get(SocialSession.NAME),"Never shown under the name of the key's owner");
+			assertThrows(IllegalArgumentException.class,() -> session.follow(agent,true));
+		}
+	}
+
 	@Test void aRoomNotYetReceivedIsListedButCannotTakePosts() throws Exception {
 		Blob id=Blob.parse("01".repeat(22)+"0000");
 		try (var session=session()) {
