@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Restart a P2P node from its store after it has connected to another node.
 - Judge a node's first requests to a restricted lattice group by the key it proves, not as unverified. ([Connection capabilities](convex-peer/docs/LATTICE_NETWORKING.md#connection-capabilities))
 - Keep drives that other programs create through the desktop DLFS browser's WebDAV address.
 - Open drives made earlier in the desktop's DLFS browser, by picking the key that owns them. ([Lattice Filesystem](convex-gui/README.md#lattice-filesystem))

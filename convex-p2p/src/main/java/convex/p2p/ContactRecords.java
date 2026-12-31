@@ -1,5 +1,6 @@
 package convex.p2p;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -16,6 +17,7 @@ import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.lattice.AccessList;
 import convex.lattice.cursor.AForkableCursor;
 
@@ -139,7 +141,7 @@ public final class ContactRecords extends LocalRecord {
 		AccountKey chosen=null;
 		boolean chosenFailing=false;
 		long chosenTime=Long.MAX_VALUE;
-		for (Map.Entry<AccountKey,AHashMap<Keyword,ACell>> entry:records.entrySet()) {
+		for (Map.Entry<AccountKey,AHashMap<Keyword,ACell>> entry:byNode(records).entrySet()) {
 			AHashMap<Keyword,ACell> record=entry.getValue();
 			boolean failing=failing(record);
 			long time=Math.max(time(record,LAST_CONTACT),time(record,LAST_FAILURE));
@@ -161,7 +163,22 @@ public final class ContactRecords extends LocalRecord {
 		return all().get(node);
 	}
 
-	/** Every contact record this node keeps, by node key. */
+	/** Every contact record this node keeps, by node key, for walking through them. */
+	Map<AccountKey,AHashMap<Keyword,ACell>> byNode() {
+		return byNode(all());
+	}
+
+	/** Gives each record its node key: one read from a store is a plain blob, whatever the map's type says. */
+	private static Map<AccountKey,AHashMap<Keyword,ACell>> byNode(AHashMap<? extends ACell,AHashMap<Keyword,ACell>> records) {
+		Map<AccountKey,AHashMap<Keyword,ACell>> nodes=new HashMap<>();
+		for (long i=0; i<records.count(); i++) {
+			var entry=records.entryAt(i);
+			nodes.put(RT.ensureAccountKey(entry.getKey()),entry.getValue());
+		}
+		return nodes;
+	}
+
+	/** Every contact record this node keeps, to look up by node key. */
 	AHashMap<AccountKey,AHashMap<Keyword,ACell>> all() {
 		AHashMap<AccountKey,AHashMap<Keyword,ACell>> all=contacts.get();
 		return (all==null)?Maps.empty():all;

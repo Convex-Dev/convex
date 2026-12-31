@@ -1048,7 +1048,7 @@ public class P2PNode implements Closeable {
 	private void offerContacts() {
 		ContactRecords contacts=application.contacts();
 		if (contacts==null) return;
-		for (Map.Entry<AccountKey,AHashMap<Keyword,ACell>> entry:contacts.all().entrySet()) offerContact(entry.getKey());
+		for (AccountKey key:contacts.byNode().keySet()) offerContact(key);
 	}
 
 	/** Offers a node as a connection candidate at the address this node found its key at, if any. */
@@ -1351,7 +1351,7 @@ public class P2PNode implements Closeable {
 		if (contacts==null) return List.of();
 		Blocklist blocklist=application.blocklist();
 		List<PeerName> nodes=new ArrayList<>();
-		for (Map.Entry<AccountKey,AHashMap<Keyword,ACell>> entry:contacts.all().entrySet()) {
+		for (Map.Entry<AccountKey,AHashMap<Keyword,ACell>> entry:contacts.byNode().entrySet()) {
 			AccountKey key=entry.getKey();
 			AString address=ContactRecords.address(entry.getValue());
 			if (address==null || !ContactRecords.answered(entry.getValue()) || blocklist.isBlocked(key)

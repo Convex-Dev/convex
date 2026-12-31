@@ -242,7 +242,7 @@ public class P2PSeedTest {
 			"a node does not seed from itself");
 		shutDown(first);
 
-		P2PNode restarted=track(P2PNode.create(joinerStore,NodeConfig.localNetwork(),ambient(1),joinerKey)).serveAllInbound();
+		P2PNode restarted=track(P2PNode.create(reopen(joinerStore),NodeConfig.localNetwork(),ambient(1),joinerKey)).serveAllInbound();
 		assertEquals(List.of(seed),restarted.getSeeds());
 		restarted.launch();
 		restarted.seed(List.of());
@@ -309,7 +309,7 @@ public class P2PSeedTest {
 		shutDown(first);
 
 		NodeConfig config=withSeeds(seedList(hubKey.getAccountKey(),hub));
-		P2PNode restarted=track(P2PNode.create(joinerStore,config,ambient(1),joinerKey)).serveAllInbound();
+		P2PNode restarted=track(P2PNode.create(reopen(joinerStore),config,ambient(1),joinerKey)).serveAllInbound();
 		restarted.launch();
 		restarted.seed(P2PNode.seeds(config)).get(TIMEOUT,TimeUnit.SECONDS);
 		LatticeConnectionManager manager=restarted.propagationGroup().getConnectionManager();
@@ -356,7 +356,7 @@ public class P2PSeedTest {
 		first.connect(hubKey.getAccountKey(),hub.getHostAddress()).get(TIMEOUT,TimeUnit.SECONDS);
 		shutDown(first);
 
-		P2PNode restarted=track(P2PNode.create(joinerStore,NodeConfig.localNetwork(),joinerKey)).serveAllInbound();
+		P2PNode restarted=track(P2PNode.create(reopen(joinerStore),NodeConfig.localNetwork(),joinerKey)).serveAllInbound();
 		AHashMap<Keyword,ACell> contact=restarted.getApplication().contacts().get(hubKey.getAccountKey());
 		assertTrue(ContactRecords.answered(contact),"the contact record survived the restart");
 		assertEquals(address(hub),ContactRecords.address(contact),"with the address the hub proved its key at");
@@ -374,7 +374,7 @@ public class P2PSeedTest {
 		first.getApplication().contacts().contacted(hubKey.getAccountKey(),address(hub));
 		shutDown(first);
 
-		P2PNode restarted=track(P2PNode.create(joinerStore,NodeConfig.localNetwork(),joinerKey)).serveAllInbound();
+		P2PNode restarted=track(P2PNode.create(reopen(joinerStore),NodeConfig.localNetwork(),joinerKey)).serveAllInbound();
 		assertNull(registry(restarted).get(hubKey.getAccountKey()));
 		restarted.launch();
 		restarted.whenConnected(hubKey.getAccountKey()).get(TIMEOUT,TimeUnit.SECONDS);
@@ -386,6 +386,14 @@ public class P2PSeedTest {
 		try (var host=node.getNodeServer().getHost(); node) {
 			node.getApplication().sync();
 		}
+	}
+
+	/** Opens a store's file afresh, as a new process does, so that everything is decoded from it. */
+	private EtchStore reopen(EtchStore store) throws Exception {
+		store.close();
+		EtchStore reopened=EtchStore.create(store.getFile());
+		resources.add(reopened);
+		return reopened;
 	}
 
 	private static AString address(P2PNode node) {

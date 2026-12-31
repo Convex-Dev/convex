@@ -123,6 +123,27 @@ public class ContactRecordsTest {
 		}
 	}
 
+	/** Keys decoded from a store are plain blobs, which the records are walked by to make room. */
+	@Test void recordsReadBackFromAFileStillMakeRoom() throws Exception {
+		EtchStore store=EtchStore.createTemp("contacts-restart");
+		try (var host=LatticeHost.create(store)) {
+			var application=alice(host);
+			application.contacts().failed(CAROL);
+			for (int i=1; i<ContactRecords.MAX_NODES; i++) {
+				application.contacts().contacted(AccountKey.create(Blob.createRandom(new Random(i),AccountKey.LENGTH)));
+			}
+			application.syncHost();
+			host.checkpoint();
+		}
+		store.close();
+		try (var reopened=EtchStore.create(store.getFile()); var host=LatticeHost.open(reopened)) {
+			var contacts=alice(host).contacts();
+			contacts.contacted(BOB);
+			assertNull(contacts.get(CAROL),"a node with failures goes first");
+			assertNotNull(contacts.get(BOB));
+		}
+	}
+
 	@Test void persistingTheApplicationStoresItsContactRecordsWithoutSigningOrPublishing() throws Exception {
 		try (var store=new MemoryStore();
 				var host=LatticeHost.create(store)) {
