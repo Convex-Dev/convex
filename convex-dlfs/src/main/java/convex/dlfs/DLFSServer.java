@@ -1,6 +1,7 @@
 package convex.dlfs;
 
 import java.io.Closeable;
+import java.nio.file.ReadOnlyFileSystemException;
 import java.util.Objects;
 import java.util.function.Consumer;
 
@@ -11,6 +12,7 @@ import convex.auth.did.DIDVerifier;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.Maps;
 import convex.core.util.Utils;
+import convex.lattice.cursor.ReadOnlyCursorException;
 import convex.lattice.fs.DLPath;
 import convex.peer.auth.PeerAuth;
 import convex.restapi.auth.AuthMiddleware;
@@ -21,6 +23,7 @@ import convex.restapi.handler.RequestBody;
 import convex.restapi.mcp.McpServer;
 import io.javalin.Javalin;
 import io.javalin.config.RoutesConfig;
+import io.javalin.http.Context;
 
 /**
  * WebDAV and MCP transport for locally routed DLFS drives, with an optional
@@ -168,6 +171,9 @@ public class DLFSServer implements Closeable {
 			});
 			routes.exception(IllegalArgumentException.class, (e, ctx) ->
 				ctx.status(400).result("Bad Request: " + e.getMessage()));
+			// A drive refuses a write from its file system or from the storage below it
+			routes.exception(ReadOnlyFileSystemException.class, (e, ctx) -> refuseReadOnly(ctx));
+			routes.exception(ReadOnlyCursorException.class, (e, ctx) -> refuseReadOnly(ctx));
 
 			// Wire auth middleware if key pair provided (with audience checking)
 			if (auth!=null) routes.before(auth.handler());
@@ -210,6 +216,10 @@ public class DLFSServer implements Closeable {
 		newApp.start();
 		watches=streams;
 		app = newApp;
+	}
+
+	private static void refuseReadOnly(Context ctx) {
+		ctx.status(403).result("Forbidden: this drive is read-only");
 	}
 
 	/**

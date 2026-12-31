@@ -9,6 +9,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 
 import org.junit.jupiter.api.AfterAll;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import convex.core.data.ABlob;
+import convex.dlfs.DLFSDrive;
 import convex.dlfs.DLFSServer;
 import convex.dlfs.DLFSWebDAV;
 import convex.lattice.fs.DLFSNode;
@@ -731,6 +733,34 @@ public class DLFSServerTest {
 		HttpResponse<String> newResp = client.send(getNew, HttpResponse.BodyHandlers.ofString());
 		assertEquals(200, newResp.statusCode());
 		assertEquals("rename test", newResp.body(), "File content should survive rename");
+	}
+
+	/** A read-only drive serves its files and refuses every change as forbidden. */
+	@Test
+	void testReadOnlyDriveRefusesWrites() throws Exception {
+		var drive = DLFSDrive.create();
+		Files.writeString(drive.fileSystem().getPath("/note.txt"), "kept");
+		server.getDriveManager().seedDrive(null, "fixed", drive.snapshot().fileSystem());
+		String fixed = baseURL + "fixed/";
+
+		record Write(String method, String path, String destination) {}
+		for (Write write : List.of(
+				new Write("PUT", "note.txt", null),
+				new Write("PUT", "new.txt", null),
+				new Write("MKCOL", "folder", null),
+				new Write("DELETE", "note.txt", null),
+				new Write("MOVE", "note.txt", "moved.txt"),
+				new Write("COPY", "note.txt", "copied.txt"))) {
+			var request = HttpRequest.newBuilder().uri(URI.create(fixed + write.path()))
+				.method(write.method(), write.method().equals("PUT")
+					? HttpRequest.BodyPublishers.ofString("changed") : HttpRequest.BodyPublishers.noBody());
+			if (write.destination() != null) request.header("Destination", fixed + write.destination());
+			assertEquals(403, client.send(request.build(), HttpResponse.BodyHandlers.ofString()).statusCode(), write.toString());
+		}
+
+		var read = client.send(HttpRequest.newBuilder().uri(URI.create(fixed + "note.txt")).build(), HttpResponse.BodyHandlers.ofString());
+		assertEquals(200, read.statusCode());
+		assertEquals("kept", read.body());
 	}
 
 	@Test
