@@ -48,11 +48,14 @@ to the desktop.
 6. **Showing is offline.** Displaying or saving an identity starts no network
    request. Resolving one that needs the network is something the user asks for,
    and the result says when and in which context it was read.
-7. **Each act is separate.** Naming an identity, saving it, following it,
-   connecting to it and granting it access are different decisions. None implies
-   another.
-8. **Context is explicit.** `did:convex` means an account or name on one
-   network, so it is always shown with the network it was read from.
+7. **Each act is separate.** Saving an identity, following it, connecting to it
+   and granting it access are different decisions, and none implies another. A
+   name is kept with the identity it names, so naming an identity saves it;
+   clearing the name does not remove it.
+8. **Context is explicit.** A `did:convex` identifier carries no network
+   ([CAD043](https://docs.convex.world/docs/cad/did)), so the desktop keeps the
+   network beside it: it is shown with the network it was read from, and what
+   the user records about it applies on that network only.
 9. **One display, one picker, one field.** No window formats, chooses or parses
    an identity itself.
 10. **Using a key never changes the key ring.** A view takes a key for one use
@@ -72,14 +75,31 @@ to the desktop.
 | Desktop node | Hosts the desktop's private and shared lattice state | Process, saved in its store | Desktop user | `AppNode` |
 | Names | The local and claimed name known for one identity, cleaned for display | Value | The view's snapshot | `Names` |
 | Identity chip | Shows one identity | Component | View | `IdentityChip` |
-| Identity picker | Chooses whom to act as | Component | View | `IdentityPicker`, used by Social |
-| Identity field | Reads an identity someone else gave | Component | View | To add; replaces free-text DID prompts |
+| Identity picker | Chooses whom to act as in a context | Component | View | `IdentityPicker`, used by Social |
+| Identity field | Reads an identity the user enters | Component | View | To add; replaces free-text DID prompts |
 | Identities view | Lists the user's identities and contacts | View | Window | To add, as a `LatticePanel` over the address book |
 
-The user's identities are the `did:key` of each key in the key ring, and every
-address book entry a binding accepts one of those keys for. Every other entry is
-a contact. The same list serves both; there is no separate store of "my
-identities".
+An identity is saved when the address book has an entry for it, which may hold
+nothing else. The user's identities are the `did:key` of each key in the key
+ring, and every saved identity a binding accepts one of those keys for. Every
+other saved identity is a contact. The same list serves both; there is no
+separate store of "my identities".
+
+### Contexts
+
+A view acts through one context, which decides whom the user can act as there.
+The picker, the chip's status and the signer all ask the same binding.
+
+| Context | The user acts as | Binding | Claimed names |
+|---------|------------------|---------|---------------|
+| P2P node: the desktop node, or one a window launched | Any identity the node accepts a key for | `P2PNode.getDIDAuthorizer` | Social `Profile`, `:id` record |
+| Convex connection | An account on that network | The key the account holds there | None |
+| DLFS browser's node | A key | Direct keys only, the standard owner rule of `DLFSRegion` | None |
+| None | Any identity | `Identity.binding` | None |
+
+A context that accepts direct keys only shows no hosted identity in its picker.
+Nothing else is needed to keep an identity out of a place that would refuse its
+signature.
 
 ### The desktop node
 
@@ -126,16 +146,32 @@ over HTTPS when the user asks. `did:convex` is resolved locally, from the
   so it survives a change of keys and differs between identities hosted by one
   key.
 - **Acting as.** Where a view signs, the user picks an identity and the key
-  follows from the binding. For a Convex account the identity is the account and
-  the key is the one the account holds, as the account bar already works out.
-  Choosing the key by hand remains possible.
+  follows from the binding. The picker shows each identity as the chip does,
+  with the names the address book and the context know for it, so a view shows
+  who is acting once.
+- **Accounts.** In a window on a Convex network the identity is the account.
+  The account bar shows the key that account holds, as a chip: the user can
+  sign, must unlock first, or holds no key for it. Choosing a key by hand
+  remains possible.
+- **Drives.** The DLFS browser shows the drives of the owner the user picks
+  from their keys, and signs changes with that key. It makes no key of its own.
 - **Entering someone.** One field accepts a DID. It rejects a DID URL, which
-  names a resource of an identity and not the identity.
-- **Naming.** Any identity, the user's or another's, can be given a local name
-  from its chip.
+  names a resource of an identity and not the identity. Adding an identity one
+  of the user's keys hosts needs no typed DID: the user picks the key and types
+  the hosted part.
+- **Naming and saving.** Any identity, the user's or another's, can be given a
+  local name from its chip, or saved without one. Removing a saved identity is
+  its own action.
+- **A new key.** Wherever the user can act and holds no key, the same action
+  makes one and saves it in the key ring.
 
 ## Open questions
 
-- **DLFS drive owner.** The DLFS browser opens a node of its own and signs
-  drives with a new key each time, where the owner should be an identity the
-  user chose.
+- **Names for accounts.** A local name for a `did:convex` identity has to
+  record its network, as the hash of that network's genesis state, and show
+  only in windows on it. An address book entry is keyed by the DID alone, so
+  the same account number on two networks cannot both be named.
+- **Drive owners other than keys.** `DLFSRegion` can verify an owner that is a
+  DID with a rule the application supplies. The browser could then accept
+  hosted identities as owners, with the same binding in its picker and its
+  region.
