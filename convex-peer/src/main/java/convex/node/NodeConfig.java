@@ -14,6 +14,7 @@ import convex.core.data.Strings;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
+import io.netty.util.NetUtil;
 
 /**
  * Immutable application configuration shared by an authoritative
@@ -56,6 +57,12 @@ public class NodeConfig {
 	 * disables the listener.
 	 */
 	public static final AString PORT = Strings.intern("port");
+
+	/**
+	 * IP address the listener binds to, or {@code "localhost"} for this computer only
+	 * (AString). Every network interface by default.
+	 */
+	public static final AString BIND = Strings.intern("bind");
 
 	/** Optional advertised URL consumed by a discovery adapter (AString).
 	 *  {@link NodeServer} itself ignores this field. */
@@ -233,6 +240,25 @@ public class NodeConfig {
 	public Integer getPort() {
 		CVMLong v = RT.ensureLong(config.get(PORT));
 		return (v != null) ? (int) v.longValue() : null;
+	}
+
+	/**
+	 * Returns the address the listener binds to. A host name is never looked up.
+	 *
+	 * @return bind address, or {@code null} for every network interface
+	 * @throws IllegalArgumentException if {@link #BIND} is neither an IP address nor
+	 *         {@code "localhost"}
+	 */
+	public InetAddress getBindAddress() {
+		ACell value=config.get(BIND);
+		if (value==null) return null;
+		AString text=RT.ensureString(value);
+		if (text!=null) {
+			if (text.toString().equals("localhost")) return InetAddress.getLoopbackAddress();
+			InetAddress address=NetUtil.createInetAddressFromIpAddressString(text.toString());
+			if (address!=null) return address;
+		}
+		throw new IllegalArgumentException("'"+BIND+"' must be an IP address or \"localhost\": "+value);
 	}
 
 	/**

@@ -3,6 +3,7 @@ package convex.node;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -273,6 +274,51 @@ class LatticeNodeTest {
 			}
 			assertFalse(added.isRunning(),"closing the node closes every listener");
 		}
+	}
+
+	/** Removing a listener ends its connections and frees its port, and leaves the rest of the node running. */
+	@Test void aListenerCanBeRemovedWhileRunning() throws Exception {
+		try (var store=new MemoryStore();
+				var network=new LatticeNode<>(LatticeHost.create(CVMLong.ONE,store),NodeConfig.port(0)).launch()) {
+			var group=network.createPropagator();
+			network.serveAllInbound(group);
+			var added=network.addListener(NodeConfig.port(0),connection -> group);
+			var address=added.getHostAddress();
+			try (var kept=ConvexRemote.connect(network.getHostAddress()); var closed=ConvexRemote.connect(address)) {
+				assertEquals(CVMLong.ONE,queryRoot(kept));
+				assertEquals(CVMLong.ONE,queryRoot(closed));
+
+				assertTrue(network.removeListener(added));
+				assertFalse(added.isRunning());
+				assertThrows(IOException.class,() -> ConvexRemote.connect(address));
+				assertEquals(CVMLong.ONE,queryRoot(kept),"another listener's connections stay");
+				assertFalse(network.removeListener(added),"already removed");
+			}
+			var again=network.addListener(NodeConfig.port(address.getPort()),connection -> group);
+			try (var client=ConvexRemote.connect(again.getHostAddress())) {
+				assertEquals(CVMLong.ONE,queryRoot(client));
+			}
+			assertThrows(IllegalArgumentException.class,() -> network.removeListener(network.getListener()));
+		}
+	}
+
+	@Test void aListenerBindsToTheConfiguredAddress() throws Exception {
+		var local=NodeConfig.create(Maps.of(NodeConfig.PORT,CVMLong.ZERO,NodeConfig.BIND,Strings.create("localhost")));
+		try (var store=new MemoryStore();
+				var network=new LatticeNode<>(LatticeHost.create(CVMLong.ONE,store),local).launch()) {
+			assertEquals(InetAddress.getLoopbackAddress(),network.getHostAddress().getAddress());
+		}
+		assertNull(NodeConfig.create().getBindAddress(),"every interface");
+		for (var address:List.of("127.0.0.1","::1","0.0.0.0")) {
+			assertEquals(InetAddress.getByName(address),bind(Strings.create(address)).getBindAddress());
+		}
+		for (var invalid:List.of(Strings.create("example.com"),Strings.create("Localhost:1"),Strings.empty(),CVMLong.ONE)) {
+			assertThrows(IllegalArgumentException.class,() -> new LatticeListener(bind(invalid)));
+		}
+	}
+
+	private static NodeConfig bind(ACell address) {
+		return NodeConfig.create(Maps.of(NodeConfig.BIND,address));
 	}
 
 	@Test void inboundAccessRequiresAnExplicitPolicy() throws Exception {

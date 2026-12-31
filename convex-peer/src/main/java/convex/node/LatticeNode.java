@@ -13,12 +13,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import convex.api.Convex;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
 import convex.core.data.AString;
+import convex.core.message.AConnection;
 import convex.core.message.ChallengeSigner;
 import convex.core.message.Message;
 import convex.core.store.AStore;
@@ -35,11 +37,12 @@ import convex.net.PeerTarget;
  * Inbound connections are denied unless
  * the caller selects a policy through {@link #getListener()} or explicitly calls
  * {@link #serveAllInbound(LatticePropagator)}. Further listeners, from
- * {@link #addListener(NodeConfig)}, deny until given a selector or connection handler.
+ * {@link #addListener(NodeConfig)}, deny until given a selector or connection handler,
+ * and close when removed or with the node.
  *
  * <p>The node takes no lock of its own. Its identity, serving policy and peer
  * methods never wait, so network callbacks such as a listener's selector may call
- * them. Launch, close, adding a listener and creating or removing a group wait for
+ * them. Launch, close, and adding or removing a listener or a group wait for
  * sockets, groups or the host: the application calls them from management code, one
  * after another, and never from a callback those waits depend on.</p>
  *
@@ -212,14 +215,27 @@ public final class LatticeNode<V extends ACell> implements Closeable {
 	 * given a selector. The node opens it with its own listener, or at once if already
 	 * running, and closes it whenever it closes its own.
 	 *
-	 * @param config the listener's port and physical limits
+	 * @param config the listener's port, bind address and physical limits
 	 * @return the listener, for its selector
 	 * @throws IOException if the node is running and the listener cannot bind or start;
 	 *         it is then not added
 	 * @throws InterruptedException if opening it is interrupted
 	 */
 	public LatticeListener addListener(NodeConfig config) throws IOException,InterruptedException {
+		return addListener(config,null);
+	}
+
+	/**
+	 * Adds a listener as {@link #addListener(NodeConfig)} does, with the selector it
+	 * uses from its first connection.
+	 *
+	 * @param selector assigns each connection to one of this node's groups, or null to
+	 *        deny every connection for now
+	 */
+	public LatticeListener addListener(NodeConfig config,Function<AConnection,LatticePropagator> selector)
+			throws IOException,InterruptedException {
 		var added=new LatticeListener(config,groups);
+		added.setSelector(selector);
 		listeners.add(added);
 		// Before the server runs, launch opens it with the others
 		if (server.isRunning()) {
@@ -231,6 +247,24 @@ public final class LatticeNode<V extends ACell> implements Closeable {
 			}
 		}
 		return added;
+	}
+
+	/**
+	 * Removes a listener added to this node and closes it for good. Its port is free
+	 * again when this returns, and every connection it accepted is closed at once, with
+	 * any message still queued to be sent. The groups it assigned connections to stay
+	 * open, as do connections accepted by other listeners or opened by this node.
+	 *
+	 * @param listener listener that {@link #addListener(NodeConfig)} returned
+	 * @return whether this node had the listener
+	 * @throws IllegalArgumentException if it is the node's own listener, which stays
+	 *         until the node closes
+	 */
+	public boolean removeListener(LatticeListener listener) {
+		if (listener==this.listener) throw new IllegalArgumentException("A node's own listener closes with the node");
+		if (!listeners.remove(listener)) return false;
+		listener.close();
+		return true;
 	}
 
 	/**

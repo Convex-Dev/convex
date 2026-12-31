@@ -82,13 +82,16 @@ sockets keep their assigned group until closed or revoked.
 port, with its own connection and message limits, for groups reached separately, such
 as a trusted or replication port. Any group can be assigned through any listener, and
 a new listener denies every connection until given a selector or handler. It opens
-with the node, or at once if the node is running. The wrapper starts the server before its
+with the node, or at once if the node is running, and `removeListener` closes it and
+the connections it accepted while the node runs on. A listener accepts connections on
+every network interface unless its configuration sets `bind` to an IP address, or to
+`localhost` for this computer only. The wrapper starts the server before its
 listeners and cleans up a failed launch. At shutdown it stops accepting connections,
 drains the server and then closes the listeners. Closing a listener is final.
 Neither the node nor its listeners take a lock.
 The node's identity, serving policy and peer methods never wait, and network
-callbacks such as a selector may call them. Launch, close, `addListener` and
-creating or removing a group wait for sockets, groups or the host, so the
+callbacks such as a selector may call them. Launch, close, and adding or removing a
+listener or a group wait for sockets, groups or the host, so the
 application calls them from management code, one after another. The host store
 remains caller-owned.
 `NodeServer` detaches its publisher on close or failed launch, restoring local host

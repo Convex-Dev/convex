@@ -2,6 +2,7 @@ package convex.node;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Set;
@@ -54,6 +55,8 @@ public final class LatticeListener implements Closeable {
 	private static final String UNAVAILABLE_GROUP="Inbound propagation policy selected an unavailable group";
 
 	private final NodeConfig config;
+	/** The address to bind, or null for every network interface. */
+	private final InetAddress bindAddress;
 	private final Set<LatticePropagator> allowedPropagators;
 	/** Whether the eligible groups are a {@link LatticeNode}'s, which only the node changes. */
 	private final boolean nodeGroups;
@@ -73,7 +76,8 @@ public final class LatticeListener implements Closeable {
 	 * Creates a TCP lattice listener. No propagator group is admitted until it
 	 * is explicitly registered and selected.
 	 *
-	 * @param config host limits and port, or {@code null} for defaults
+	 * @param config host limits, bind address and port, or {@code null} for defaults
+	 * @throws IllegalArgumentException if the bind address is invalid
 	 */
 	public LatticeListener(NodeConfig config) {
 		this(config,ConcurrentHashMap.newKeySet(),false);
@@ -90,6 +94,7 @@ public final class LatticeListener implements Closeable {
 
 	private LatticeListener(NodeConfig config,Set<LatticePropagator> groups,boolean nodeGroups) {
 		this.config=(config==null) ? NodeConfig.create() : config;
+		this.bindAddress=this.config.getBindAddress();
 		this.port=this.config.getPort();
 		this.allowedPropagators=groups;
 		this.nodeGroups=nodeGroups;
@@ -215,6 +220,7 @@ public final class LatticeListener implements Closeable {
 			return;
 		}
 		NettyServer netty=new NettyServer(port);
+		netty.setBindAddress(bindAddress);
 		netty.setConnectionHandler(this::acceptConnection);
 		netty.setDisconnectAction(this::removeConnection);
 		netty.setMaxClientConnections(config.getMaxConnections());

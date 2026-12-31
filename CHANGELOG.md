@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stop a running SQL statement with JDBC's `cancel` and `setQueryTimeout`. ([Stopping a statement](convex-db/docs/JDBC.md#stopping-a-statement))
 - `convex-p2p` adds a private, offline `AddressBook` with timestamped data for any canonical DID and per-entry replica merges.
 - See in the desktop's account bar which key an account holds and whether you can sign with it.
+- Bind a lattice node's listener to one address with `bind`, and add or remove listeners while the node runs. ([Lattice networking](convex-peer/docs/LATTICE_NETWORKING.md))
 - Keep an application's own private state on its P2P node with `addLocal`. ([Local state](convex-p2p/README.md#local-state))
 
 ### Changed
