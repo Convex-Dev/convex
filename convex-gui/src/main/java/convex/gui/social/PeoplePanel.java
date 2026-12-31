@@ -5,19 +5,19 @@ import java.awt.event.ActionEvent;
 import javax.swing.DefaultListModel;
 import javax.swing.JPanel;
 
-import convex.auth.did.DID;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Keyword;
-import convex.core.data.Strings;
 import convex.core.data.prim.CVMBool;
 import convex.gui.components.ActionButton;
 import convex.gui.components.ActionPanel;
 import convex.gui.components.BaseListComponent;
 import convex.gui.components.LatticePanel;
 import convex.gui.components.ScrollyList;
+import convex.gui.components.Toast;
+import convex.gui.identity.Identity;
 import convex.gui.utils.Async;
 import net.miginfocom.swing.MigLayout;
 
@@ -41,12 +41,13 @@ class PeoplePanel extends LatticePanel<AVector<AHashMap<Keyword,ACell>>> {
 	private void followByDID(ActionEvent e) {
 		String text=SocialWidgets.ask(this,"Follow","DID of the person, such as did:key:z6Mk...");
 		if (text==null) return;
-		follow(e,Strings.create(text),true);
+		Identity person=Identity.parse(text);
+		if (person==null) Toast.display(this,"Not a DID: "+text,Toast.FAIL);
+		else follow(e,person.did(),true);
 	}
 
 	private void follow(ActionEvent e,AString did,boolean following) {
 		Async.whileBusy(e,Async.background(() -> {
-			if (!DID.isCanonicalBase(did)) throw new IllegalArgumentException("Not a DID: "+did);
 			session.follow(did,following);
 			return null;
 		}));
