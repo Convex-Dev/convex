@@ -240,6 +240,16 @@ class P2PInboundTest {
 	}
 
 	/** Point messages need the same permission as everything else a node sends. */
+	@Test void aNodeThatConnectedInCanStillBeConnectedTo() throws Exception {
+		P2PNode desktop=desktop();
+		desktop.allow(tau);
+		P2PNode tauNode=launch(NodeConfig.localNetwork(),tauKey).serveAllInbound();
+		await(tauNode.connect(desk,desktop.getHostAddress()));
+		await(desktop.whenInboundConnectionUpgraded(tau));
+
+		assertEquals(tau,await(desktop.connect(tau,tauNode.getHostAddress())).getVerifiedPeer());
+	}
+
 	@Test void aRefusedNodeCanSendNoMessage() throws Exception {
 		P2PNode desktop=desktop();
 		var received=new LinkedBlockingQueue<ACell>();

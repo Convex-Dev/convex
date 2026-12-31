@@ -559,6 +559,28 @@ public class LatticeConnectionManagerTest {
 		assertFalse(inbound.isClosed(),"listener retains physical ownership");
 	}
 
+	/** A caller waiting for a connection gets one, though the peer has already opened its own. */
+	@Test public void testAPeerThatConnectedInIsDialledForACallerThatWaits() {
+		AccountKey key=candidate(1);
+		StubInbound inbound=new StubInbound();
+		inbound.setTrustedKey(key);
+		manager.upgradeInboundConnection(inbound);
+		CompletableFuture<Convex> connecting=manager.connectPeer(key,new InetSocketAddress("localhost",1));
+		assertFalse(connecting.isDone());
+
+		manager.maintainConnections();
+		assertEquals(Set.of(key),manager.dials.keySet());
+		StubPeer peer=new StubPeer(key);
+		manager.dials.remove(key).complete(peer);
+		assertSame(peer,connecting.join());
+		assertSame(inbound,manager.getUpgradedInboundConnection(key),"the peer's own connection stays");
+
+		// With no one waiting, the peer's own connection is enough
+		peer.close();
+		manager.maintainConnections();
+		assertTrue(manager.dials.isEmpty());
+	}
+
 	/** Peers that connect in take no ambient or active slot, so cannot displace this node's choices. */
 	@Test public void testInboundRoutesCannotDisplaceChosenPeers() {
 		manager.setPeerTargets(2,1);

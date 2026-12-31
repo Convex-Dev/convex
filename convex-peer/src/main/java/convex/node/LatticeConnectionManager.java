@@ -907,8 +907,9 @@ public class LatticeConnectionManager extends AConnectionManager {
 
 	/**
 	 * Declares a persistent peer at a known address, the only address it is dialled
-	 * at while the intent lasts, and returns a future for its
-	 * next admitted connection. The maintenance thread is woken immediately; the
+	 * at while the intent lasts, and returns a future for the current or next admitted
+	 * connection this node opens to it. A peer that has already opened a connection to
+	 * this node is dialled all the same. The maintenance thread is woken immediately; the
 	 * returned future spans retries and completes only after any configured identity
 	 * challenge succeeds.
 	 *
@@ -925,8 +926,10 @@ public class LatticeConnectionManager extends AConnectionManager {
 		if (!registerDesiredPeerIntent(peerKey,DesiredPeer.create(peerKey,address),true)) {
 			return abandoned("Connection manager is closed");
 		}
+		// Waits before waking maintenance, which dials a peer that has connected in only for a waiting caller
+		CompletableFuture<Convex> connected=whenConnected(peerKey);
 		maintenanceSignal.release();
-		return whenConnected(peerKey);
+		return connected;
 	}
 
 	/**
@@ -1091,8 +1094,8 @@ public class LatticeConnectionManager extends AConnectionManager {
 	}
 
 	/**
-	 * Returns a future for the current or next admitted connection to a desired
-	 * peer. This is the deterministic signal for callers that must wait for
+	 * Returns a future for the current or next admitted connection this node opens to a
+	 * desired peer. This is the deterministic signal for callers that must wait for
 	 * challenge/response and avoids polling the maintenance loop.
 	 *
 	 * @param peerKey desired peer identity
@@ -2191,13 +2194,13 @@ public class LatticeConnectionManager extends AConnectionManager {
 				}
 			}
 			// Listener-owned inbound sockets take no slot and are never trimmed here.
-			// Their keys already have a route, so they are never dialled again.
+			// Their keys already have a route, so they are dialled only for a waiting caller.
 			ArrayList<AccountKey> ordered=new ArrayList<>(selected);
 			Utils.shuffle(ordered);
 			ordered.sort((a,b) -> Boolean.compare(activity.get(b).explicit,activity.get(a).explicit));
 			for (AccountKey key:ordered) {
 				if (dialling.size()+pendingConnections.size()+identifying>=MAX_CONCURRENT_DIALS) break;
-				if (hasRouteOrAttempt(key)) continue;
+				if (isAwaited(key)?hasOutboundRouteOrAttempt(key):hasRouteOrAttempt(key)) continue;
 				DesiredPeer desired=desiredPeers.get(key);
 				if (desired==null || !desired.isRetryDue(now) || !hasDialTarget(desired)) continue;
 				dialling.put(key,desired);
@@ -2263,6 +2266,12 @@ public class LatticeConnectionManager extends AConnectionManager {
 	private boolean hasRouteOrAttempt(AccountKey key) {
 		return connections.containsKey(key) || upgradedInboundRoutes.containsKey(key)
 			|| pendingConnections.containsKey(key) || dialling.containsKey(key);
+	}
+
+	/** Whether a caller waits for a connection this node opens, which a route the peer opened is not. */
+	private boolean isAwaited(AccountKey key) {
+		CompletableFuture<Convex> waiter=connectionWaiters.get(key);
+		return waiter!=null && !waiter.isDone();
 	}
 
 	/** A route this node opened to the peer, or one it is opening. Lock held. */

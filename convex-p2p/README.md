@@ -497,8 +497,8 @@ Directed point messages and application-requested pulls earn two minutes of acti
 retention; gossip, bootstrap and keepalives do not. Explicit `connect`/`addPeer`
 requests remain preferred until removed and may exceed the targets. Outstanding
 requests are protected from trimming. The targets count only connections this node
-opens: a node that connects in and proves its key is never dialled again and takes
-no slot, so nodes connecting in cannot displace the peers this node chose. Nor do the
+opens: a node that connects in and proves its key takes no slot, and is dialled only if
+you `connect` to it, so nodes connecting in cannot displace the peers this node chose. Nor do the
 targets cap NAT return paths.
 
 Maintenance checks every second, but normal incoming propagation acts as the

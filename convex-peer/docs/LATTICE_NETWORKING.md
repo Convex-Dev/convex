@@ -786,7 +786,8 @@ authenticated point-message routes use these hooks; background bootstrap, broadc
 gossip and PING traffic do not earn priority.
 
 The targets count only routes this node opens. A peer reached only through an
-authenticated inbound route takes no ambient or active slot and is not dialled, so
+authenticated inbound route takes no ambient or active slot and is not dialled unless
+the application connects to it by name, so
 peers that connect in cannot displace the ones this node chose. Inbound physical
 sockets remain owned by their listener/endpoint, so soft targets are not an
 aggregate socket limit.
