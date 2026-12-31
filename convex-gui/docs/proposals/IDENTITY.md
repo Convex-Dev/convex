@@ -59,7 +59,11 @@ to the desktop.
 9. **One display, one picker, one field.** No window formats, chooses or parses
    an identity itself.
 10. **Using a key never changes the key ring.** A view takes a key for one use
-    and gets no more of the secret than the use needs.
+    and gets no more of the secret than the use needs. The use lasts until the
+    user picks someone else in that view or closes it, and the view shows
+    whether it can sign. Locking the key in the key ring afterwards does not
+    end it. A view that signs for anything other than the user's own actions in
+    it does so only when the user has turned that on.
 
 ## Anatomy
 
@@ -155,6 +159,7 @@ over HTTPS when the user asks. `did:convex` is resolved locally, from the
   remains possible.
 - **Drives.** The DLFS browser shows the drives of the owner the user picks
   from their keys, and signs changes with that key. It makes no key of its own.
+  With no owner picked it shows every owner's drives in the store, read-only.
 - **Entering someone.** One field accepts a DID. It rejects a DID URL, which
   names a resource of an identity and not the identity. Adding an identity one
   of the user's keys hosts needs no typed DID: the user picks the key and types
@@ -171,6 +176,10 @@ over HTTPS when the user asks. `did:convex` is resolved locally, from the
   record its network, as the hash of that network's genesis state, and show
   only in windows on it. An address book entry is keyed by the DID alone, so
   the same account number on two networks cannot both be named.
+- **Writing through WebDAV.** The DLFS browser's WebDAV server passes changes
+  from other programs on the computer to the drives shown, signed with the
+  owner's key while the browser holds it. By principle 10 that should be
+  something the user turns on in the browser; today it is always on.
 - **Drive owners other than keys.** `DLFSRegion` can verify an owner that is a
   DID with a rule the application supplies. The browser could then accept
   hosted identities as owners, with the same binding in its picker and its
