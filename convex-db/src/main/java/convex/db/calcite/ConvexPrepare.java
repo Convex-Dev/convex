@@ -34,12 +34,18 @@ import org.apache.calcite.runtime.Bindable;
 import org.apache.calcite.runtime.CalciteContextException;
 import org.apache.calcite.runtime.Resources;
 import org.apache.calcite.sql.SqlCall;
+import org.apache.calcite.sql.SqlFunctionCategory;
+import org.apache.calcite.sql.SqlIdentifier;
 import org.apache.calcite.sql.SqlInsert;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlNode;
+import org.apache.calcite.sql.SqlOperator;
 import org.apache.calcite.sql.SqlOperatorTable;
+import org.apache.calcite.sql.SqlSyntax;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.util.SqlOperatorTables;
+import org.apache.calcite.sql.validate.SqlNameMatcher;
+import org.apache.calcite.sql.validate.SqlUserDefinedFunction;
 import org.apache.calcite.sql.validate.SqlValidator;
 import org.apache.calcite.sql.validate.SqlValidatorException;
 import org.apache.calcite.sql.validate.SqlValidatorScope;
@@ -255,7 +261,7 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 			CalciteConnectionConfig config = prepareContext.config();
 			var reader = PathReader.forContext((CalciteCatalogReader) catalogReader, prepareContext);
 			SqlOperatorTable opTab0 = config.fun(SqlOperatorTable.class, SqlStdOperatorTable.instance());
-			SqlOperatorTable opTab = SqlOperatorTables.chain(List.of(opTab0, reader));
+			SqlOperatorTable opTab = SqlOperatorTables.chain(List.of(opTab0, new CatalogOperators(reader)));
 			JavaTypeFactory typeFactory = prepareContext.getTypeFactory();
 			SqlValidator.Config validatorConfig = transform.apply(SqlValidator.Config.DEFAULT
 					.withLenientOperatorLookup(config.lenientOperatorLookup())
@@ -264,6 +270,32 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 					.withIdentifierExpansion(true));
 			return new ConvexSqlValidator(opTab, reader,
 					typeFactory, validatorConfig);
+		}
+	}
+
+	/** Calcite's catalogue reader assumes scalar functions depend only on their SQL arguments. */
+	private record CatalogOperators(SqlOperatorTable reader) implements SqlOperatorTable {
+		@Override public void lookupOperatorOverloads(SqlIdentifier name, SqlFunctionCategory category,
+				SqlSyntax syntax, List<SqlOperator> operators, SqlNameMatcher matcher) {
+			int start = operators.size();
+			reader.lookupOperatorOverloads(name, category, syntax, operators, matcher);
+			for (int i = start; i < operators.size(); i++) {
+				operators.set(i, runtime(operators.get(i)));
+			}
+		}
+
+		@Override public List<SqlOperator> getOperatorList() {
+			return reader.getOperatorList().stream().map(CatalogOperators::runtime).toList();
+		}
+
+		private static SqlOperator runtime(SqlOperator operator) {
+			if (!(operator instanceof SqlUserDefinedFunction udf)
+					|| !(udf.getFunction() instanceof CatalogSchema.ContextFunction)) return operator;
+			return new SqlUserDefinedFunction(udf.getNameAsId(), udf.getKind(), udf.getReturnTypeInference(),
+					udf.getOperandTypeInference(), udf.getOperandTypeChecker(), udf.getFunction(), udf.getSyntax()) {
+				@Override public boolean isDynamicFunction() { return true; }
+				@Override public boolean isDeterministic() { return false; }
+			};
 		}
 	}
 

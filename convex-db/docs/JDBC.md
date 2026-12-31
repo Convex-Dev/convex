@@ -264,8 +264,12 @@ the current transaction and each provider's `forQuery()` contract.
 Use `projection(MyDescription.class, MyDescription::new)` to share an
 immutable derived description across views in one SELECT. A scalar
 function registered with `function(...)` receives the current Calcite
-`DataContext` as its first Java argument. Use `CatalogMetadata.of(context)`
-to access that same description. No catalogue entries are persisted.
+`DataContext` as its first Java argument. Calcite evaluates these functions
+at execution time, even with no SQL arguments or only constant arguments.
+Reusing a prepared statement can therefore return a different value on
+each execution. A function may run more than once per statement. Use
+`CatalogMetadata.of(context)` to access that same description. No catalogue
+entries are persisted.
 
 For custom application tables, the optional fifth argument of
 `SchemaCatalog.Mount` is a `TableFactory`. Construct the `ConvexTable`

@@ -88,6 +88,9 @@ public abstract class CatalogSchema extends AbstractSchema {
 	@Override protected Multimap<String, Function> getFunctionMultimap() { return functions; }
 	@Override public boolean isMutable() { return false; }
 
+	/** The executing context is an implicit input, even for a call with no SQL arguments. */
+	interface ContextFunction extends ScalarFunction, ImplementableFunction {}
+
 	/** A strict scalar function backed by a public static method taking the executing DataContext first. */
 	protected final void function(String sql, Class<?> owner, String method, Class<?>... types) {
 		var params = ReflectiveFunctionBase.builder();
@@ -97,7 +100,7 @@ public abstract class CatalogSchema extends AbstractSchema {
 		System.arraycopy(types, 0, signature, 1, types.length);
 		try {
 			var target = owner.getMethod(method, signature);
-			class ContextFunction implements ScalarFunction, ImplementableFunction {
+			functions.put(name(sql), new ContextFunction() {
 				@Override public List<FunctionParameter> getParameters() { return params.build(); }
 				@Override public RelDataType getReturnType(RelDataTypeFactory factory) {
 					return factory.createJavaType(target.getReturnType());
@@ -110,8 +113,7 @@ public abstract class CatalogSchema extends AbstractSchema {
 						return Expressions.call(target, arguments);
 					}, NullPolicy.STRICT, false);
 				}
-			}
-			functions.put(name(sql), new ContextFunction());
+			});
 		} catch (NoSuchMethodException e) {
 			throw new IllegalArgumentException(e);
 		}
