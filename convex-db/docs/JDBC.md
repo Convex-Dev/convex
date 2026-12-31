@@ -273,6 +273,10 @@ against the supplied schema and stored table name. This allows a provider
 to expose Calcite metadata such as an `InitializerExpressionFactory` for
 generated columns. Return the factory on snapshot and fork mounts too.
 Include changes to generated-column semantics in the logical binding.
+For `INSERT INTO t VALUES (?, ...)` without a column list, JDBC parameters
+follow the insertable columns in table order. Omit generated columns from
+each row. Calcite uses the factory's column strategies to infer parameter
+types and rejects attempts to supply generated values directly.
 The factory grants no additional writes or DDL.
 
 ### Schema search paths

@@ -21,16 +21,20 @@ import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptCluster;
 import org.apache.calcite.plan.RelOptCostFactory;
 import org.apache.calcite.plan.RelOptPlanner;
+import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.prepare.CalciteCatalogReader;
 import org.apache.calcite.prepare.CalcitePrepareImpl;
 import org.apache.calcite.prepare.CalciteSqlValidator;
 import org.apache.calcite.prepare.Prepare;
 import org.apache.calcite.rel.RelRoot;
+import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.runtime.Bindable;
 import org.apache.calcite.runtime.CalciteContextException;
 import org.apache.calcite.runtime.Resources;
+import org.apache.calcite.sql.SqlCall;
+import org.apache.calcite.sql.SqlInsert;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlOperatorTable;
@@ -38,6 +42,7 @@ import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.util.SqlOperatorTables;
 import org.apache.calcite.sql.validate.SqlValidator;
 import org.apache.calcite.sql.validate.SqlValidatorException;
+import org.apache.calcite.sql.validate.SqlValidatorScope;
 import org.apache.calcite.sql2rel.SqlRexConvertletTable;
 import org.apache.calcite.tools.Program;
 import org.apache.calcite.tools.Programs;
@@ -269,6 +274,28 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 				JavaTypeFactory typeFactory,
 				SqlValidator.Config config) {
 			super(opTab, catalogReader, typeFactory, config);
+		}
+
+		@Override
+		protected void validateValues(SqlCall values, RelDataType target, SqlValidatorScope scope) {
+			super.validateValues(values, valuesTarget(values, target), scope);
+		}
+
+		// Calcite 1.42 skips parameter inference on a width mismatch. Its later
+		// INSERT checks accept the width excluding generated columns. Use the
+		// same fields here, leaving the actual INSERT target and checks intact.
+		private RelDataType valuesTarget(SqlCall values, RelDataType target) {
+			if (!target.isStruct() || values.operandCount() == 0 || !(values.operand(0) instanceof SqlCall row)
+					|| row.operandCount() >= target.getFieldCount()) return target;
+			var namespace = getNamespace(values);
+			if (namespace == null || !(namespace.getEnclosingNode() instanceof SqlInsert insert)
+					|| insert.getSource() != values || insert.getTargetColumnList() != null) return target;
+
+			var table = getNamespace(insert).getTable().unwrapOrThrow(RelOptTable.class);
+			var strategies = table.getColumnStrategies();
+			var fields = target.getFieldList().stream()
+					.filter(field -> strategies.get(field.getIndex()).canInsertInto()).toList();
+			return fields.size() == row.operandCount() ? typeFactory.createStructType(fields) : target;
 		}
 
 		@Override

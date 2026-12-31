@@ -58,7 +58,11 @@ class DatabaseWriterTest {
 		Items() { this(Cursors.root(Vectors.empty())); }
 		Items(AForkableCursor<AVector<AVector<ACell>>> cursor) { super(cursor); }
 		boolean isReadOnly() { return storage().isReadOnly(); }
-		@Override public Items rebind(AForkableCursor<AVector<AVector<ACell>>> cursor) { return new Items(cursor); }
+		@Override public Items rebind(AForkableCursor<AVector<AVector<ACell>>> cursor) {
+			var rebound = new Items(cursor);
+			rebound.definition = definition;
+			return rebound;
+		}
 		@Override public String[] getTableNames() { return new String[] {"ITEMS"}; }
 		@Override public TableView getTableView(String name) {
 			if (!"ITEMS".equals(name)) return null;
@@ -150,6 +154,10 @@ class DatabaseWriterTest {
 						: super.newColumnDefaultValue(table, column, context);
 			}
 		};
+		return withInitializer(initializer);
+	}
+
+	private static SchemaCatalog.TableFactory withInitializer(InitializerExpressionFactory initializer) {
 		return (schema, name) -> new ConvexTable(schema, name) {
 			@Override public <T> T unwrap(Class<T> type) {
 				return type == InitializerExpressionFactory.class ? type.cast(initializer) : super.unwrap(type);
@@ -157,24 +165,87 @@ class DatabaseWriterTest {
 		};
 	}
 
-	@Test void catalogueRetainsProviderMetadataAcrossForksAndSnapshots() throws Exception {
-		record App(Items items) implements SchemaCatalog {
-			@Override public Set<String> schemaNames() { return Set.of("APP"); }
-			@Override public Mount mount(String name) {
-				return "APP".equals(name) ? new Mount(items, items, null, null, generatedLabel()) : null;
-			}
-			@Override public boolean isReadOnly() { return items.isReadOnly(); }
-			@Override public App snapshot() { return new App((Items) items.snapshot()); }
-			@Override public App fork() { return new App((Items) items.fork()); }
-			@Override public ACell sync() { return items.sync(); }
-			@Override public long statement(Statement action) throws SQLException {
-				App draft = fork();
-				long count = action.apply(draft);
-				draft.sync();
-				return count;
-			}
+	private record App(Items items, SchemaCatalog.TableFactory factory) implements SchemaCatalog {
+		@Override public Set<String> schemaNames() { return Set.of("APP"); }
+		@Override public Mount mount(String name) {
+			return "APP".equals(name) ? new Mount(items, items, null, null, factory) : null;
 		}
-		var app = new App(new Items());
+		@Override public boolean isReadOnly() { return items.isReadOnly(); }
+		@Override public App snapshot() { return new App((Items) items.snapshot(), factory); }
+		@Override public App fork() { return new App((Items) items.fork(), factory); }
+		@Override public ACell sync() { return items.sync(); }
+		@Override public long statement(Statement action) throws SQLException {
+			App draft = fork();
+			long count = action.apply(draft);
+			draft.sync();
+			return count;
+		}
+	}
+
+	@Test void preparedValuesInferOnlyInsertableColumns() throws Exception {
+		var items = new Items();
+		items.definition = new TableView.Binding() {
+			@Override public String[] columnNames() { return new String[]{"ID", "NM", "N", "OWNERID"}; }
+			@Override public ConvexColumnType[] columnTypes() {
+				var integer = ConvexColumnType.of(ConvexType.INTEGER);
+				return new ConvexColumnType[]{integer, ConvexColumnType.varchar(40), integer, integer};
+			}
+			@Override public List<Integer> primaryKey() { return List.of(0); }
+		};
+		var app = new App(items, withInitializer(new NullInitializerExpressionFactory() {
+			@Override public ColumnStrategy generationStrategy(RelOptTable table, int column) {
+				return column == 3 ? ColumnStrategy.STORED : super.generationStrategy(table, column);
+			}
+		}));
+		try (var c = ConvexDriver.connect("APP", app);
+				var insert = c.prepareStatement("INSERT INTO items VALUES (?, ?, ?)")) {
+			var parameters = insert.getParameterMetaData();
+			assertEquals(3, parameters.getParameterCount());
+			assertEquals(java.sql.Types.BIGINT, parameters.getParameterType(1));
+			assertEquals(java.sql.Types.VARCHAR, parameters.getParameterType(2));
+			assertEquals(java.sql.Types.BIGINT, parameters.getParameterType(3));
+			insert.setLong(1, 1);
+			insert.setString(2, "one");
+			insert.setLong(3, 42);
+			assertEquals(1, insert.executeUpdate());
+			assertEquals(Vectors.of(1, "one", 42, null), items.value().get(0));
+			try (var explicit = c.prepareStatement("INSERT INTO items (nm, id, n) VALUES (?, ?, ?)")) {
+				explicit.setString(1, "two");
+				explicit.setLong(2, 2);
+				explicit.setNull(3, java.sql.Types.BIGINT);
+				assertEquals(1, explicit.executeUpdate());
+				assertEquals(Vectors.of(2, "two", null, null), items.value().get(1));
+			}
+			assertThrows(SQLException.class, () -> c.prepareStatement("INSERT INTO items VALUES (?, ?, ?, ?)"));
+			assertThrows(SQLException.class, () -> c.prepareStatement("INSERT INTO items VALUES (?, ?)"));
+			assertEquals(2, items.value().count());
+		}
+	}
+
+	@Test void preparedRowsSkipAnInteriorGeneratedColumn() throws Exception {
+		var app = new App(new Items(), withInitializer(new NullInitializerExpressionFactory() {
+			@Override public ColumnStrategy generationStrategy(RelOptTable table, int column) {
+				return column == 1 ? ColumnStrategy.STORED : super.generationStrategy(table, column);
+			}
+			@Override public RexNode newColumnDefaultValue(RelOptTable table, int column, InitializerContext context) {
+				return column == 1 ? context.getRexBuilder().makeBigintLiteral(java.math.BigDecimal.ONE)
+						: super.newColumnDefaultValue(table, column, context);
+			}
+		}));
+		try (var c = ConvexDriver.connect("APP", app);
+				var insert = c.prepareStatement("INSERT INTO items VALUES (?, ?), (?, ?)")) {
+			insert.setLong(1, 10);
+			insert.setString(2, "a");
+			insert.setLong(3, 20);
+			insert.setString(4, "b");
+			assertEquals(2, insert.executeUpdate());
+			assertEquals(Vectors.of(10, 1, "a"), app.items().value().get(0));
+			assertEquals(Vectors.of(20, 1, "b"), app.items().value().get(1));
+		}
+	}
+
+	@Test void catalogueRetainsProviderMetadataAcrossForksAndSnapshots() throws Exception {
+		var app = new App(new Items(), generatedLabel());
 		try (var c = ConvexDriver.connect("APP", app); var s = c.createStatement()) {
 			c.setAutoCommit(false);
 			assertEquals(1, s.executeUpdate("INSERT INTO items VALUES (1,2)"));
