@@ -214,7 +214,8 @@ grants to design; an allowed node's entry has room to say which it holds.
 | Allowed nodes | Nodes the user lets connect in | Persistent, in the node's `:local` record | Desktop user | `P2PNode.allow`, an `AccessList` beside the blocklist |
 | Blocked nodes | Nodes and addresses always refused | Persistent, in the node's `:local` record | Desktop user | `P2PNode.block`, `Blocklist` |
 | Requests | Proved nodes that were refused | Node run | Desktop node | `P2PNode.requests`, `ConnectionRequests` |
-| Network view | Shows this node, its connections, the lists and requests | View | Window | To add, from Social's network tab |
+| User's choices | Applies listening and who is let in to the running node, and keeps them for the next start | Persistent, in the node's settings file | Desktop user | `NodeAccess`, `NodeSettings` |
+| Network view | Shows this node and one row for each node asking, connected, allowed or blocked | View | Window | `NetworkPanel` |
 
 ## Open questions
 
