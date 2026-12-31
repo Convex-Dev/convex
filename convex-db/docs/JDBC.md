@@ -362,6 +362,15 @@ Rollback and close discard pending changes. If both the catalogue draft
 and its parent changed, commit can fail with `40001`. Roll back and retry
 the whole decision against the fresh snapshot.
 
+### Local indexes on standard tables
+
+Use [LocalIndexes](LATTICE-DB-ARCHITECTURE.md#local-indexes-on-replicated-tables)
+to configure secondary indexes in the application, then pass the resulting
+`SQLDatabase` binding to `ConvexDriver.connect`. Calcite can use them for
+equality, range and ordered queries, including on a read-only replica.
+Administration stays with the application. Standard tables do not grant SQL
+`CREATE INDEX` or `DROP INDEX` through this API.
+
 ### Index DDL on custom schemas
 
 Grant [IndexDdl](../src/main/java/convex/db/calcite/IndexDdl.java) separately

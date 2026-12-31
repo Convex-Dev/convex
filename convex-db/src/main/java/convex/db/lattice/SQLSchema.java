@@ -60,6 +60,7 @@ import convex.lattice.fs.DLFSView;
 public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AString, AVector<ACell>>> implements DatabaseView.Differentiable<SQLSchema> {
 
 	private final Supplier<CVMLong> clock;
+	private final LocalIndexes local;
 
 	/** Binds a table store to its cursor, stamping writes with the runtime clock. */
 	public SQLSchema(AForkableCursor<Index<AString, AVector<ACell>>> cursor) {
@@ -73,7 +74,12 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 	 * @param clock Clock that stamps writes to this store and its tables
 	 */
 	public SQLSchema(AForkableCursor<Index<AString, AVector<ACell>>> cursor, Supplier<CVMLong> clock) {
+		this(cursor, clock, null);
+	}
+
+	SQLSchema(AForkableCursor<Index<AString, AVector<ACell>>> cursor, Supplier<CVMLong> clock, LocalIndexes local) {
 		super(cursor);
+		this.local = local;
 		this.clock = Objects.requireNonNull(clock, "Clock must not be null");
 	}
 
@@ -145,7 +151,8 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 	@Override
 	public TableView getTableView(String name) {
 		AString key = Strings.create(name);
-		return table(key).view(key);
+		var state = table(key).getState();
+		return local == null ? SQLTable.view(key, state) : local.view(key, state);
 	}
 
 	/** Compare stored tables, exposing only versions visible in the catalogue. */

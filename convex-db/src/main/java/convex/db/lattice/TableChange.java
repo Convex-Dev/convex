@@ -55,7 +55,7 @@ public record TableChange(String name, TableView before, TableView after) {
 		old.values().forEach(row -> visitor.accept(row, null));
 	}
 
-	private static ACell key(AVector<ACell> row, List<Integer> columns) {
+	static ACell key(AVector<ACell> row, List<Integer> columns) {
 		if (columns.size() == 1) return row.get(columns.getFirst());
 		var values = new ACell[columns.size()];
 		for (int i = 0; i < values.length; i++) values[i] = row.get(columns.get(i));

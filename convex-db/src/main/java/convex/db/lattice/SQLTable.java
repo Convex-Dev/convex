@@ -236,18 +236,14 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 	}
 
 	@SuppressWarnings("unchecked")
-	private static Binding binding(AVector<ACell> state) {
+	static Binding binding(AVector<ACell> state) {
 		if (!isLiveState(state)) return null;
 		return new Binding((AVector<AVector<ACell>>) state.get(POS_SCHEMA), getVersion(state));
 	}
 
 	/** Capture the definition and rows together, even if the live cursor changes during a scan. */
-	TableView view(AString name) {
-		return view(name, cursor().getOrDefault(null));
-	}
-
 	@SuppressWarnings("unchecked")
-	static TableView view(AString name, AVector<ACell> state) {
+	static TableView.Keyed view(AString name, AVector<ACell> state) {
 		Binding binding = binding(state);
 		if (binding == null) return null;
 		SQLSchema.checkVersion(name, binding.version());
@@ -294,6 +290,7 @@ public class SQLTable extends ALatticeComponent<AVector<ACell>> {
 		@Override public long getRowCount() { return count; }
 
 		@Override public boolean tryVisitDifferences(TableView after, BiConsumer<AVector<ACell>, AVector<ACell>> visitor) {
+			if (after instanceof IndexedTableView indexed) after = indexed.source();
 			if (!(after instanceof ReadView other) || !definition.equals(other.definition)) return false;
 			var types = definition.columnTypes();
 			var left = rows == null ? Index.<ABlob, AVector<ACell>>none() : rows;

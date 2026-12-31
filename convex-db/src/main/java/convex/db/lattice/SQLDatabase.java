@@ -97,6 +97,7 @@ public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, AC
 	private final BinaryOperator<Index<Keyword, ACell>> policy;
 	private final Supplier<CVMLong> clock;
 	private final boolean readOnly;
+	private final LocalIndexes local;
 
 	/**
 	 * Binds a database to its cursor. Construction reads and writes nothing.
@@ -112,14 +113,15 @@ public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, AC
 	protected SQLDatabase(AForkableCursor<Index<Keyword, ACell>> cursor, AString dbName, AKeyPair keyPair,
 			ACell ownerKey, BiPredicate<ACell, AccountKey> ownerVerifier,
 			BinaryOperator<Index<Keyword, ACell>> policy, Supplier<CVMLong> clock) {
-		this(cursor,dbName,keyPair,ownerKey,ownerVerifier,policy,clock,false);
+		this(cursor,dbName,keyPair,ownerKey,ownerVerifier,policy,clock,false,null);
 	}
 
 	private SQLDatabase(AForkableCursor<Index<Keyword, ACell>> cursor, AString dbName, AKeyPair keyPair,
 			ACell ownerKey, BiPredicate<ACell, AccountKey> ownerVerifier,
-			BinaryOperator<Index<Keyword, ACell>> policy, Supplier<CVMLong> clock, boolean readOnly) {
+			BinaryOperator<Index<Keyword, ACell>> policy, Supplier<CVMLong> clock, boolean readOnly, LocalIndexes local) {
 		super(readOnly ? cursor.readOnly() : cursor);
 		this.readOnly = readOnly;
+		this.local = local;
 		this.dbName = dbName;
 		this.keyPair = readOnly ? null : keyPair;
 		this.ownerKey = ownerKey;
@@ -232,6 +234,17 @@ public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, AC
 		return new SQLDatabase(cursor, name, null, null, null, policy, clock);
 	}
 
+	/**
+	 * Attach a node-local index cache to this live binding. Snapshots and forks
+	 * inherit its access paths. Only current, committed rows can refresh the cache.
+	 * This grants no SQL DDL rights and leaves the database value unchanged.
+	 */
+	public SQLDatabase withLocalIndexes(LocalIndexes indexes) {
+		AForkableCursor<Index<AString, AVector<ACell>>> tables = entry(ConvexDB.KEY_TABLES);
+		var live = new SQLSchema(tables.readOnly(), clock);
+		return new SQLDatabase(storage, dbName, keyPair, ownerKey, ownerVerifier, policy, clock, readOnly, indexes.bind(live));
+	}
+
 	/** Capture the current database value in one read, without signing or publication authority. */
 	@Override
 	public SQLDatabase snapshot() {
@@ -302,7 +315,7 @@ public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, AC
 	 */
 	@Override
 	public SQLDatabase rebind(AForkableCursor<Index<Keyword, ACell>> cursor) {
-		return new SQLDatabase(cursor,dbName,keyPair,ownerKey,ownerVerifier,policy,clock,readOnly);
+		return new SQLDatabase(cursor,dbName,keyPair,ownerKey,ownerVerifier,policy,clock,readOnly,local);
 	}
 
 	/**
@@ -313,7 +326,7 @@ public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, AC
 	 * @return Read-only database, or this binding if already read-only
 	 */
 	public SQLDatabase readOnly() {
-		return readOnly ? this : new SQLDatabase(storage,dbName,null,ownerKey,ownerVerifier,policy,clock,true);
+		return readOnly ? this : new SQLDatabase(storage,dbName,null,ownerKey,ownerVerifier,policy,clock,true,local);
 	}
 
 	/** Returns whether this binding permanently refuses writes. */
@@ -349,7 +362,7 @@ public class SQLDatabase extends AMapComponent<Keyword, ACell, Index<Keyword, AC
 	 * @return SQLSchema instance for this database's {@code :tables} section, with its clock
 	 */
 	public SQLSchema tables() {
-		return new SQLSchema(entry(ConvexDB.KEY_TABLES), clock);
+		return new SQLSchema(entry(ConvexDB.KEY_TABLES), clock, local);
 	}
 
 	/**

@@ -462,6 +462,44 @@ must supply their own admission and reconciliation policies.
 `db.persist(host::persist)` stores the working cells independently of
 publication. Checkpoint the enclosing host to retain its published root.
 
+## Local indexes on replicated tables
+
+An application can give a [CAD 039](https://docs.convex.world/docs/cad/convex_sql)
+`SQLDatabase` its own secondary indexes. Each replica chooses its own definitions.
+The database value, signature and merge policy stay unchanged.
+
+For a live database `db` with a typed table `ITEMS(ID, LABEL, PRICE)`, the
+following builds an index on label ascending and price descending. Ordinals
+start at zero. Use the stored spelling of the table name.
+
+```java
+var local = new LocalIndexes(new Root<>());
+var replica = db.readOnly().withLocalIndexes(local);
+local.createIndex(replica.tables(), "ITEMS", "BY_LABEL_PRICE",
+        List.of(new BTreeTable.Order(1, false), new BTreeTable.Order(2, true)));
+try (var connection = ConvexDriver.connect(replica)) {
+    // SELECT queries can use the index. SQL writes and DDL remain disabled.
+}
+local.dropIndex("ITEMS", "BY_LABEL_PRICE");
+```
+
+Attach the cache to a live binding before taking snapshots or forks. Native
+readers use `replica.tables().getTableView("ITEMS")` through `TableView.Indexed`
+and `TableView.Scannable`. The first secondary lookup after a change refreshes
+the table's indexes together. Primary lookups and plain scans need no refresh.
+An application can also create a local index on column zero for SQL ordering
+of signed keys. All local indexes allow duplicates, since independent writes
+can introduce equal values during a merge.
+
+Give each database its own writable cursor outside the replicated tree. The
+application can persist this local value separately and reopen it with
+`new LocalIndexes(cursor)`. Only reuse trusted state. It retains the last
+indexed rows, including values subsequently deleted. Drop the last index to
+release that table's reference or discard the entire cache and recreate the
+definitions. Names are scoped to a table. A definition follows the table
+name and compatible binding across recreation. An incompatible binding
+ignores old definitions until the application drops or replaces them.
+
 ## Experimental B-tree table
 
 ### Native batches
