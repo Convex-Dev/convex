@@ -141,14 +141,21 @@ local.
 | Seeds, contacts, blocked and allowed nodes, joined rooms | `:local`, under `:p2p` | No | In place |
 | Requests to connect | Memory | No | In place |
 
-The desktop's node holds the standard lattice regions as well as the P2P
-module's own, so that the desktop can work with them and test them. Holding a
-region does not replicate it: a region beyond the P2P module's own goes
-nowhere unless the node is told to replicate it. Two things are needed from
-the P2P module before the desktop can add a region: its node service has to
-accept the regions to hold, and a held region must not be replicated by
-default. Today the service fixes its regions, and a node publishes and merges
-every region it holds except `:local`.
+The desktop is one configuration of the platform's node, not the only one.
+Each choice below is a setting of the underlying modules, which keep the
+alternatives for other applications. Where the desktop wants something a
+module does not offer, the module gains the option; nothing is removed from a
+module because the desktop does not use it.
+
+| Setting | The desktop's choice | Offered today |
+|---------|----------------------|---------------|
+| Regions the node holds | The P2P module's own and the standard regions, `:fs` first, to work with and test them | No: the node service fixes its regions |
+| Replicating a held region | Not unless the user turns it on | No: a node publishes and merges every region it holds except `:local` |
+| Store other nodes are served from | The node's own | No: the node service always uses a separate one |
+| Listening | Off; this computer only when on | Yes, `port` and `bind` |
+| Who may connect in | Nodes the user allows | Yes, `inbound` |
+| Signing keys accepted for an identity | Direct keys and hosted identities | Yes, the node's authoriser |
+| Store and node key | Kept in the user's `.convex/p2p` folder | Yes, `store` and `keypair` |
 
 The address book moves
 to another node as a private replica, with
