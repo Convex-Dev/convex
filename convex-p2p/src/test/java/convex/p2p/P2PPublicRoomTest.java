@@ -236,7 +236,7 @@ class P2PPublicRoomTest {
 		assertThrows(IllegalArgumentException.class,() -> P2PService.open(settings.dissoc(P2PNode.KEYPAIR)));
 	}
 
-	/** What a node receives is in its own store, not only in the temporary one it serves others from. */
+	/** What a node receives is in its store when it opens again. */
 	@Test void aServiceKeepsWhatItReceived() throws Exception {
 		File file;
 		try (var store=EtchStore.createTemp("p2p-service")) { file=store.getFile(); }
