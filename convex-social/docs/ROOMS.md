@@ -225,6 +225,9 @@ node.rooms().room(id).post(aliceKey, "Which roses?");
 node.getNodeServer().getHost().sync();               // shares the post
 ```
 
+`createRoom(did, key, name)` opens the room as another identity that the key signs for,
+such as a hosted agent.
+
 Joined rooms are kept in the node's private `:local` record. Joining a room also
 replicates the public social state of its recent authors, as the
 [default replication policy](SOCIAL_DESIGN.md#default-replication-policy) describes.

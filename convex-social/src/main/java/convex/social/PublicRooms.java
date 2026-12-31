@@ -3,11 +3,13 @@ package convex.social;
 import java.util.Objects;
 import java.util.function.Supplier;
 
+import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.AString;
 import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
@@ -66,7 +68,20 @@ public final class PublicRooms extends AMapComponent<Blob,AHashMap<Keyword,ACell
 
 	/** Creates a room, opened and signed by its creator, who has no special rights in it. */
 	public Room create(AKeyPair creator,String name) {
-		var rule=rule(RoomLattice.createGenesis(creator,name,null,null,null,now()),authority);
+		return create(DID.forKey(creator.getAccountKey()),creator,name);
+	}
+
+	/**
+	 * Creates a room as an identity that a key signs for, as {@link #create(AKeyPair, String)} does.
+	 *
+	 * @param creator DID named as the room's creator
+	 * @param signer key signing for that DID
+	 * @param name name of the room
+	 * @return the new room
+	 * @throws IllegalArgumentException if this collection's authority does not accept the key for the DID
+	 */
+	public Room create(AString creator,AKeyPair signer,String name) {
+		var rule=rule(RoomLattice.createGenesis(signer,name,Objects.requireNonNull(creator),null,null,now()),authority);
 		var room=open(rule);
 		room.initialise();
 		return room;

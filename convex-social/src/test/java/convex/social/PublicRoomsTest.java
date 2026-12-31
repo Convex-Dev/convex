@@ -52,6 +52,20 @@ class PublicRoomsTest {
 		assertEquals(question,room.get(answer).replyTo());
 	}
 
+	@Test void aRoomNamesTheIdentityThatOpenedItNotTheKeyThatSigned() {
+		var here=replica();
+		var agent=DID.forKey(alice.getAccountKey()).append(":g:scout");
+		var room=here.create(agent,alice,"Pruning");
+		assertEquals(agent,room.creatorDID());
+		var there=replica();
+		there.merge(here.value());
+		assertEquals(agent,there.room(room.roomID()).creatorDID());
+		var before=here.value();
+		assertThrows(IllegalArgumentException.class,() -> here.create(agent,bob,"Pruning"));
+		assertThrows(NullPointerException.class,() -> here.create(null,alice,"Pruning"));
+		assertEquals(before,here.value());
+	}
+
 	@Test void aRoomIsAcceptedOnlyUnderTheIDItsOpeningEventProves() {
 		var source=replica();
 		var first=source.create(alice,"One");

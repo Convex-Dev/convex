@@ -512,7 +512,23 @@ public class P2PNode implements Closeable {
 	 * @return the new room
 	 */
 	public Room createRoom(AKeyPair creator,String name) {
-		Room room=rooms().create(creator,name);
+		return shared(rooms().create(creator,name));
+	}
+
+	/**
+	 * Creates a public room as an identity that a key signs for, as {@link #createRoom(AKeyPair, String)} does.
+	 *
+	 * @param creator DID named as the room's creator
+	 * @param signer key signing for that DID
+	 * @param name name of the room
+	 * @return the new room
+	 * @throws IllegalArgumentException if this node does not accept the key for the DID
+	 */
+	public Room createRoom(AString creator,AKeyPair signer,String name) {
+		return shared(rooms().create(creator,signer,name));
+	}
+
+	private Room shared(Room room) {
 		joinRoom(room.roomID());
 		return room;
 	}
