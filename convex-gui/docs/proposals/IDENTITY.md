@@ -121,8 +121,34 @@ the node's store. What the user keeps for themselves on the node lives in its
 protection, so `:local` is for convenience data such as names, not for
 secrets.
 
-The address book and the user's drives live in the shared node's `:local`
-slot, so they are kept with that node's key and store. The address book moves
+Where a thing sits decides whether it is shared. A component is the same
+wherever its cursor sits
+([data and merge boundaries](../../../convex-core/docs/LATTICE_APPLICATIONS.md#data-and-merge-boundaries)):
+in a published region the node replicates it, and in the node's `:local`
+record the same store keeps it and the node neither publishes nor replicates
+it. So the desktop needs one store, and no second node or copy for what stays
+local.
+
+| What | Where it sits | Shared with other nodes | Today |
+|------|---------------|-------------------------|-------|
+| Keys | Key ring files; the node key in the node's settings file | Never | In place |
+| Node records and identities | `:p2p`, `:id` | Yes | In place |
+| Profiles, feeds, follows | `:social` | Yes: those the node wants, from who the user follows | In place |
+| Public rooms | `:app`, public rooms | Yes: the rooms the user joined | In place |
+| Shared drives | `:fs`, each owner's signed drives | Yes: the user's own, and others' the user chooses to carry | The region and its components exist; the desktop's node does not have the region, and a node has no rule yet for whose drives it carries |
+| Local drives | `:local`, under `:drives` | No | In place, the same `DLFSRegion` component |
+| Address book | `:local`, under `:address-book` | No | In place |
+| Seeds, contacts, blocked and allowed nodes, joined rooms | `:local`, under `:p2p` | No | In place |
+| Requests to connect | Memory | No | In place |
+
+A drive is local or shared by which of the two places holds it. Sharing a
+drive moves it into `:fs`, signed by the same owner, and making it local moves
+it back; nodes that already hold a copy keep it. For a region to be on the
+node, the node needs a rule for what it carries of other people's data in
+that region, as follows and joined rooms give `:social` and public rooms.
+Without one the node would keep whatever any connected node sent.
+
+The address book moves
 to another node as a private replica, with
 `AddressBook.mergeReplica`. When the shared node cannot start, for example
 because another copy of the desktop holds its store, there are no local names
