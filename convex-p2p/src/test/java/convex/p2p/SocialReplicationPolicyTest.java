@@ -2,6 +2,7 @@ package convex.p2p;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -21,10 +22,86 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.lattice.LatticeHost;
+import convex.lattice.cursor.Root;
 import convex.social.PublicRooms;
 import convex.social.Social;
+import convex.social.SocialLattice;
 
 class SocialReplicationPolicyTest {
+
+	@Test void directoryAndIdentityCoexistWithIndependentSocialVersions() {
+		var venue=AKeyPair.createSeeded(7819);
+		var node=AKeyPair.createSeeded(7820);
+		var principal=DID.forKey(venue.getAccountKey());
+		var agent=principal.append(":u:alice:g:scout");
+		var identity=P2PLattice.createIdentity(Strings.create("Venue"),Vectors.of(node.getAccountKey()),null,500);
+		var info=P2PLattice.createNodeInfo(Vectors.empty(),Strings.create("Node"),Strings.create("test"),null,600);
+		var directory=Index.<Keyword,ACell>of(Keywords.ID,P2PLattice.createSignedIdentity(venue,identity),
+			Keywords.P2P,Index.of(Keywords.NODES,P2PLattice.createSignedEntry(node,info)));
+
+		// Each publisher starts from the same complete graph and changes just one section.
+		var base=Social.create((did,value) -> venue.signData(value),() -> CVMLong.create(100));
+		base.user(agent).profile().setName("Original");
+		base.user(agent).feed().post("First");
+		base.user(agent).follows().follow(principal);
+		var feed=Social.create((did,value) -> venue.signData(value),() -> CVMLong.create(200));
+		var follows=Social.create((did,value) -> venue.signData(value),() -> CVMLong.create(300));
+		var profile=Social.create((did,value) -> venue.signData(value),() -> CVMLong.create(400));
+		for (var publisher:List.of(feed,follows,profile)) publisher.merge(base.value());
+		var post=feed.user(agent).feed().post("Second");
+		follows.user(agent).follows().unfollow(principal);
+		profile.user(agent).profile().setName("Scout");
+
+		var left=application();
+		var right=application();
+		left.pinSocial(agent);
+		right.pinSocial(agent);
+		var withDirectory=directory.assoc(Social.KEY_SOCIAL,profile.value());
+		left.merge(withDirectory);
+		left.mergeAt(follows.value().get(agent),Social.KEY_SOCIAL,agent);
+		left.mergeAt(feed.user(agent).feed().value(),Social.KEY_SOCIAL,agent,SocialLattice.KEY_FEED);
+		right.mergeAt(feed.value(),Social.KEY_SOCIAL);
+		right.mergeAt(follows.value(),Social.KEY_SOCIAL);
+		right.merge(withDirectory);
+		assertEquals(left.value(),right.value());
+
+		var received=left.social().user(agent);
+		assertEquals(Strings.create("Scout"),received.profile().name());
+		assertTrue(received.follows().getActive().isEmpty());
+		assertNotNull(received.feed().getPost(post));
+		assertEquals(200,received.feed().timestamp());
+		assertEquals(profile.value().get(agent).get(SocialLattice.KEY_PROFILE),received.value().get(SocialLattice.KEY_PROFILE));
+		assertEquals(follows.value().get(agent).get(SocialLattice.KEY_FOLLOWING),received.value().get(SocialLattice.KEY_FOLLOWING));
+		assertEquals(feed.user(agent).feed().value(),received.feed().value());
+		assertEquals(identity,left.identity(venue.getAccountKey()).getIdentity());
+		assertTrue(left.directory().records().containsKey(node.getAccountKey()));
+		assertFalse(left.social().user(principal).exists());
+	}
+
+	@Test void privateContactsAndPublicFollowsUseTheSameExactDIDIndependently() {
+		var alice=AKeyPair.createSeeded(7821);
+		var venue=AKeyPair.createSeeded(7822);
+		var principal=DID.forKey(venue.getAccountKey());
+		var agent=principal.append(":u:bob:g:scout");
+		var book=AddressBook.bind(new Root<>());
+		var app=application();
+		var follows=app.social(alice).user(alice.getAccountKey()).follows();
+		book.put(agent,Maps.of(Keywords.NAME,"My research contact"));
+		assertFalse(app.policy().desiredOwners().contains(agent));
+		assertNull(book.get(principal));
+
+		follows.follow(agent);
+		assertEquals(Maps.empty(),follows.get(agent));
+		assertTrue(app.policy().desiredOwners().contains(agent));
+		assertFalse(app.policy().desiredOwners().contains(principal));
+		var publisher=Social.create(venue);
+		publisher.user(agent).profile().setName("Scout");
+		app.mergeAt(publisher.value(),Social.KEY_SOCIAL);
+		assertEquals(Strings.create("Scout"),app.social().user(agent).profile().name());
+		follows.unfollow(agent);
+		assertNull(RT.getIn(app.project(app.value()),Social.KEY_SOCIAL,agent));
+		assertEquals(Strings.create("My research contact"),book.get(agent).get(Keywords.NAME));
+	}
 
 	@Test void receivingAndReplayingFollowedOwnerLeavesLocalIntentUnchanged() {
 		var alice=AKeyPair.createSeeded(7812);

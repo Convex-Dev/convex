@@ -269,6 +269,23 @@ agent, venue or node. It works offline with any [canonical base DID](https://doc
 The subject need never have connected or registered. The component checks
 syntax only. It neither resolves the DID nor verifies the subject.
 
+### Using a contact with Social
+
+Use the exact DID to look up both a private contact and a
+[public Social profile](../../convex-social/docs/SOCIAL_DESIGN.md). A hosted
+agent and its venue can have separate names and notes even when the venue
+signs for both. A local label and the subject's public name can differ.
+Saving a contact does not subscribe to its feed. Following a DID publishes
+the relationship and its metadata, so keep private notes in the address book.
+Unfollowing leaves those notes intact.
+
+The key-owned `:id` record can list nodes for a principal. A direct
+`did:key` can be matched by its public key. For a hosted agent, that key
+identifies the controller. Its node list alone does not establish where
+to contact the agent or grant anyone permission to act for it.
+
+### Binding a book
+
 Bind one book per owner to a private `AForkableCursor<ACell>`. The embedding
 application controls who can read or edit it, where it persists and when to
 delete it. Keep this slot out of published regions, discovery records and
