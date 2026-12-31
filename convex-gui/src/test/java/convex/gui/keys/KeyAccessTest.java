@@ -31,6 +31,7 @@ import convex.core.cvm.State;
 import convex.core.data.Keyword;
 import convex.core.init.Init;
 import convex.core.store.MemoryStore;
+import convex.gui.identity.Identity;
 import convex.gui.keys.KeyAccess.Signer;
 import convex.peer.API;
 import convex.peer.Server;
@@ -107,6 +108,34 @@ public class KeyAccessTest {
 
 		assertNull(KeyAccess.unlockForUse(we, answer("wrong", asked)));
 		assertTrue(we.isLocked());
+	}
+
+	@Test
+	public void testSignerForIdentity() {
+		AKeyPair kp=AKeyPair.generate();
+		Identity identity=Identity.forKey(kp.getAccountKey());
+
+		// Not in the key ring: no signer, with a reason
+		Signer missing=KeyAccess.signerFor(null, identity);
+		assertNull(missing.keyPair());
+		assertNotNull(missing.reason());
+
+		// An identity that is not resolved has no known keys to sign with
+		Signer unresolved=KeyAccess.signerFor(null, Identity.of(identity.did()));
+		assertNull(unresolved.keyPair());
+		assertNotNull(unresolved.reason());
+
+		// In the key ring and unlocked: that key pair
+		HotWalletEntry we=HotWalletEntry.create(kp, "test");
+		KeyRing keyRing=KeyRing.get();
+		assertTrue(keyRing.add(we));
+		try {
+			Signer found=KeyAccess.signerFor(null, identity);
+			assertSame(kp, found.keyPair());
+			assertNull(found.reason());
+		} finally {
+			keyRing.remove(we);
+		}
 	}
 
 	/** Launches a peer on a fresh network of its own, in memory, on a random port */

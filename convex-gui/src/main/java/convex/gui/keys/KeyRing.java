@@ -122,6 +122,23 @@ public final class KeyRing {
 	}
 
 	/**
+	 * Finds an entry for any of several public keys
+	 * @param publicKeys Public keys to search for, in order of preference
+	 * @return Wallet entry for the first key with an unlocked entry, else for the
+	 *         first key with any entry, or null if none is found
+	 */
+	public synchronized AWalletEntry findAny(Iterable<AccountKey> publicKeys) {
+		AWalletEntry locked=null;
+		for (AccountKey publicKey: publicKeys) {
+			AWalletEntry we=find(publicKey);
+			if (we==null) continue;
+			if (!we.isLocked()) return we;
+			if (locked==null) locked=we;
+		}
+		return locked;
+	}
+
+	/**
 	 * Finds the entry for the key of a connection's current account. Blocks
 	 * while the account key is queried.
 	 * @param convex Connection (assumes address is set)

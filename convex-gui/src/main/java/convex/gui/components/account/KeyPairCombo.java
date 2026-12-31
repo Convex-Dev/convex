@@ -6,7 +6,6 @@ import java.util.List;
 import javax.swing.AbstractListModel;
 import javax.swing.ComboBoxModel;
 import javax.swing.JComboBox;
-import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.ListCellRenderer;
@@ -19,10 +18,10 @@ import convex.core.crypto.AKeyPair;
 import convex.core.crypto.wallet.AWalletEntry;
 import convex.core.crypto.wallet.HotWalletEntry;
 import convex.core.data.AccountKey;
-import convex.core.data.Blobs;
 import convex.core.util.Utils;
 import convex.gui.components.CodeLabel;
-import convex.gui.components.Identicon;
+import convex.gui.identity.Identity;
+import convex.gui.identity.IdentityChip;
 import convex.gui.keys.KeyRing;
 import convex.gui.utils.Toolkit;
 import net.miginfocom.swing.MigLayout;
@@ -100,25 +99,21 @@ public class KeyPairCombo extends JComboBox<AWalletEntry> implements AutoCloseab
 
 	}
 	
-	public class KeyPairRenderer extends JLabel implements ListCellRenderer<AWalletEntry> {
-		public KeyPairRenderer() {
-			setOpaque(true);
-			setVerticalAlignment(CENTER);
-		}
+	/** Renders a wallet entry as the identity of its key */
+	public class KeyPairRenderer implements ListCellRenderer<AWalletEntry> {
+		private final IdentityChip chip=new IdentityChip();
 
 		@Override
 		public Component getListCellRendererComponent(JList<? extends AWalletEntry> list, AWalletEntry value, int index,
 				boolean isSelected, boolean cellHasFocus) {
-			AWalletEntry entry= (AWalletEntry)value;
-			if (entry!=null) {
-				AccountKey pubKey=entry.getPublicKey();
-				setText("0x"+pubKey.toChecksumHex().substring(0,16)+"...");
-				setIcon(Identicon.createIcon(entry.getIdenticonData(),21));				
+			if (value!=null) {
+				chip.setIdentity(Identity.forKey(value.getPublicKey()));
 			} else {
-				setText("<no key pair set>");
-				setIcon(Identicon.createIcon(Blobs.empty(),21));
+				chip.showNone("<no key pair set>");
 			}
-			return this;
+			chip.setOpaque(isSelected);
+			if (isSelected) chip.setBackground(list.getSelectionBackground());
+			return chip;
 		}
 	}
 

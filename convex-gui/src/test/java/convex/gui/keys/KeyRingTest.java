@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.wallet.AWalletEntry;
 import convex.core.crypto.wallet.HotWalletEntry;
+import convex.core.data.AccountKey;
 import convex.gui.components.account.KeyPairCombo.KeyPairModel;
 
 /**
@@ -72,6 +73,31 @@ public class KeyRingTest {
 		assertFalse(ring.remove(a));
 		assertNull(ring.find(a.getPublicKey()));
 		assertNull(ring.find(null));
+	}
+
+	@Test
+	public void testFindAnyPrefersUnlocked() {
+		KeyRing ring=new KeyRing();
+		AWalletEntry a=entry("a");
+		AWalletEntry b=entry("b");
+		AWalletEntry absent=entry("absent");
+		ring.add(a);
+		ring.add(b);
+		List<AccountKey> keys=List.of(absent.getPublicKey(), a.getPublicKey(), b.getPublicKey());
+
+		// Both unlocked: the first key found, in the order asked
+		assertSame(a, ring.findAny(keys));
+
+		// An unlocked entry is preferred, so no password is needed
+		a.lock("secret".toCharArray());
+		assertSame(b, ring.findAny(keys));
+
+		// All locked: the first key found
+		b.lock("secret".toCharArray());
+		assertSame(a, ring.findAny(keys));
+
+		assertNull(ring.findAny(List.of(absent.getPublicKey())));
+		assertNull(ring.findAny(List.of()));
 	}
 
 	@Test

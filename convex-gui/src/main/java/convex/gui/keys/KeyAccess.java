@@ -15,6 +15,7 @@ import convex.core.cvm.Symbols;
 import convex.core.cvm.ops.Special;
 import convex.core.data.AccountKey;
 import convex.core.lang.RT;
+import convex.gui.identity.Identity;
 import convex.gui.utils.Async;
 
 /**
@@ -110,11 +111,42 @@ public final class KeyAccess {
 			if (e!=null) return Signer.none("Unable to find the account key: "+e.getMessage());
 			if (r.isError()) return Signer.none("Unable to find the account key: "+r.getErrorCode());
 			AccountKey key=RT.ensureAccountKey(r.getValue());
-			AWalletEntry entry=KeyRing.get().find(key);
-			if (entry==null) return Signer.none("The key for this account is not in your key ring.");
-			AKeyPair kp=unlockForUse(parent, entry);
-			if (kp==null) return Signer.none("The key for this account was not unlocked.");
-			return new Signer(kp, null);
+			return signerWith(parent, KeyRing.get().find(key), "account");
 		}, Async.EDT);
+	}
+
+	/**
+	 * Finds the key pair to sign with as an identity: a key the identity accepts
+	 * that is in the key ring, unlocked for use, asking for its password if
+	 * needed. Call on the EDT.
+	 * @param parent Parent component for the password dialog
+	 * @param identity Identity to sign as
+	 * @return The signer, or the reason there is none
+	 */
+	public static Signer signerFor(Component parent, Identity identity) {
+		KeyRing keyRing=KeyRing.get();
+		switch (identity.status(keyRing)) {
+			case UNRESOLVED: {
+				String problem=identity.problem();
+				return Signer.none((problem==null)?"This identity has not been resolved.":"This identity could not be resolved: "+problem);
+			}
+			case DEACTIVATED:
+				return Signer.none("This identity has been deactivated.");
+			default:
+				return signerWith(parent, identity.signer(keyRing), "identity");
+		}
+	}
+
+	/**
+	 * Unlocks a key ring entry for use as a signer
+	 * @param parent Parent component for the password dialog
+	 * @param entry Wallet entry found for the subject, or null if none was found
+	 * @param subject What the key signs for, as named in the reason for no signer
+	 */
+	private static Signer signerWith(Component parent, AWalletEntry entry, String subject) {
+		if (entry==null) return Signer.none("The key for this "+subject+" is not in your key ring.");
+		AKeyPair kp=unlockForUse(parent, entry);
+		if (kp==null) return Signer.none("The key for this "+subject+" was not unlocked.");
+		return new Signer(kp, null);
 	}
 }
