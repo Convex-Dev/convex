@@ -87,9 +87,8 @@ public final class SignedSocialEvent extends ALatticeComponent<SignedData<?>>
 	public static Blob verifiedKey(SignedData<?> signed,DIDKeyAuthorizer authority) {
 		if (signed==null || !(signed.getValue() instanceof AHashMap<?,?> fields)) return null;
 		long time=SocialEvent.time(fields);
-		int tag=SocialEvent.classification(fields);
-		if (time<0 || tag<0 || !verify(signed,fields,authority)) return null;
-		return key(signed,time,tag);
+		if (time<0 || !verify(signed,fields,authority)) return null;
+		return key(signed,time);
 	}
 
 	/** Bulk admission at a known key without creating a component or another key blob. */
@@ -99,8 +98,7 @@ public final class SignedSocialEvent extends ALatticeComponent<SignedData<?>>
 	}
 
 	private static boolean matches(Blob key,SignedData<?> signed,AHashMap<?,?> fields) {
-		if (SocialEvent.time(fields)!=(key.longAt(0)>>>16)
-				|| SocialEvent.classification(fields)!=(key.shortAt(ID_BYTES-2)&0xffff)) return false;
+		if (SocialEvent.time(fields)!=(key.longAt(0)>>>16) || key.shortAt(ID_BYTES-2)!=0) return false;
 		var hash=signed.getHash();
 		return hash.longAt(0)==key.longAt(TIME_BYTES) && hash.longAt(8)==key.longAt(TIME_BYTES+8);
 	}
@@ -114,19 +112,17 @@ public final class SignedSocialEvent extends ALatticeComponent<SignedData<?>>
 	public static Blob indexKey(SignedData<?> signed) {
 		var fields=(AHashMap<?,?>)signed.getValue();
 		long time=SocialEvent.time(fields);
-		int classification=SocialEvent.classification(fields);
-		if (time<0 || classification<0) throw new IllegalArgumentException("Invalid event key fields");
-		return key(signed,time,classification);
+		if (time<0) throw new IllegalArgumentException("Invalid event timestamp");
+		return key(signed,time);
 	}
 
-	private static Blob key(SignedData<?> signed,long time,int classification) {
-		// Unsigned big-endian milliseconds, signed envelope hash prefix, opaque classification.
+	private static Blob key(SignedData<?> signed,long time) {
+		// Leave the last two bytes zero until a classification rule is defined.
 		byte[] bytes=new byte[ID_BYTES];
 		Utils.writeShort(bytes,0,(short)(time>>>32));
 		Utils.writeInt(bytes,2,(int)time);
 		var hash=signed.getHash();
 		System.arraycopy(hash.getInternalArray(),hash.getInternalOffset(),bytes,TIME_BYTES,HASH_BYTES);
-		Utils.writeShort(bytes,TIME_BYTES+HASH_BYTES,(short)classification);
 		return Blob.wrap(bytes);
 	}
 

@@ -44,13 +44,13 @@ class SocialEventTest {
 		var edit=draft.fork();
 		edit.setText("second");
 		draft.execute(e -> {
-			e.setClassification(7);
+			e.put(Keyword.intern("topic"),Strings.create("design"));
 			e.setTimestamp(2);
 		});
 		edit.sync();
 		assertEquals(Strings.create("first"),snapshot.get(SocialEvent.TEXT));
 		assertEquals(Strings.create("second"),draft.get(SocialEvent.TEXT));
-		assertEquals(CVMLong.create(7),draft.get(SocialEvent.CLASSIFICATION));
+		assertEquals(Strings.create("design"),draft.get(Keyword.intern("topic")));
 		assertEquals(CVMLong.create(2),draft.get(SocialEvent.TS));
 		var published=draft.sign(alice);
 		assertSame(draft.value(),published.event().value());
@@ -95,14 +95,14 @@ class SocialEventTest {
 		assertEquals(1,signatures.get());
 	}
 
-	@Test void keyIncludesTheSignedEnvelopeHashAndOpaqueClassification() {
-		var payload=fields().assoc(SocialEvent.CLASSIFICATION,CVMLong.create(0x89ab));
+	@Test void keyIncludesTheSignedEnvelopeHashAndReservedZeroBytes() {
+		var payload=fields().assoc(Keyword.intern("classification"),CVMLong.create(0x89ab));
 		var signed=alice.signData(payload);
 		var event=SignedSocialEvent.fromSigned(signed,direct);
 		assertSame(signed,event.value());
 		assertEquals(payload,event.fields());
 		assertEquals(24,event.indexKey().count());
-		assertEquals("010203040506"+signed.getHash().toHexString().substring(0,32)+"89ab",event.indexKey().toHexString());
+		assertEquals("010203040506"+signed.getHash().toHexString().substring(0,32)+"0000",event.indexKey().toHexString());
 		var post=SignedSocialEvent.post(alice,0x010203040506L,"Hello");
 		assertEquals(fields(),post.fields());
 		assertTrue(post.indexKey().toHexString().endsWith("0000"));
@@ -110,8 +110,7 @@ class SocialEventTest {
 	}
 
 	@Test void bulkAdmissionChecksEveryKeyByteAndHandlesSlicedBlobs() {
-		var fields=fields().assoc(SocialEvent.TS,CVMLong.create(0xffff_ffff_ffffL))
-			.assoc(SocialEvent.CLASSIFICATION,CVMLong.create(65535));
+		var fields=fields().assoc(SocialEvent.TS,CVMLong.create(0xffff_ffff_ffffL));
 		var signed=alice.signData(fields);
 		var id=SignedSocialEvent.indexKey(signed);
 		byte[] padded=new byte[SignedSocialEvent.ID_BYTES+1];
@@ -191,12 +190,8 @@ class SocialEventTest {
 		assertThrows(IllegalArgumentException.class,() -> SignedSocialEvent.post(alice,1L<<48,"future"));
 		assertThrows(IllegalArgumentException.class,() -> SignedSocialEvent.post(alice,0," "));
 		assertThrows(IllegalArgumentException.class,() -> SignedSocialEvent.post(alice,0,"x".repeat(32769)));
-		for (var tag:new ACell[]{null,CVMLong.create(-1),CVMLong.create(65536),Blob.EMPTY}) {
-			assertNull(SignedSocialEvent.verifiedKey(alice.signData(fields().assoc(SocialEvent.CLASSIFICATION,tag)),direct));
-		}
 		assertNotNull(SignedSocialEvent.verifiedKey(alice.signData(fields()
-			.assoc(SocialEvent.TS,CVMBigInteger.wrap(BigInteger.ONE))
-			.assoc(SocialEvent.CLASSIFICATION,CVMBigInteger.wrap(BigInteger.valueOf(65535)))),direct));
+			.assoc(SocialEvent.TS,CVMBigInteger.wrap(BigInteger.ONE))),direct));
 	}
 
 	@Test void venueAuthorityIsIndependentOfTheEventAndItsKey() {

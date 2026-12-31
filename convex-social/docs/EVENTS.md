@@ -38,9 +38,71 @@ assert posts.get(key).equals(signed.value());
   event carries no copy of its own ID or list of collections.
 
 The key starts with six unsigned big-endian timestamp bytes, then the first
-16 bytes of the **signed envelope's** hash. For this experiment the last two
-bytes encode the signed map's optional `:classification` integer (0–65535,
-default zero) in big-endian order. No type codes have been assigned.
+16 bytes of the **signed envelope's** hash. The last two bytes are zero
+until a rule for deriving them from event content is defined.
+Recompute any experimental keys that previously had a nonzero suffix.
+
+## A complete public feed
+
+[PublicFeed](../src/main/java/convex/social/PublicFeed.java) lets an owner
+declare their entire public selection at a particular time. The owner signs
+one map containing `:type "convex-social-public-feed-v1"`, their DID in
+`:owner`, publication time in `:ts` and the complete index in `:events`.
+Each index entry maps a 24-byte event ID to the original signed event.
+Reposting preserves the author's signature, ID and chronological position.
+Including the same event twice gives one entry.
+
+```java
+import convex.auth.did.DIDKeyAuthorizer;
+import convex.core.crypto.AKeyPair;
+import convex.social.PublicFeed;
+import convex.social.SignedSocialEvent;
+
+var alice = AKeyPair.generate();
+var bob = AKeyPair.generate();
+var feed = PublicFeed.create(alice);
+var mine = SignedSocialEvent.post(alice, 42, "Alice's post");
+var repost = SignedSocialEvent.post(bob, 21, "Bob's post");
+feed.events().execute(selection -> {
+    selection.include(mine.value());
+    selection.include(repost.value());
+});
+var published = feed.value();
+var reader = PublicFeed.replica(feed.ownerDID(), DIDKeyAuthorizer.CONVEX);
+reader.merge(published);
+assert reader.events().get(repost.indexKey()).equals(repost.value());
+feed.events().remove(repost.indexKey());
+reader.merge(feed.value());
+reader.merge(published);
+assert reader.events().count() == 1;
+```
+
+Before publication, `feed.value()` is null. Use `feed.events().clear()`
+to sign an explicitly empty selection. A withdrawal only changes this
+feed. Other collections can retain the event.
+
+* **Editing.** Batch changes with `events().execute(...)` to sign once on
+  commit. A fork of `events()` reconciles independent local changes three
+  ways before signing. Publication time advances by at least one millisecond
+  per change, even if the clock stalls or moves backwards.
+* **Replication.** Send the full declaration via `value()` and admit it
+  through `merge(...)`. The replica checks the owner's signature and
+  verifies each new or changed entry against its ID and author DID. It
+  reuses previously verified entries. One invalid entry rejects the whole
+  update. A replica can relay the declaration unchanged without a signing key.
+* **Ordering.** Only a strictly newer signed declaration replaces the
+  current one. Two devices signing different selections at the same
+  timestamp can leave replicas disagreeing until a later publication.
+  A signature alone cannot establish that a reader has the latest selection
+  or that the owner included every event they ever authored.
+* **Reading.** `events().entriesBefore(null, 20)` gives the latest 20
+  entries in ascending event order. Pass the first key as the exclusive
+  bound for the previous page. Use a snapshot for stable paging. An
+  individual page carries no proof of completeness.
+
+This prototype is independent of `SocialUser.feed()` and the existing P2P
+`:social` region. See [PublicFeedTest](../src/test/java/convex/social/PublicFeedTest.java)
+for examples with a custom DID authority and concurrent edits.
 
 ## Editing and publication
 

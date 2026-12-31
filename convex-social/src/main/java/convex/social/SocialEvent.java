@@ -36,7 +36,6 @@ public final class SocialEvent extends MapComponent<ACell,ACell>
 		implements TransactionalComponent<AHashMap<ACell,ACell>,SocialEvent> {
 	public static final Keyword AUTHOR=Keyword.intern("author");
 	public static final Keyword TS=Keyword.intern("ts");
-	public static final Keyword CLASSIFICATION=Keyword.intern("classification");
 	public static final Keyword POST=Keyword.intern("post");
 	public static final Keyword TEXT=SocialPost.TEXT;
 
@@ -67,7 +66,6 @@ public final class SocialEvent extends MapComponent<ACell,ACell>
 
 	public void setText(String text) { put(TEXT,Strings.create(Objects.requireNonNull(text))); }
 	public void setTimestamp(long timestamp) { put(TS,CVMLong.create(timestamp)); }
-	public void setClassification(int classification) { put(CLASSIFICATION,CVMLong.create(classification)); }
 
 	/** Sign a snapshot. Further edits to this draft cannot change the returned event. */
 	public SignedSocialEvent sign(AKeyPair signer) {
@@ -88,15 +86,8 @@ public final class SocialEvent extends MapComponent<ACell,ACell>
 		return time>=0 && time<=0xffff_ffff_ffffL?time:-1;
 	}
 
-	static int classification(AHashMap<?,?> fields) {
-		var value=fields.get(CLASSIFICATION,CVMLong.ZERO);
-		if (!AInteger.isLong(value)) return -1;
-		long tag=((AInteger)value).longValue();
-		return tag>=0 && tag<=0xffff?(int)tag:-1;
-	}
-
 	private static boolean valid(AHashMap<?,?> fields) {
-		return fields!=null && time(fields)>=0 && classification(fields)>=0 && validContent(fields);
+		return fields!=null && time(fields)>=0 && validContent(fields);
 	}
 
 	static boolean validContent(AHashMap<?,?> fields) {
