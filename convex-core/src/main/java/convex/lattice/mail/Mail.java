@@ -36,7 +36,7 @@ import convex.lattice.cursor.Cursors;
  * at a path beneath one and a received mailbox that is not an index. A delivered
  * region that is not a hash map is dropped. The
  * authoriser bound here decides which signers may issue receipts for each DID;
- * without one, only a {@code did:key} owner may.</p>
+ * the default accepts direct and hosted {@code did:key} owners.</p>
  *
  * <p>Sends participate in an enclosing transaction or fork through their supplied
  * cursor. Sync has the ordinary component behaviour: a live view does nothing,
@@ -74,7 +74,7 @@ public final class Mail extends AMapComponent<ACell,Index<ABlob,SignedData<ACell
 	public static Mail create() { return create(null); }
 
 	/**
-	 * Creates a standalone region admitting receipts from {@code did:key} owners only,
+	 * Creates a standalone region admitting receipts from direct and hosted {@code did:key} owners,
 	 * with an owner-aware receipt signer; null means no authoring capability.
 	 */
 	public static Mail create(BiFunction<ACell,ACell,SignedData<ACell>> signer) {
@@ -88,7 +88,7 @@ public final class Mail extends AMapComponent<ACell,Index<ABlob,SignedData<ACell
 
 	/**
 	 * Binds a region to the place its owner gives it, admitting receipts from
-	 * {@code did:key} owners only, with an owner-aware receipt signer; null means no
+	 * direct and hosted {@code did:key} owners, with an owner-aware receipt signer. Null means no
 	 * authoring capability. Forks retain both.
 	 */
 	public static Mail connect(AForkableCursor<AHashMap<ACell,Index<ABlob,SignedData<ACell>>>> cursor,

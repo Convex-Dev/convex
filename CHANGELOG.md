@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `DIDKeyAuthorizer.CONVEX` now accepts hosted identities by default. Use `DIDKeyAuthorizer.STRICT` for direct keys only.
+
 ### Fixed
 
 - Reject invalid key derivation paths instead of using the master key, and accept the `m/44'/864'/0'/0'/0'` form.

@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
+import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
@@ -137,6 +138,23 @@ public class P2PPolicyTest {
 			app.mergeAt(update,P2PLattice.KEY_P2P,P2PLattice.KEY_NODES);
 			assertEquals(legacy,app.node(BOB.getAccountKey()).getNodeInfo());
 		}
+	}
+
+	@Test void signedProfileCannotBeReassignedToAHostedIdentity() {
+		var host=LatticeHost.create();
+		var app=host.addApplication(P2PApplication.connect(P2PLattice.NODE_ROOT,host));
+		var direct=DID.forKey(ALICE.getAccountKey());
+		var agent=direct.append(":g:scout");
+		assertTrue(DIDKeyAuthorizer.CONVEX.safeAuthorises(agent,ALICE.getAccountKey()));
+		var social=app.social(direct,ALICE);
+		social.user(direct).feed().post("owner");
+		assertThrows(IllegalArgumentException.class,() -> app.social(agent,ALICE));
+		assertThrows(IllegalArgumentException.class,() -> app.pinSocial(agent));
+		assertThrows(IllegalArgumentException.class,() -> social.user(agent));
+		var signed=social.value().get(direct);
+		social.merge(social.value().assoc(agent,signed));
+		assertFalse(social.value().containsKey(agent));
+		assertSame(signed,social.value().get(direct));
 	}
 
 	@Test void registeredDIDsShareAnOwnerAwareSocialViewAndOneVerifier() {

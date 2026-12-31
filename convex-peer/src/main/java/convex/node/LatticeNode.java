@@ -84,7 +84,7 @@ public final class LatticeNode<V extends ACell> implements Closeable {
 
 	/** Configures a primary did:key identity, or clears it when both arguments are null. */
 	public LatticeNode<V> setIdentity(AString did,AKeyPair keyPair) {
-		return setIdentity(did,keyPair,DIDKeyAuthorizer.CONVEX);
+		return setIdentity(did,keyPair,DIDKeyAuthorizer.STRICT);
 	}
 
 	/**

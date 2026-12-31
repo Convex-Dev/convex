@@ -1094,6 +1094,21 @@ The cryptographic signature proves which key signed; the bound authorisation
 rule decides whether that key may write for this owner. Several keys can be
 authorised for one identity.
 
+`DIDKeyAuthorizer.CONVEX` accepts a direct Ed25519 `did:key` and its
+[hosted identities](https://docs.convex.world/docs/cad/did#hosted-identities-in-convex-applications).
+For example, an agent identified by the suffix `:u:sample:g:scout` can
+have the venue sign for it without holding a private key. Keep permissions
+keyed by the complete DID. Check that the signed payload names that exact
+subject before accepting it. Otherwise a signature made for one subject
+could be attributed to another controlled by the same key.
+
+Use `DIDKeyAuthorizer.STRICT` for direct keys alone, including when the
+owner appears only outside the signature. `HOSTED` is an alias for
+`CONVEX`. The `forState` authorisers add account and selected named DIDs
+to the Convex default. This policy concerns signing authority. DID
+document resolution, encryption recipients and transport identity have
+separate rules.
+
 Verification and signing are separate capabilities. A replica can verify and
 retain an existing envelope without a private key. If merging would create a
 new payload, an authorised signer must produce its envelope. Without that

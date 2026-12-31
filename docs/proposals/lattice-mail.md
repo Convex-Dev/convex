@@ -121,8 +121,10 @@ and verifies that a receipt's signer is authorised for that DID.
 Signer authorisation is a bound rule, as *Ownership and authoring* in
 `LATTICE_APPLICATIONS.md` describes: `Mail.connect(region, authorizer, signer)`
 binds it to the component, and its mailboxes and forks keep it. Without an
-authoriser, `Mail` uses the `did:key`-only rule (`DIDKeyAuthorizer.CONVEX`), which fails closed for
-indirect DIDs. A node with a richer authoriser binds it when it makes its mail
+authoriser, `Mail` uses `DIDKeyAuthorizer.CONVEX` for direct and hosted
+`did:key` identities. Each receipt signs the exact mailbox DID.
+`DIDKeyAuthorizer.STRICT` limits receipts to direct keys. A node with a
+richer authoriser binds it when it makes its mail
 region. Nodes with different authorisers interoperate on every DID both can
 resolve.
 

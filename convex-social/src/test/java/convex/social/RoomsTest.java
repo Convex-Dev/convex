@@ -309,6 +309,10 @@ class RoomsTest {
 		assertTrue(restricted.canPost(user,key));
 		assertFalse(restricted.canPost(agent,key));
 		assertTrue(restricted.canPost(venue,key));
+		var strict=rooms.withAuthorities(() -> DIDKeyAuthorizer.STRICT).get(manager.roomID());
+		assertTrue(strict.canPost(venue,key));
+		assertFalse(strict.canPost(agent,key));
+		assertTrue(rooms.withAuthorities(() -> DIDKeyAuthorizer.CONVEX).get(manager.roomID()).canPost(agent,key));
 		assertThrows(IllegalArgumentException.class,() -> manager.setWriter(user.append("::bad"),true));
 		assertThrows(IllegalArgumentException.class,() -> manager.setShare(agent,true));
 		assertThrows(IllegalArgumentException.class,() -> manager.setSource(agent,true));

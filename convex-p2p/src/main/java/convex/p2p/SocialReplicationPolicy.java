@@ -5,7 +5,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
-import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
@@ -116,8 +115,8 @@ final class SocialReplicationPolicy {
 	}
 
 	private static void requireDID(AString did) {
-		if (!DID.isCanonicalBase(did)) {
-			throw new IllegalArgumentException("Expected canonical base DID");
+		if (!Social.isOwnerDID(did)) {
+			throw new IllegalArgumentException("Unsupported social aggregate owner DID");
 		}
 	}
 }

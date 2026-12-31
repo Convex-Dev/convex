@@ -23,14 +23,17 @@ SocialValue
   :following -> stamped LWP following section
 ```
 
-Only canonical base DIDs are accepted as social owners. `did:key` is
-self-certifying. Indirect DIDs such as `did:convex` and `did:web` require an
+Only canonical base DIDs are accepted as social owners. The signed
+`:social` aggregate omits its owner DID, so this region requires a direct
+key for `did:key` owners. Use [signed events](EVENTS.md) for hosted agents.
+Indirect DIDs such as `did:convex` and `did:web` require an
 explicit, fail-closed `DIDKeyAuthorizer`; they are never admitted through the
 generic compatibility fallback.
 
 `DIDKeyAuthorizer` is the shared key-validation infrastructure. It supports:
 
-- `did:key` directly;
+- direct and hosted `did:key` identities by default, or direct keys alone
+  with `DIDKeyAuthorizer.STRICT`
 - numeric `did:convex` against a pinned Convex state and selected names with
   `DIDKeyAuthorizer.forState(state, names)`;
 - application-supplied bindings for `did:web` and other indirect DIDs;

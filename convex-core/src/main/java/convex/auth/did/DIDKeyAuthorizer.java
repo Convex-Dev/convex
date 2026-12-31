@@ -27,24 +27,28 @@ public interface DIDKeyAuthorizer {
 	/** Returns true iff {@code key} is authorised for the canonical base DID. */
 	boolean authorises(AString did, AccountKey key);
 
-	/** Stateless {@code did:key} authorisation. Other methods fail closed. */
-	DIDKeyAuthorizer CONVEX = (did,key) -> {
+	/** Standard direct Ed25519 did:key only. Excludes Convex hosted identities. */
+	DIDKeyAuthorizer STRICT = (did,key) -> {
 		AccountKey expected=DID.keyFromDID(did);
 		return expected!=null && expected.equals(key);
 	};
 
 	/**
-	 * Direct keys and Convex hosted identities such as did:key:…:u:alice:g:scout.
-	 * The root key can sign for each distinct author. Permissions still apply to
-	 * the complete identifier. See {@link DIDKey#controllerKey}.
+	 * Default Convex binding for direct keys and hosted identities such as
+	 * did:key:…:u:alice:g:scout. The root key can sign for each distinct subject.
+	 * The signed data must bind the full subject DID. Apply permissions to that
+	 * complete identifier. See {@link DIDKey#controllerKey}.
 	 */
-	DIDKeyAuthorizer HOSTED = (did,key) -> {
+	DIDKeyAuthorizer CONVEX = (did,key) -> {
 		AccountKey expected=DIDKey.controllerKey(did);
 		return expected!=null && expected.equals(key);
 	};
 
+	/** Alias for the Convex default, retained for callers explicitly choosing hosted identities. */
+	DIDKeyAuthorizer HOSTED = CONVEX;
+
 	/**
-	 * Resolves {@code did:key} plus canonical numeric {@code did:convex:N}
+	 * Resolves direct and hosted {@code did:key} plus canonical numeric {@code did:convex:N}
 	 * against one authenticated CVM state snapshot.
 	 */
 	static DIDKeyAuthorizer forState(State state) {

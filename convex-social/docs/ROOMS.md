@@ -91,8 +91,9 @@ to the venue or the user gives the agent no rights. The venue authenticates
 the caller before signing. Changing the root key changes these identifiers.
 
 The extension uses non-empty colon-separated segments after a direct
-`did:key`. Standard resolvers may reject it. Use `DIDKeyAuthorizer.HOSTED`
-to check these bindings outside the manager. A custom `withAuthorities`
+`did:key`. Standard resolvers may reject it. `DIDKeyAuthorizer.CONVEX`
+accepts these bindings by default. Use `new Rooms(cursor, DIDKeyAuthorizer.STRICT)`
+to require direct keys for creators and writers. A custom `withAuthorities`
 view must also approve hosted writers and cannot substitute another key.
 Direct key grants stay pinned. Sources, shares and metadata permissions
 continue to require ordinary peer identities.

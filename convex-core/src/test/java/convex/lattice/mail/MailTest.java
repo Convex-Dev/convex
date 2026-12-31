@@ -70,6 +70,24 @@ public class MailTest {
 		assertEquals(Strings.intern("opaque"),((Index<?,?>)root.get()).get(other));
 	}
 
+	@Test void defaultReceiptAuthorityKeepsHostedSubjectsDistinct() {
+		var agent=BOB_DID.append(":g:scout");
+		var sibling=BOB_DID.append(":g:research");
+		var mail=Mail.create((owner,value) -> BOB.signData(value));
+		var letter=MailEnvelope.plain(ALICE,agent,ALICE_DID,100,Strings.create("Hello"));
+		mail.send(letter);
+		mail.mailbox(agent).receive(letter);
+		var copy=Mail.create();
+		copy.merge(mail.value());
+		assertTrue(copy.mailbox(agent).isReceived(letter));
+		assertEquals(agent,copy.mailbox(agent).receipts().get(0).did());
+		copy.merge(mail.value().assoc(sibling,mail.value().get(agent)));
+		assertTrue(copy.mailbox(sibling).receipts().isEmpty());
+		var strict=Mail.create(DIDKeyAuthorizer.STRICT,null);
+		strict.merge(mail.value());
+		assertTrue(strict.mailbox(agent).receipts().isEmpty());
+	}
+
 	/** Identity resolution and signing share one explicit mapping, including indirect DIDs. */
 	@Test void oneSignerServesMultipleOwnersAcrossForksAndTransactions() {
 		var bob=Strings.create("did:convex:42");

@@ -115,8 +115,11 @@ social.user(bobDid).feed().post("Bob's post");
 ```
 
 `authoriser` is a `DIDKeyAuthorizer` using an authenticated authority view.
-`DIDKeyAuthorizer.CONVEX` handles self-certifying `did:key` identities; indirect
-DIDs require an explicit resolver. The signer may use a wallet, keystore or signing
+`DIDKeyAuthorizer.CONVEX` handles direct and hosted `did:key` identities.
+The original `:social` aggregate requires direct `did:key` owners because its
+signature omits the owner DID. [Public feeds and rooms](docs/EVENTS.md)
+sign the full subject and support hosted authors. Other DID methods
+require an explicit resolver. The signer may use a wallet, keystore or signing
 service instead of a map. Returning null means it cannot author that owner.
 Every signature must cover the requested value and pass the same DID rule as
 incoming delivery. A signing exception aborts the atomic edit or fork sync.

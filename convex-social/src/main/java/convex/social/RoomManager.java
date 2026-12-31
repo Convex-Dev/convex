@@ -175,7 +175,7 @@ public final class RoomManager {
 	private static boolean authorised(DIDKeyAuthorizer view,AString did,AccountKey key) {
 		if (did==null || key==null) return false;
 		// Direct key grants remain pinned even with a permissive external resolver.
-		if (did.startsWith("did:key:")) return DIDKeyAuthorizer.CONVEX.safeAuthorises(did,key);
+		if (did.startsWith("did:key:")) return DIDKeyAuthorizer.STRICT.safeAuthorises(did,key);
 		return view!=null && view.safeAuthorises(did,key);
 	}
 
@@ -184,7 +184,7 @@ public final class RoomManager {
 		var peers=(ASet<?>)normalise(held).get(field);
 		if (peers.isEmpty()) return false;
 		if (peers.contains(DID.forKey(key))) return true;
-		if (view==null || view==DIDKeyAuthorizer.CONVEX || view==DIDKeyAuthorizer.HOSTED) return false;
+		if (view==null || view==DIDKeyAuthorizer.CONVEX || view==DIDKeyAuthorizer.STRICT) return false;
 		for (ACell peer:peers) {
 			var did=(AString)peer;
 			if (!did.startsWith("did:key:") && view.safeAuthorises(did,key)) return true;
@@ -227,9 +227,9 @@ public final class RoomManager {
 		if (actor==null || !((ASet<?>)policy.get(WRITERS)).contains(actor)) return false;
 		// The key controls its hosted identities, but the grant only covers this exact actor.
 		if (actor.startsWith("did:key:")) {
-			if (!DIDKeyAuthorizer.HOSTED.safeAuthorises(actor,key)) return false;
+			if (!DIDKeyAuthorizer.CONVEX.safeAuthorises(actor,key)) return false;
 			// Direct grants pin their own key. A custom authority can further restrict hosted actors.
-			if (view==DIDKeyAuthorizer.HOSTED || DID.forKey(key).equals(actor)) return true;
+			if (view==DIDKeyAuthorizer.CONVEX || DID.forKey(key).equals(actor)) return true;
 		}
 		return view!=null && view.safeAuthorises(actor,key);
 	}

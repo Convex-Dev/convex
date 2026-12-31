@@ -109,6 +109,7 @@ public class LatticeChallengeSignerTest {
 		var did=DID.forKey(key.getAccountKey());
 		try (var store=new MemoryStore();
 				var network=new LatticeNode<>(LatticeHost.create(CVMLong.ONE,store),NodeConfig.port(-1))) {
+			assertThrows(IllegalArgumentException.class,() -> network.setIdentity(did.append(":g:scout"),key));
 			network.setIdentity(did,latticeSigner(key),DIDKeyAuthorizer.CONVEX);
 			assertNull(network.getKeyPair(),"the node is given no key pair");
 			assertEquals(did,network.getDID());

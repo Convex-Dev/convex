@@ -71,7 +71,7 @@ public final class SocialEvent extends MapComponent<ACell,ACell>
 
 	/** Sign a snapshot. Further edits to this draft cannot change the returned event. */
 	public SignedSocialEvent sign(AKeyPair signer) {
-		return sign(signer,DIDKeyAuthorizer.HOSTED);
+		return sign(signer,DIDKeyAuthorizer.CONVEX);
 	}
 
 	/** Sign for an author whose DID is resolved by the supplied authority. */

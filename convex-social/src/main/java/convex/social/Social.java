@@ -9,6 +9,7 @@ import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
+import convex.core.data.AString;
 import convex.core.data.AccountKey;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
@@ -94,10 +95,19 @@ public class Social extends OwnedMap<ACell,Index<Keyword,ACell>> implements Tran
 	private final BiFunction<ACell,Index<Keyword,ACell>,SignedData<Index<Keyword,ACell>>> signer;
 	private final Supplier<CVMLong> clock;
 
+	/** This aggregate signs the state alone, so a key cannot distinguish hosted owners here. */
+	public static boolean isOwnerDID(AString did) {
+		return DID.isCanonicalBase(did) && (!did.startsWith("did:key:") || DID.keyFromDID(did)!=null);
+	}
+
 	/** Binds canonical DID verification for both incoming merge and local signing. */
 	public static OwnerMapLattice<ACell,Index<Keyword,ACell>> ownerLattice(DIDKeyAuthorizer authoriser) {
 		Objects.requireNonNull(authoriser);
-		return OwnerMapLattice.create(SocialLattice.INSTANCE,authoriser::verifiesOwner);
+		if (authoriser==DIDKeyAuthorizer.CONVEX || authoriser==DIDKeyAuthorizer.STRICT) {
+			return OwnerMapLattice.create(SocialLattice.INSTANCE,DIDKeyAuthorizer.STRICT::verifiesOwner);
+		}
+		return OwnerMapLattice.create(SocialLattice.INSTANCE,(owner,key) ->
+			owner instanceof AString did && isOwnerDID(did) && authoriser.safeAuthorises(did,key));
 	}
 
 	private Social(AForkableCursor<AHashMap<ACell,SignedData<Index<Keyword,ACell>>>> cursor,
@@ -157,9 +167,9 @@ public class Social extends OwnedMap<ACell,Index<Keyword,ACell>> implements Tran
 	 * @param ownerDid the user's canonical base DID
 	 * @return SocialUser for the specified owner
 	 */
-	public SocialUser user(convex.core.data.AString ownerDid) {
-		if (!DID.isCanonicalBase(ownerDid)) {
-			throw new IllegalArgumentException("Social owner must be a canonical base DID");
+	public SocialUser user(AString ownerDid) {
+		if (!isOwnerDID(ownerDid)) {
+			throw new IllegalArgumentException("Unsupported social aggregate owner DID");
 		}
 		var userCursor=authoringCursor(ownerDid,value -> signer==null?null:signer.apply(ownerDid,value));
 		return new SocialUser(userCursor,ownerDid,clock);

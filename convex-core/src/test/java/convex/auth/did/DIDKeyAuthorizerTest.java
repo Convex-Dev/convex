@@ -27,6 +27,8 @@ public class DIDKeyAuthorizerTest {
 
 		assertTrue(DIDKeyAuthorizer.CONVEX.safeAuthorises(did,owner.getAccountKey()));
 		assertFalse(DIDKeyAuthorizer.CONVEX.safeAuthorises(did,attacker.getAccountKey()));
+		assertTrue(DIDKeyAuthorizer.STRICT.safeAuthorises(did,owner.getAccountKey()));
+		assertFalse(DIDKeyAuthorizer.STRICT.safeAuthorises(did,attacker.getAccountKey()));
 	}
 
 	@Test
@@ -34,13 +36,17 @@ public class DIDKeyAuthorizerTest {
 		var venue=AKeyPair.createSeeded(123).getAccountKey();
 		var other=AKeyPair.createSeeded(456).getAccountKey();
 		var base=DID.forKey(venue);
-		assertTrue(DIDKeyAuthorizer.HOSTED.safeAuthorises(base,venue));
+		var state=DIDKeyAuthorizer.forState(InitTest.STATE);
+		assertTrue(DIDKeyAuthorizer.CONVEX.safeAuthorises(base,venue));
 		for (String suffix:List.of(":u:sample",":u:sample:g:scout",":service",":a%3Ab:two")) {
 			var actor=base.append(suffix);
 			assertEquals(venue,DIDKey.controllerKey(actor));
 			assertTrue(DIDKeyAuthorizer.HOSTED.safeAuthorises(actor,venue));
-			assertFalse(DIDKeyAuthorizer.HOSTED.safeAuthorises(actor,other));
-			assertFalse(DIDKeyAuthorizer.CONVEX.safeAuthorises(actor,venue));
+			assertFalse(DIDKeyAuthorizer.CONVEX.safeAuthorises(actor,other));
+			assertTrue(DIDKeyAuthorizer.CONVEX.safeAuthorises(actor,venue));
+			assertTrue(state.safeAuthorises(actor,venue));
+			assertFalse(state.safeAuthorises(actor,other));
+			assertFalse(DIDKeyAuthorizer.STRICT.safeAuthorises(actor,venue));
 			assertNull(DID.keyFromDID(actor));
 			assertEquals(DIDResolution.INVALID_DID,DIDKey.resolve(actor).getErrorType());
 		}
