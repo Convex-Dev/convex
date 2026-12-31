@@ -27,8 +27,13 @@ class SocialDirectoryTest {
 		var profile=Social.create(alice).user(alice.getAccountKey()).profile();
 		var a=AKeyPair.generate().getAccountKey();
 		var b=AKeyPair.generate().getAccountKey();
-		profile.setName("Alice");
+		assertFalse(SocialDirectory.isListed(profile,a));
+		SocialDirectory.setListed(profile,a,false);
+		assertFalse(profile.exists());
 		SocialDirectory.setListed(profile,a,true);
+		assertTrue(SocialDirectory.isListed(profile,a));
+		assertNull(profile.name());
+		profile.setName("Alice");
 		SocialDirectory.setListed(profile,b,true);
 		SocialDirectory.setListed(profile,a,false);
 		assertTrue(SocialDirectory.isListed(profile,b));

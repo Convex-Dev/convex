@@ -32,7 +32,8 @@ Use `SocialDirectory.metadata` to include a `:social` vector of up to 64 distinc
 Social DIDs (each up to 1024 bytes) alongside other metadata. Publish the whole
 identity again with a later timestamp to change or withdraw the list. Each
 subject also names the node in the `:nodes` vector of its signed Social profile
-(`setListed`) or its direct-key identity. A hosted user or agent signs for its
+(`setListed`, even before choosing a display name) or its direct-key identity.
+A hosted user or agent signs for its
 [full DID](https://docs.convex.world/docs/cad/did) in the profile. A host must
 serve the listed profiles and following declarations for readers to find them.
 

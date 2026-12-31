@@ -6,9 +6,12 @@ import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
+import convex.core.data.AVector;
+import convex.core.data.AccountKey;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
+import convex.core.data.Vectors;
 import convex.core.lang.RT;
 import convex.lattice.MapComponent;
 import convex.lattice.MergeConflictException;
@@ -52,6 +55,22 @@ public final class Profile extends MapComponent<Keyword,ACell>
 		AString value=Strings.create(Objects.requireNonNull(name,"Name must not be null"));
 		if (!validName(value)) throw new IllegalArgumentException("A name must be 1 to "+MAX_NAME_BYTES+" bytes and not blank");
 		put(Keywords.NAME,value);
+	}
+
+	/** Name or withdraw a node in this public profile. The first association can be the first edit. */
+	public void setNode(AccountKey node,boolean listed) {
+		Objects.requireNonNull(node);
+		storage.update(fields -> {
+			ACell old=fields==null?null:fields.get(Keywords.NODES);
+			if (old!=null && !(old instanceof AVector<?>)) throw new IllegalArgumentException("Expected a vector of nodes");
+			AVector<?> nodes=old==null?Vectors.empty():(AVector<?>)old;
+			if (nodes.contains(node)==listed) return fields;
+			AVector<ACell> keys=Vectors.empty();
+			for (ACell key:nodes) if (!node.equals(key)) keys=keys.conj(key);
+			if (listed) keys=keys.conj(node);
+			if (fields==null) fields=Maps.empty();
+			return keys.isEmpty()?fields.dissoc(Keywords.NODES):fields.assoc(Keywords.NODES,keys);
+		});
 	}
 
 	/** Declare an empty profile, including before the first edit. */

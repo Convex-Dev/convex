@@ -79,18 +79,7 @@ public final class SocialDirectory implements AutoCloseable {
 
 	/** Edit the subject's signed profile, preserving other associations and fields. */
 	public static void setListed(Profile profile,AccountKey node,boolean listed) {
-		if (node==null) throw new IllegalArgumentException("Expected a node key");
-		profile.transact(draft -> {
-			if (listed==isListed(draft,node)) return null;
-			ACell old=draft.get(Keywords.NODES);
-			if (old!=null && !(old instanceof AVector<?>)) throw new IllegalArgumentException("Expected a vector of nodes");
-			AVector<ACell> keys=Vectors.empty();
-			if (old instanceof AVector<?> nodes) for (ACell key:nodes) if (!node.equals(key)) keys=keys.conj(key);
-			if (listed) keys=keys.conj(node);
-			if (keys.isEmpty()) draft.remove(Keywords.NODES);
-			else draft.put(Keywords.NODES,keys);
-			return null;
-		});
+		profile.setNode(node,listed);
 	}
 
 	private static List<AString> candidates(IdentityInfo identity) {
