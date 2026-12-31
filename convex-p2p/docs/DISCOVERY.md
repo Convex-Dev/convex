@@ -79,7 +79,7 @@ Keep the lifetime and authority of each kind of data visible in the host API.
 | --- | --- | --- |
 | Authenticated connections | Connection manager for the chosen replication group | Live routes, including authenticated inbound connections. Recheck after disconnects and restarts. |
 | Discovered nodes and principals | `P2PRegion` and `P2PIdentities` | Locally retained signed advertisements and publications. The node may replicate them onwards. |
-| Seeds, contact history and blocks | The node's [local state](../README.md#local-state) | Operational choices and observations that can affect dialing and admission after restart. |
+| Seeds, contact history, blocks and allowed nodes | The node's [local state](../README.md#local-state) | Operational choices and observations that can affect dialing and admission after restart. |
 | Personal references and labels | Storage selected by the embedding application for the acting principal | Private choices. Saving a key alone should have no effect on dialing, trust or publication. |
 | Permission to use an operation | The service exposing it | Check the caller and requested action on every invocation. A signed listing provides no grant. |
 

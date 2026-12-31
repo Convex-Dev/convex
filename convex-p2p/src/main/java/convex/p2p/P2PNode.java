@@ -8,6 +8,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
@@ -33,6 +34,7 @@ import convex.api.ConvexRemote;
 import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.auth.did.DIDResolver;
+import convex.core.ErrorCodes;
 import convex.core.Result;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
@@ -61,6 +63,7 @@ import convex.core.store.AStore;
 import convex.core.util.ConfigUtils;
 import convex.core.util.ThreadUtils;
 import convex.core.util.Utils;
+import convex.lattice.AccessList;
 import convex.lattice.LatticeHost;
 import convex.lattice.ValueComponent;
 import convex.lattice.Watch;
@@ -73,6 +76,7 @@ import convex.net.PeerResolver;
 import convex.net.PeerTarget;
 import convex.net.Transports;
 import convex.node.LatticeConnectionManager;
+import convex.node.LatticeGroupPolicy;
 import convex.node.LatticeListener;
 import convex.node.LatticeNode;
 import convex.node.LatticePropagator;
@@ -115,11 +119,13 @@ import convex.social.Social;
  * <p><b>Inbound policy.</b> The application-owned listener denies all network
  * lattice traffic until an operator assigns inbound connections to a propagator.
  * {@link #create} leaves that policy unset (deny-by-default); use
- * {@link #serveAllInbound()} for an intentionally public single-view node, or
- * configure the listener returned by {@link #getTransport()}.
- * Assignment permits zero-trust public access but does not authenticate or upgrade the
- * connection. Complete social values still pass follow-aware DID admission before
- * persistence.</p>
+ * {@link #serveAllInbound()} for a node serving a single view, or
+ * configure the listener returned by {@link #getTransport()}. {@link #listen} opens
+ * another listener while the node runs.
+ * Which nodes the view is for is the {@link #INBOUND} setting: any node, or only those
+ * this node allows with {@link #allow}. Assignment itself does not authenticate or
+ * upgrade the connection. Complete social values still pass follow-aware DID admission
+ * before persistence.</p>
  *
  * <p><b>Layering.</b> {@link NodeServer} is the schema-independent replication layer
  * over the assembled host and merges nothing. The {@link P2PApplication} is the host's
@@ -174,6 +180,27 @@ public class P2PNode implements Closeable {
 	 */
 	public static final AString ROOMS=Strings.intern("rooms");
 
+	/**
+	 * Node configuration key: which nodes this node serves over connections they open,
+	 * {@code "anyone"} (the default) or {@code "allowed"}, as {@link Inbound} describes.
+	 */
+	public static final AString INBOUND=Strings.intern("inbound");
+
+	/** Which nodes this node serves over connections they open. A blocked node is never served. */
+	public enum Inbound {
+		/** Any node, as suits a public node. */
+		ANYONE,
+		/**
+		 * Only nodes that prove a key this node allows, and nodes it holds a connection
+		 * to that it opened itself. Any other node that proves its key is refused every
+		 * read and push, and is listed in {@link P2PNode#requests()}.
+		 */
+		ALLOWED;
+
+		/** The setting as {@link P2PNode#INBOUND} holds it. */
+		@Override public String toString() { return name().toLowerCase(Locale.ROOT); }
+	}
+
 	/** Most seed nodes a configuration may list, and a node's live list may hold. */
 	public static final int MAX_SEEDS=Seeds.MAX_SEEDS;
 
@@ -206,6 +233,11 @@ public class P2PNode implements Closeable {
 	private final NodeConfig config;
 	private final AKeyPair keyPair;
 	private final PointOfPresence pointOfPresence;
+	/** Nodes refused while this node serves only those it allows. */
+	private final ConnectionRequests requests;
+	private volatile Inbound inbound;
+	/** The listener opened by {@link #listen}, or null. */
+	private volatile LatticeListener opened;
 	private BiConsumer<Convex,Throwable> initialisationFailureHandler=P2PNode::reportInitialisationFailure;
 	private final ConcurrentHashMap<Convex,CompletableFuture<Void>> initialisations=
 		new ConcurrentHashMap<>();
@@ -255,8 +287,11 @@ public class P2PNode implements Closeable {
 		// The application merges incoming roots through its projection; the
 		// propagator group publishes through the same projection.
 		propagator.setPublicationFilter(application::project);
-		propagator.setApplicationMessageHandler(pointOfPresence::handle);
+		propagator.setApplicationMessageHandler(message -> serves(message.getConnection()) && pointOfPresence.handle(message));
 		propagator.setInboundLatticeListener(this::onAcceptedInbound);
+		this.requests=new ConnectionRequests(application.clock());
+		propagator.setInboundAuthenticationListener(this::inboundAuthenticated);
+		setInbound(inbound(config));
 		installPeerResolver(PeerResolver.defaultDIDResolver());
 	}
 
@@ -325,6 +360,22 @@ public class P2PNode implements Closeable {
 		if (!(value instanceof AVector<?> list)) throw new IllegalArgumentException(ROOMS+" must be a list of room IDs");
 		for (ACell entry:list) rooms.add(roomID(entry==null?null:entry.toString()));
 		return rooms;
+	}
+
+	/**
+	 * Reads which nodes a configuration serves, under {@link #INBOUND}.
+	 *
+	 * @param config node configuration
+	 * @return the setting, {@link Inbound#ANYONE} if absent
+	 * @throws IllegalArgumentException if it is not a known setting
+	 */
+	public static Inbound inbound(NodeConfig config) {
+		ACell value=config.getMap().get(INBOUND);
+		if (value==null) return Inbound.ANYONE;
+		for (Inbound setting:Inbound.values()) {
+			if (setting.toString().equals(value.toString())) return setting;
+		}
+		throw new IllegalArgumentException("'"+INBOUND+"' must be \"anyone\" or \"allowed\": "+value);
 	}
 
 	/**
@@ -622,10 +673,10 @@ public class P2PNode implements Closeable {
 	}
 
 	/**
-	 * Grants every inbound network connection this application's public propagation
+	 * Assigns every inbound network connection to this application's propagation
 	 * group, except one from an IP address this node has blocked, which is closed.
-	 * This is appropriate only for an intentionally public node serving a single
-	 * lattice view.
+	 * This is appropriate only for a node serving a single lattice view. Which nodes
+	 * are served it is the {@link Inbound} setting's choice.
 	 * The connection remains untrusted unless the independent node-key challenge
 	 * succeeds, and the application still takes only the social owners it wants.
 	 * May be called while running: connections accepted afterwards use the group,
@@ -635,10 +686,168 @@ public class P2PNode implements Closeable {
 	 * @return this node, for chaining
 	 */
 	public P2PNode serveAllInbound() {
-		Blocklist blocklist=application.blocklist();
-		network.getListener().setSelector(connection ->
-			blocklist.refuses(connection.getRemoteAddress())?null:propagator);
+		network.getListener().setSelector(this::assign);
 		return this;
+	}
+
+	private LatticePropagator assign(AConnection connection) {
+		return application.blocklist().refuses(connection.getRemoteAddress())?null:propagator;
+	}
+
+	/**
+	 * Opens a listener for connections from other nodes while this node runs, besides
+	 * any it was configured with, and assigns them as {@link #serveAllInbound()} does.
+	 * This node's record does not change, so it advertises no new address: other nodes
+	 * connect only if told where.
+	 *
+	 * @param config the listener's port, bind address and physical limits; other
+	 *        settings are not read
+	 * @return the address the listener is bound to
+	 * @throws IOException if it cannot bind or start; the node runs on without it
+	 * @throws InterruptedException if opening it is interrupted
+	 * @throws IllegalStateException if this node is not running, or a listener opened
+	 *         here is still open
+	 * @throws IllegalArgumentException if the port is negative or the bind address invalid
+	 */
+	public synchronized InetSocketAddress listen(NodeConfig config) throws IOException, InterruptedException {
+		if (!server.isRunning()) throw new IllegalStateException("P2P node must be launched before listening");
+		if (opened!=null) throw new IllegalStateException("Already listening at "+opened.getHostAddress());
+		Integer port=config.getPort();
+		if (port!=null && port<0) throw new IllegalArgumentException("Listening needs a port: "+port);
+		LatticeListener listener=network.addListener(config,this::assign);
+		opened=listener;
+		return listener.getHostAddress();
+	}
+
+	/**
+	 * Closes the listener {@link #listen} opened, with every connection it accepted.
+	 * Connections this node opened stay.
+	 *
+	 * @return whether one was open
+	 */
+	public synchronized boolean stopListening() {
+		LatticeListener listener=opened;
+		if (listener==null) return false;
+		opened=null;
+		return network.removeListener(listener);
+	}
+
+	/** Which nodes this node serves over connections they open. */
+	public Inbound getInbound() {
+		return inbound;
+	}
+
+	/**
+	 * Changes which nodes this node serves over connections they open, at once and for
+	 * connections already open. When it narrows, a connection from a node no longer
+	 * served is closed. When it widens, {@link #requests()} empties and the nodes that
+	 * were refused can connect again. The change lasts until this node closes: its
+	 * configuration decides again at the next start.
+	 *
+	 * @param setting nodes to serve
+	 */
+	public synchronized void setInbound(Inbound setting) {
+		inbound=Objects.requireNonNull(setting);
+		if (setting==Inbound.ALLOWED) {
+			// Any node may prove its key, so that one refused can be listed; a blocked one need not
+			propagator.setPolicy(LatticeGroupPolicy.members(this::admits).withAuthentication(key -> !isBlocked(key)));
+			closeUnadmitted();
+		} else {
+			propagator.setPolicy(LatticeGroupPolicy.DEFAULT);
+			requests.clear();
+		}
+	}
+
+	/** Whether a node may read from and push to this node when it serves only nodes it allows. */
+	private boolean admits(AccountKey node) {
+		return !isBlocked(node) && (isAllowed(node) || dialled(node));
+	}
+
+	/** Whether this node holds a live connection it opened, on which a node proved its key. */
+	private boolean dialled(AccountKey node) {
+		Convex peer=propagator.getConnectionManager().getConnection(node);
+		return peer!=null && node.equals(peer.getVerifiedPeer());
+	}
+
+	/** Whether a connection's messages are taken: point messages need the same permission as a push. */
+	private boolean serves(AConnection connection) {
+		return connection==null || propagator.getPolicy().allowsPush(connection.getTrustedKey());
+	}
+
+	/** A node has proved its key on a connection it opened: one this node will refuse is a request. */
+	private void inboundAuthenticated(AConnection connection,AccountKey node) {
+		if (inbound!=Inbound.ALLOWED || admits(node)) return;
+		requests.record(connection,node);
+		// Allowed or served meanwhile, perhaps before the request was there to remove
+		if (inbound!=Inbound.ALLOWED || admits(node)) requests.remove(node);
+	}
+
+	/** Closes the routes opened by nodes this node no longer serves; one that tries again is a request. */
+	private void closeUnadmitted() {
+		LatticeConnectionManager manager=propagator.getConnectionManager();
+		for (AccountKey node:manager.getAuthenticatedRouteKeys()) {
+			AConnection route=manager.getUpgradedInboundConnection(node);
+			if (route!=null && !admits(node)) route.close();
+		}
+	}
+
+	/**
+	 * The nodes this node has lately refused because it serves only those it allows, by
+	 * node key: a live, read-only view of {@link ConnectionRequests}. Each proved its
+	 * key. Allowing or blocking a node removes its request.
+	 */
+	public ValueComponent<AHashMap<AccountKey,AHashMap<Keyword,ACell>>> requests() {
+		return requests.view();
+	}
+
+	/**
+	 * Allows a node to connect to this one, which matters while this node serves only
+	 * nodes it allows. A connection the node was refused on is closed, so the node
+	 * connects again and is served. A blocked node stays refused. The allowed nodes are
+	 * synced into this node's {@code :local} record, which the host keeps; a node
+	 * without a key forgets them when it closes.
+	 *
+	 * @param node key of the node to allow
+	 * @return whether it was not allowed before
+	 */
+	public boolean allow(AccountKey node) {
+		if (node==null) throw new IllegalArgumentException("Node key must not be null");
+		boolean added=application.allowed().add(node);
+		application.syncHost();
+		requests.remove(node);
+		return added;
+	}
+
+	/**
+	 * Stops allowing a node. While this node serves only nodes it allows, a connection
+	 * the node opened is closed. The change is synced as for {@link #allow}.
+	 *
+	 * @param node key of the node
+	 * @return whether it was allowed
+	 */
+	public boolean disallow(AccountKey node) {
+		boolean removed=application.allowed().remove(node);
+		application.syncHost();
+		if (inbound==Inbound.ALLOWED) closeUnadmitted();
+		return removed;
+	}
+
+	/** Whether a node is allowed to connect. A node both allowed and blocked is refused. */
+	public boolean isAllowed(AccountKey node) {
+		return application.allowed().contains(node);
+	}
+
+	/** The nodes allowed to connect to this one, in key order. */
+	public List<AccountKey> allowedNodes() {
+		AccessList<AccountKey> allowed=application.allowed();
+		Index<AccountKey,ACell> listed=allowed.exists()?allowed.value():null;
+		List<AccountKey> nodes=new ArrayList<>();
+		if (listed!=null) for (ACell key:listed.keySet()) {
+			// An index may hold its keys as plain blobs
+			AccountKey node=RT.ensureAccountKey(key);
+			if (allowed.contains(node)) nodes.add(node);
+		}
+		return nodes;
 	}
 
 	/**
@@ -817,6 +1026,8 @@ public class P2PNode implements Closeable {
 			drop(peerKey);
 			return;
 		}
+		// Served now, as when this node has connected to one it refused: it need not ask any more
+		requests.remove(peerKey);
 		ContactRecords contacts=application.contacts();
 		if (contacts!=null) contacts.contacted(peerKey,dialledAddress(peerKey));
 	}
@@ -896,8 +1107,11 @@ public class P2PNode implements Closeable {
 	 * @param address bootstrap node's TCP address
 	 * @return future completing after connection admission, own-identity merge and
 	 *         local merge of the bootstrap node's selective bootstrap paths, or failing
-	 *         with a {@link PeerRefusedException} if the node or address is blocked;
-	 *         otherwise it fails or is cancelled as
+	 *         with a {@link PeerRefusedException} if the node or address is blocked, or
+	 *         the node does not serve this one, as when it has yet to allow it. The
+	 *         connection then stays open. When that node allows this one it closes the
+	 *         connection, and this node connects again and bootstraps. Otherwise it
+	 *         fails or is cancelled as
 	 *         {@link LatticeConnectionManager#connectPeer(AccountKey, InetSocketAddress)} does
 	 */
 	public CompletableFuture<Convex> connect(AccountKey peerKey, InetSocketAddress address) {
@@ -1371,6 +1585,7 @@ public class P2PNode implements Closeable {
 		named.remove(node);
 		application.syncHost();
 		drop(node);
+		requests.remove(node);
 		return added;
 	}
 
@@ -1390,6 +1605,7 @@ public class P2PNode implements Closeable {
 		Blocklist blocklist=application.blocklist();
 		boolean added=blocklist.block(address);
 		application.syncHost();
+		requests.removeIf((node,ip) -> ip!=null && blocklist.isBlocked(ip));
 		LatticeConnectionManager manager=propagator.getConnectionManager();
 		Map<AccountKey,NodeInfo> records=application.directory().records();
 		Set<AccountKey> affected=new HashSet<>();
@@ -1626,6 +1842,10 @@ public class P2PNode implements Closeable {
 		var payload=Vectors.create(MessageTag.LATTICE_VALUE,NodeDirectory.REGISTRY_PATH,ownEntry);
 		Message update=Message.create(MessageType.LATTICE_VALUE,payload);
 		return peer.request(update).thenApply(result -> {
+			if (result!=null && ErrorCodes.TRUST.equals(result.getErrorCode())) {
+				throw new CompletionException(new PeerRefusedException(
+					"Node "+peer.getVerifiedPeer()+" does not accept connections from this node"));
+			}
 			if (result==null || result.isError()) {
 				throw new CompletionException(new IOException(
 					"Remote node rejected own NodeInfo update: "+result));
@@ -1687,9 +1907,14 @@ public class P2PNode implements Closeable {
 		return network.getListener().getPort();
 	}
 
-	/** Returns the bound inbound TCP address, or {@code null} when none is open. */
+	/**
+	 * Returns the inbound TCP address this node is bound to, from its configuration or
+	 * else from {@link #listen}, or {@code null} when it is not listening.
+	 */
 	public InetSocketAddress getHostAddress() {
-		return network.getHostAddress();
+		InetSocketAddress configured=network.getHostAddress();
+		LatticeListener listener=opened;
+		return (configured!=null || listener==null)?configured:listener.getHostAddress();
 	}
 
 	/**
@@ -1725,7 +1950,8 @@ public class P2PNode implements Closeable {
 	 * any configured seeds and runs until the JVM is terminated.
 	 *
 	 * <p>The optional argument is a JSON5 file holding the node configuration, such as
-	 * {@code port}, {@code url}, {@code maxNodeRecords}, {@code seeds} and {@code rooms}, plus
+	 * {@code port}, {@code bind}, {@code url}, {@code inbound}, {@code maxNodeRecords},
+	 * {@code seeds} and {@code rooms}, plus
 	 * {@code store}, the Etch store file, and {@code keypair}, the node key's Ed25519
 	 * seed in hex. A store needs a stable key, since the node keeps its own record and
 	 * its contact records under it. Without a store the node uses a temporary one, and

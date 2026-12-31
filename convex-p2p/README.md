@@ -450,6 +450,10 @@ A node that listens for connections can carry [public rooms](../convex-social/do
 for members who cannot reach each other. List their IDs under `rooms`, or pass `--room`.
 They are joined at start and remembered like seeds, until the node leaves them.
 
+A node that listens serves anyone by default. With `inbound: "allowed"` it serves only
+the nodes it allows ([who may connect](#who-may-connect)). `bind` limits the listener to
+one IP address, or with `"localhost"` to programs on the same computer.
+
 An application can run the same service with `P2PService.open(settings)`, which takes the
 contents of this file. Closing it saves everything and stops the node, as JVM shutdown does.
 
@@ -546,11 +550,41 @@ or a host, which it never dials and, for an IP address, takes no connection from
 `unblock` and `isBlocked` take the same arguments. Each change syncs the host, so the
 list survives a restart; a node without a key keeps it in memory.
 
+## Who may connect
+
+The `inbound` setting says which nodes a node serves over connections they open:
+
+| `inbound` | Served |
+| --- | --- |
+| `"anyone"` (default) | Any node, as suits a public node |
+| `"allowed"` | Nodes that prove a key this node allows, and nodes it has itself connected to |
+
+A blocked node is never served, even if allowed. Any other node is refused every read,
+push and point message until it is allowed. If it proves its key, it is listed in
+`node.requests()`:
+
+```java
+var node = service.node();
+node.setInbound(P2PNode.Inbound.ALLOWED);        // or `inbound: "allowed"` in the settings
+var address = node.listen(NodeConfig.port(18888)); // a listener opened while running
+
+node.requests().value();   // {<node key> {:first-tried t :last-tried t :address "192.0.2.7"}}
+node.allow(nodeKey);       // the node connects again by itself, and is served
+node.disallow(nodeKey);    // its connection closes
+node.stopListening();
+```
+
+The node that was refused sees `connect` fail with a `PeerRefusedException`. Requests
+are bounded, one for each IP address, and are kept in memory only. The allowed nodes are
+kept in the `:p2p` record as the blocklist is. `setInbound` and `listen` last until the
+node closes. `listen` advertises nothing: tell others the address yourself, or set `url`.
+
 ## Security
 
 Inbound network lattice traffic is **denied by default**. A node serves queries and
 accepts values only once the operator assigns inbound connections to a propagator —
-either via `serveAllInbound()` for a public single-view node, or a custom policy set
+via `serveAllInbound()` or `listen` for a node serving a single view, to the nodes
+[`inbound`](#who-may-connect) names, or a custom policy set
 on the application-owned listener returned by `getTransport()`. See
 `convex-peer`'s `LatticeListener` and `NodeServer` for the full capability model.
 Operator assignment is not authentication and does not add the connection to
@@ -559,8 +593,8 @@ key of the NodeInfo the connection delivered. The challenge and response both
 have verified Ed25519 signatures and bind a random nonce, the opposite party's node
 key as audience, and the fixed `convex-lattice-peer-v1` context.
 
-An unverified assigned connection may submit complete `LATTICE_VALUE` messages, because
-the P2P data is public, but it cannot stage unsolicited `DATA` or trigger missing-cell
+A node that serves anyone lets an unverified assigned connection submit complete
+`LATTICE_VALUE` messages, because the P2P data is public, but it cannot stage unsolicited `DATA` or trigger missing-cell
 acquisition. Complete values are handed to the P2P application, which takes the
 identity region whole, the node registry by its own rule
 ([retention](../convex-peer/docs/P2P_DESIGN.md#retention)) and, from the social

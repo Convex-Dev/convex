@@ -115,8 +115,13 @@ final class Blocklist {
 
 	/** Whether this node refuses a connection from a remote address: its IP address is blocked. */
 	boolean refuses(InetSocketAddress remote) {
-		if (remote==null || remote.getAddress()==null) return false;
-		return list.contains(Strings.create(ip(remote.getAddress())));
+		AString address=ip(remote);
+		return address!=null && list.contains(address);
+	}
+
+	/** The IP address of a remote endpoint in stored form, or null if it has none. */
+	static AString ip(InetSocketAddress remote) {
+		return (remote==null || remote.getAddress()==null)?null:Strings.create(ip(remote.getAddress()));
 	}
 
 	/** The transports a node advertises without those this node refuses to dial; the same vector if none is refused. */

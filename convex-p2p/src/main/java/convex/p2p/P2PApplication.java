@@ -90,6 +90,7 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	private final Map<Keyword,LocalRecord> locals=new ConcurrentHashMap<>();
 	private final ContactRecords contacts;
 	private final Blocklist blocklist;
+	private final AccessList<AccountKey> allowed;
 	private final Seeds seeds;
 	private final NodeRegistry registry;
 	private final P2PIdentities identities;
@@ -135,9 +136,10 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		// Only a node that can sign its own :local slot keeps contact records
 		this.contacts=ownsSlot()?new ContactRecords(cursor(),ownKey,this::signSlot,clock):null;
 		if (contacts!=null) locals.put(P2PLattice.KEY_P2P,contacts);
-		// The blocklist and seed list share the contact records' :local record; a node
-		// without that record keeps them in memory of its own
+		// These lists share the contact records' :local record; a node without that
+		// record keeps them in memory of its own
 		this.blocklist=(contacts==null)?new Blocklist(new Root<>(),clock):contacts.blocklist();
+		this.allowed=(contacts==null)?new AccessList<>(new Root<>(),clock):contacts.allowed();
 		this.seeds=(contacts==null)?new Seeds(new Root<>(),clock):contacts.seeds();
 		this.socialPolicy=new SocialReplicationPolicy(regions,didAuthorizer,clock,
 			(contacts==null)?new AccessList<>(new Root<>(),clock):contacts.rooms());
@@ -186,6 +188,9 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 
 	/** The nodes and addresses this node refuses. */
 	Blocklist blocklist() { return blocklist; }
+
+	/** The nodes this node allows to connect to it when it serves only those. */
+	AccessList<AccountKey> allowed() { return allowed; }
 
 	/** The seed nodes this node joins the network through. */
 	Seeds seeds() { return seeds; }

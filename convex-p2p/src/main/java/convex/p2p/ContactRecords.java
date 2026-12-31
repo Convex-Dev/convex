@@ -30,13 +30,14 @@ import convex.lattice.cursor.AForkableCursor;
  * {:timestamp t
  *  :contacts {&lt;node key&gt; {:last-contact t, :address "tcp://host:port", :failures n, :last-failure t}}
  *  :blocked  {&lt;node key or address&gt; {}}
+ *  :allowed  {&lt;node key&gt; {}}
  *  :seeds    {&lt;peer URI&gt; {:key &lt;expected key&gt;}}
  *  :rooms    {&lt;room ID&gt; {}}}
  * </pre>
  *
- * <p>The same record holds this node's {@link Blocklist} at {@code :blocked}, its
- * {@link Seeds} at {@code :seeds} and the public rooms it has joined at {@code :rooms},
- * so all are synced and signed together.</p>
+ * <p>The same record holds this node's {@link Blocklist} at {@code :blocked}, the nodes
+ * it allows to connect at {@code :allowed}, its {@link Seeds} at {@code :seeds} and the
+ * public rooms it has joined at {@code :rooms}, so all are synced and signed together.</p>
  *
  * <p>A node that answered and has not failed since keeps that standing whether or not
  * this node is connected to it: time alone is no evidence against it. At most
@@ -61,6 +62,7 @@ public final class ContactRecords extends LocalRecord {
 	static final Keyword ADDRESS=Keyword.intern("address");
 	static final Keyword FAILURES=Keyword.intern("failures");
 	static final Keyword LAST_FAILURE=Keyword.intern("last-failure");
+	private static final Keyword ALLOWED=Keyword.intern("allowed");
 	private static final Keyword ROOMS=Keyword.intern("rooms");
 
 	private final Supplier<CVMLong> clock;
@@ -76,6 +78,11 @@ public final class ContactRecords extends LocalRecord {
 	/** The blocklist this record holds at {@code :blocked}. */
 	Blocklist blocklist() {
 		return new Blocklist(field(Blocklist.KEY,null),clock);
+	}
+
+	/** The nodes allowed to connect to this one, which this record holds at {@code :allowed}. */
+	AccessList<AccountKey> allowed() {
+		return new AccessList<>(field(ALLOWED,null),clock);
 	}
 
 	/** The seed list this record holds at {@code :seeds}. */

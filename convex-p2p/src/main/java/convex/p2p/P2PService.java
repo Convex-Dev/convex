@@ -26,8 +26,8 @@ import convex.node.NodeConfig;
  * every 30 seconds. {@link #close} and JVM shutdown both stop it once, saving everything,
  * in the order convex-peer/docs/SHUTDOWN.md prescribes.
  *
- * <p>The node accepts any inbound connection to its public view, as
- * {@link P2PNode#serveAllInbound} does, if it is configured to listen.</p>
+ * <p>If it is configured to listen, the node serves its view as
+ * {@link P2PNode#serveAllInbound} does, to the nodes {@link P2PNode#INBOUND} names.</p>
  */
 public final class P2PService implements AutoCloseable {
 	private static final Logger log=LoggerFactory.getLogger(P2PService.class);
@@ -70,9 +70,11 @@ public final class P2PService implements AutoCloseable {
 		}
 		// The key stays out of the configuration given to the node
 		NodeConfig config=NodeConfig.create(settings.dissoc(P2PNode.STORE).dissoc(P2PNode.KEYPAIR));
-		// Invalid seeds and rooms fail before the store opens
+		// Invalid settings fail before the store opens
 		P2PNode.seeds(config);
 		P2PNode.rooms(config);
+		P2PNode.inbound(config);
+		config.getBindAddress();
 		AKeyPair keyPair=(configuredKey!=null)?configuredKey:AKeyPair.generate();
 		log.info("Node key: {}",keyPair.getAccountKey().toChecksumHex());
 		AStore store=(storeFile!=null)
