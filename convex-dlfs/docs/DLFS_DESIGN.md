@@ -1116,14 +1116,20 @@ explicitly synced.
 ### DLFSBrowser
 
 The DLFSBrowser runs a `NodeServer` backed by an Etch store (default
-`~/.convex/dlfs/dlfs.db`). The lattice value is a `MapLattice<DLFSLattice>`
-mapping drive names to DLFS node trees. Each drive is a `DLFSLocal` backed by a
-descended cursor into this map.
+`~/.convex/dlfs/dlfs.db`), with no network listener and no key of its own. The
+store holds [owner-signed drives](#owner-signed-drives).
 
-A WebDAV server starts alongside, exposing drives over HTTP. Since both GUI and
-WebDAV share the same `DLFSLocal` instances (same cursors), operations through
-either path are automatically consistent. The status bar shows the store path,
-WebDAV URL, and UNC path (Windows).
+The user picks an owner from the keys in their key ring. The browser shows that
+owner's drives and signs each change with their key. Until the key is unlocked,
+the drives are read-only. With no owner picked, it shows every owner's drives in
+the store, read-only, each named with the start of its owner's key.
+
+A WebDAV server starts alongside, serving the drives shown to programs on the same
+computer, without a login. Since both GUI and WebDAV share the same `DLFSLocal`
+instances (same cursors), operations through either path are automatically
+consistent, and a change through either is signed by the owner. A change to a
+read-only drive is refused with `403 Forbidden`. The status bar shows the store
+path, WebDAV URL, and UNC path (Windows).
 
 Drive management: create, delete, and switch drives via the UI. New drives are
 cursor-backed and registered in WebDAV automatically.

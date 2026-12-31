@@ -100,7 +100,7 @@ public class MainGUI extends AbstractGUI {
 	}
 
 	public void launchDLFS() {
-		adopt(new DLFSBrowser()).run();
+		adopt(new DLFSBrowser(node.addressBook())).run();
 	}
 
 	public void launchSocial() {

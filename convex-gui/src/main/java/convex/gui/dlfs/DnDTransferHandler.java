@@ -27,7 +27,7 @@ public abstract class DnDTransferHandler extends TransferHandler {
 
 	@Override
 	public boolean canImport(TransferSupport support) {
-		if (!support.isDrop()) {
+		if (!support.isDrop() || !dlfsPanel.isEditable()) {
 			return false;
 		}
 		return support.isDataFlavorSupported(DataFlavor.javaFileListFlavor);

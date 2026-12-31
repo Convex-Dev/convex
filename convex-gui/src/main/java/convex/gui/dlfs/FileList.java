@@ -30,7 +30,12 @@ public class FileList extends JList<Path> {
 				try {
 					Path p=getSelectedPath();
 					System.out.println("Deleting:"+ p);
-			    	if (p!=null) Files.delete(p);
+			    	if (p==null) return;
+			    	if (p.getFileSystem().isReadOnly()) {
+			    		Toast.display(null, "These files are shown read-only", Color.ORANGE);
+			    		return;
+			    	}
+			    	Files.delete(p);
 			    	refreshList();
 				} catch (IOException e) {
 					Toast.display(null, "Can't delete file!", Color.ORANGE);

@@ -50,6 +50,8 @@ public class DLFSPanel {
 	final JPanel treeButtons;
 	final JPanel filesButtons;
 	final JPanel viewerButtons;
+	private final JButton newFolderButton;
+	private final JButton deleteButton;
 
 	public DLFSPanel(DLFileSystem dlfs) {
 		this(dlfs, null);
@@ -73,20 +75,20 @@ public class DLFSPanel {
 
 		// Button panels
 		treeButtons = new JPanel(new MigLayout("insets 2", "[][]"));
-		JButton newFolderBtn = new JButton(SymbolIcon.get(0xe2c7, Toolkit.SMALL_ICON_SIZE));
-		newFolderBtn.setToolTipText("New Folder");
-		newFolderBtn.addActionListener(e -> promptNewFolder());
-		treeButtons.add(newFolderBtn);
+		newFolderButton = new JButton(SymbolIcon.get(0xe2c7, Toolkit.SMALL_ICON_SIZE));
+		newFolderButton.setToolTipText("New Folder");
+		newFolderButton.addActionListener(e -> promptNewFolder());
+		treeButtons.add(newFolderButton);
 		JButton refreshBtn = new JButton(SymbolIcon.get(0xe5d5, Toolkit.SMALL_ICON_SIZE));
 		refreshBtn.setToolTipText("Refresh");
 		refreshBtn.addActionListener(e -> refreshView());
 		treeButtons.add(refreshBtn);
 
 		filesButtons = new JPanel(new MigLayout("insets 2", "[]"));
-		JButton deleteBtn = new JButton(SymbolIcon.get(0xe872, Toolkit.SMALL_ICON_SIZE));
-		deleteBtn.setToolTipText("Delete");
-		deleteBtn.addActionListener(e -> promptDeleteFile());
-		filesButtons.add(deleteBtn);
+		deleteButton = new JButton(SymbolIcon.get(0xe872, Toolkit.SMALL_ICON_SIZE));
+		deleteButton.setToolTipText("Delete");
+		deleteButton.addActionListener(e -> promptDeleteFile());
+		filesButtons.add(deleteButton);
 
 		viewerButtons = new JPanel(new MigLayout("insets 2", "[]"));
 		JButton infoBtn = new JButton(SymbolIcon.get(0xe88e, Toolkit.SMALL_ICON_SIZE));
@@ -96,6 +98,7 @@ public class DLFSPanel {
 
 		directoryTree.setSelectionPath(directoryTree.getPathForRow(0));
 		lastRootHash = dlfs.getRootHash();
+		showEditable();
 		Refresh.whileShowing(treeScrollPane, 200, this::checkForChanges);
 	}
 
@@ -156,6 +159,25 @@ public class DLFSPanel {
 
 		directoryTree.setSelectionPath(directoryTree.getPathForRow(0));
 		lastRootHash = newDrive.getRootHash();
+		showEditable();
+	}
+
+	/** Whether the drive shown can be changed */
+	boolean isEditable() {
+		DLFileSystem dlfs = fileSystem;
+		return dlfs != null && !dlfs.isReadOnly();
+	}
+
+	private void showEditable() {
+		newFolderButton.setEnabled(isEditable());
+		deleteButton.setEnabled(isEditable());
+	}
+
+	/** Whether the drive shown can be changed, telling the user if not */
+	private boolean checkEditable() {
+		if (isEditable()) return true;
+		JOptionPane.showMessageDialog(treeScrollPane, "These files are shown read-only.", "Read-only", JOptionPane.INFORMATION_MESSAGE);
+		return false;
 	}
 
 	/** Last known root hash — used to detect external changes */
@@ -189,6 +211,7 @@ public class DLFSPanel {
 	// ========== UI Actions ==========
 
 	void promptNewFolder() {
+		if (!checkEditable()) return;
 		Path selected = getSelectedPath();
 		if (selected == null) return;
 		if (!Files.isDirectory(selected)) selected = selected.getParent();
@@ -221,6 +244,7 @@ public class DLFSPanel {
 	}
 
 	void promptDeleteFile() {
+		if (!checkEditable()) return;
 		Path selected = fileList.getSelectedPath();
 		if (selected == null) return;
 		int confirm = JOptionPane.showConfirmDialog(null,

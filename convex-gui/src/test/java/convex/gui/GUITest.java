@@ -15,6 +15,7 @@ import java.awt.EventQueue;
 import java.awt.GraphicsEnvironment;
 import java.awt.HeadlessException;
 import java.awt.event.WindowEvent;
+import java.util.concurrent.CompletableFuture;
 
 import javax.swing.JFrame;
 
@@ -29,10 +30,13 @@ import convex.core.crypto.wallet.HotWalletEntry;
 import convex.core.data.AccountKey;
 import convex.core.exceptions.InvalidDataException;
 import convex.gui.dlfs.DLFSBrowser;
+import convex.gui.identity.Identity;
 import convex.gui.keys.KeyRing;
+import convex.gui.node.UserAddressBook;
 import convex.gui.peer.PeerGUI;
 import convex.gui.repl.REPLClient;
 import convex.gui.tools.HackerTools;
+import convex.gui.utils.Async;
 import convex.gui.utils.Toolkit;
 import convex.lattice.fs.DLFileSystem;
 import convex.peer.PeerException;
@@ -169,12 +173,17 @@ public class GUITest {
 
 		java.io.File tempDb = java.io.File.createTempFile("dlfs-guitest-", ".db");
 		tempDb.deleteOnExit();
-		DLFSBrowser browser=new DLFSBrowser(tempDb);
+		var key=HotWalletEntry.create(AKeyPair.generate(),"test");
+		KeyRing.get().add(key);
+		DLFSBrowser browser=CompletableFuture.supplyAsync(()->new DLFSBrowser(tempDb,new UserAddressBook()),Async.EDT).get();
 		try {
+			CompletableFuture.runAsync(()->browser.setOwner(Identity.forKey(key.getPublicKey())),Async.EDT).get();
+			assertTrue(browser.createDrive("demo"));
 			DLFileSystem drive=browser.getDrive("demo");
 			assertNotNull(drive);
 			assertEquals(0,drive.getRoot().getNameCount());
 		} finally {
+			KeyRing.get().remove(key);
 			browser.close();
 		}
 	}

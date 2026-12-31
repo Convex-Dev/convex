@@ -11,9 +11,12 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.Test;
 
+import convex.core.crypto.AKeyPair;
+import convex.core.crypto.wallet.HotWalletEntry;
 import convex.core.data.AArrayBlob;
 import convex.core.data.ACell;
 import convex.core.data.Blobs;
@@ -22,8 +25,12 @@ import convex.core.data.prim.AInteger;
 import convex.core.data.prim.CVMLong;
 import convex.gui.components.DecimalAmountField;
 import convex.gui.components.Identicon;
+import convex.gui.identity.Identity;
+import convex.gui.keys.KeyRing;
 import convex.gui.models.ComboModel;
 import convex.gui.models.StateModel;
+import convex.gui.node.UserAddressBook;
+import convex.gui.utils.Async;
 import convex.gui.utils.RobinsonProjection;
 import convex.gui.wallet.TokenInfo;
 import convex.lattice.fs.DLFileSystem;
@@ -361,25 +368,34 @@ public class SmokeTest {
 
 	// ========== DLFSBrowser cursor-backed drive management ==========
 
-	/** Creates a DLFSBrowser backed by a temporary Etch store */
+	/** Creates a DLFSBrowser backed by a temporary Etch store, showing the drives of a new key */
 	private static convex.gui.dlfs.DLFSBrowser createTempBrowser() throws IOException {
 		assumeFalse(GraphicsEnvironment.isHeadless()); // DLFSBrowser extends AbstractGUI, needs display
 		File tempDb = File.createTempFile("dlfs-test-", ".db");
 		tempDb.deleteOnExit();
-		return new convex.gui.dlfs.DLFSBrowser(tempDb);
+		var key=HotWalletEntry.create(AKeyPair.generate(),"test");
+		return CompletableFuture.supplyAsync(()->{
+			var browser=new convex.gui.dlfs.DLFSBrowser(tempDb,new UserAddressBook());
+			// Only picking the owner needs their key in the key ring
+			KeyRing.get().add(key);
+			browser.setOwner(Identity.forKey(key.getPublicKey()));
+			KeyRing.get().remove(key);
+			return browser;
+		},Async.EDT).join();
 	}
 
 	@Test
 	public void testCursorBackedDriveCreation() throws IOException {
 		convex.gui.dlfs.DLFSBrowser browser = createTempBrowser();
 		try {
-			// Demo drive should exist from constructor
-			List<String> driveNames = browser.listDrives();
-			assertTrue(driveNames.contains("demo"), "Demo drive should exist");
+			assertEquals(List.of(), browser.listDrives());
+			assertTrue(browser.createDrive("demo"));
+			assertEquals(List.of("demo"), browser.listDrives());
 
 			DLFileSystem demo = browser.getDrive("demo");
 			assertNotNull(demo);
 			assertTrue(demo.isOpen());
+			Files.createDirectory(demo.getRoot().resolve("models"));
 			assertTrue(Files.isDirectory(demo.getRoot().resolve("models")));
 		} finally {
 			browser.close();
