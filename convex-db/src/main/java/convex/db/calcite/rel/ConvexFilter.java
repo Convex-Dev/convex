@@ -81,31 +81,11 @@ public class ConvexFilter extends Filter implements ConvexRel {
 		if (view instanceof TableView.Indexed indexed) {
 			return indexed.accessPaths(Collections.unmodifiableMap(literals), Set.copyOf(parameters));
 		}
-		if (view instanceof TableView.Keyed && scan.hasFirstColumnKey() && hasPrimaryKeyEquality(condition)) {
+		if (view instanceof TableView.Keyed && scan.hasFirstColumnKey()
+				&& (literals.get(0) != null || parameters.contains(0))) {
 			return List.of(new TableView.AccessPath("PRIMARY", 1, 1));
 		}
 		return List.of();
-	}
-
-	/**
-	 * Checks if a condition contains a primary key equality (column[0] = value/param).
-	 */
-	private static boolean hasPrimaryKeyEquality(RexNode condition) {
-		if (!(condition instanceof RexCall call)) return false;
-		if (call.getKind() == SqlKind.AND) {
-			for (var term : call.getOperands()) if (hasPrimaryKeyEquality(term)) return true;
-			return false;
-		}
-		if (call.getKind() != SqlKind.EQUALS) return false;
-		var operands = call.getOperands();
-		if (operands.size() != 2) return false;
-		if (operands.get(0) instanceof RexInputRef ref && ref.getIndex() == 0) {
-			return operands.get(1) instanceof RexLiteral || operands.get(1) instanceof RexDynamicParam;
-		}
-		if (operands.get(1) instanceof RexInputRef ref && ref.getIndex() == 0) {
-			return operands.get(0) instanceof RexLiteral || operands.get(0) instanceof RexDynamicParam;
-		}
-		return false;
 	}
 
 	@Override
@@ -132,7 +112,7 @@ public class ConvexFilter extends Filter implements ConvexRel {
 	private ConvexEnumerable tryIndexLookup(DataContext ctx) {
 		if (!(getInput() instanceof ConvexTableScan scan)) return null;
 		var constraints = equalities(condition, ctx, null);
-		if (constraints.isEmpty()) return null;
+		if (constraints != null && constraints.isEmpty()) return null;
 
 		ConvexTable convexTable = scan.getTable().unwrap(ConvexTable.class);
 		if (convexTable == null) return null;
@@ -141,11 +121,6 @@ public class ConvexFilter extends Filter implements ConvexRel {
 		// The lookup reads the scan's table, so only under the binding the scan was planned against
 		TableView view = convexTable.boundTable(scan.getBinding());
 		return filterTable(ctx, view, condition, getRowType(), constraints, null);
-	}
-
-	static boolean isPrimaryLookup(TableView view, RexNode condition) {
-		return !(view instanceof TableView.Indexed) && view.getBinding().primaryKey().equals(List.of(0))
-				&& hasPrimaryKeyEquality(condition);
 	}
 
 	/** A double below this magnitude equals at most one integer. */
@@ -186,7 +161,6 @@ public class ConvexFilter extends Filter implements ConvexRel {
 
 	static ConvexEnumerable filterTable(DataContext ctx, TableView view, RexNode condition, RelDataType rowType,
 			Map<Integer, ACell> equalities, String path) {
-		var constraints = probes(view, equalities);
 		// Recheck every predicate, including probed columns. An index may group
 		// values (for example case variants) that SQL considers distinct.
 		List<ACell[]> result = new ArrayList<>();
@@ -197,20 +171,33 @@ public class ConvexFilter extends Filter implements ConvexRel {
 				result.add(cells);
 			}
 		};
-		if (view instanceof TableView.Keyed keyed && isPrimaryLookup(view, condition) && constraints.get(0) != null) {
-			var row = keyed.selectByKey(constraints.get(0));
-			if (row != null) filter.accept(row);
-			return ConvexEnumerable.of(result);
-		}
-		if (!constraints.isEmpty() && view instanceof TableView.Indexed indexed) {
-			boolean visited = path == null ? indexed.tryCandidates(constraints, filter)
-					: indexed.tryCandidates(path, constraints, filter);
-			if (visited) return ConvexEnumerable.of(result);
-		}
-		view.forEachRow(filter);
+		if (!tryCandidates(view, equalities, path, filter)) view.forEachRow(filter);
 		return ConvexEnumerable.of(result);
 	}
 
+	/** False requests a scan. A successful probe may yield no rows or include extra candidates. */
+	static boolean tryCandidates(TableView view, Map<Integer, ACell> equalities, String path,
+			Consumer<AVector<ACell>> visit) {
+		if (equalities == null) return true; // a comparison with SQL NULL cannot match
+		if (equalities.isEmpty()) return false;
+		if (view instanceof TableView.Indexed indexed) {
+			var constraints = probes(view, equalities);
+			if (constraints.isEmpty()) return false;
+			return path == null ? indexed.tryCandidates(constraints, visit)
+					: indexed.tryCandidates(path, constraints, visit);
+		}
+		if (view instanceof TableView.Keyed keyed && equalities.get(0) != null
+				&& view.getBinding().primaryKey().equals(List.of(0))) {
+			var key = probeCell(view.getBinding().columnTypes()[0], equalities.get(0));
+			if (key == null) return false;
+			var row = keyed.selectByKey(key);
+			if (row != null) visit.accept(row);
+			return true;
+		}
+		return false;
+	}
+
+	/** A null map means the conjunction cannot match. A null entry means IS NULL. */
 	static Map<Integer, ACell> equalities(RexNode condition, DataContext ctx, Set<Integer> parameters) {
 		Map<Integer, ACell> result = new HashMap<>();
 		for (var term : RelOptUtil.conjunctions(condition)) {
@@ -224,6 +211,7 @@ public class ConvexFilter extends Filter implements ConvexRel {
 					var operand = operands.get(1 - i);
 					if (parameters != null && operand instanceof RexDynamicParam) parameters.add(ref.getIndex());
 					ACell value = resolveValue(operand, ctx);
+					if (value == null && ctx != null && operand instanceof RexDynamicParam) return null;
 					if (value != null) result.put(ref.getIndex(), value);
 				}
 			}

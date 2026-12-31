@@ -257,8 +257,12 @@ the primary rows. A residual filter such as `id <> 45` requires checking
 candidates before counting or skipping matches.
 
 Standalone `EXISTS` and `NOT EXISTS` on a single table with simple comparisons
-can test range emptiness or use `TableView.anyRow`. The B-tree stops at the
-first qualifying row. Calcite handles correlated subqueries and joins.
+test exact range emptiness when available. Otherwise they use the same equality
+probes as a filter, including composite keys on `TableView.Indexed`. Each
+candidate is checked against the full predicate until a match is found.
+The provider can still deliver more candidates through its consumer. An
+unavailable or declined probe falls back to `TableView.anyRow`. Calcite
+handles correlated subqueries and joins.
 
 ## Schema catalogue
 

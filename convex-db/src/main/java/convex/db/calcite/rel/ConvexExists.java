@@ -80,15 +80,13 @@ public final class ConvexExists extends SingleRel implements ConvexRel {
 	}
 
 	private boolean matches(TableView view, ConvexTableScan scan, DataContext ctx) {
-		// Keep direct key lookups on providers without exact ordered ranges.
-		if (condition != null && view instanceof TableView.Keyed keyed && ConvexFilter.isPrimaryLookup(view, condition)) {
-			var value = ConvexFilter.equalities(condition, ctx, null).get(0);
-			if (value == null) return false;
-			var probe = ConvexFilter.probeCell(view.getBinding().columnTypes()[0], value);
-			if (probe != null) {
-				var row = keyed.selectByKey(probe);
-				return row != null && matches(row, scan, ctx);
-			}
+		if (condition != null && (view instanceof TableView.Indexed || view instanceof TableView.Keyed)) {
+			var equalities = ConvexFilter.equalities(condition, ctx, null);
+			boolean[] found = {false};
+			if (ConvexFilter.tryCandidates(view, equalities, null, row -> {
+				if (!found[0]) found[0] = matches(row, scan, ctx);
+				else Cancellation.check(ctx);
+			})) return found[0];
 		}
 		return view.anyRow(row -> matches(row, scan, ctx));
 	}

@@ -102,19 +102,19 @@ public final class ConvexRangeScan extends TableScan implements ConvexRel {
 	static TableView.Scan request(RexNode condition, RelCollation order, long requested, DataContext ctx) {
 		var parameters = new HashSet<Integer>();
 		var equalities = ConvexFilter.equalities(condition, ctx, ctx == null ? parameters : null);
+		if (equalities == null) return null;
 		var bounds = new ArrayList<TableView.Bound>();
 		for (var term : RelOptUtil.conjunctions(condition)) {
 			if (!(term instanceof RexCall call)) continue;
 			var kind = call.getKind();
 			boolean lower = kind == SqlKind.GREATER_THAN || kind == SqlKind.GREATER_THAN_OR_EQUAL;
-			if (!lower && kind != SqlKind.LESS_THAN && kind != SqlKind.LESS_THAN_OR_EQUAL && kind != SqlKind.EQUALS) continue;
+			if (!lower && kind != SqlKind.LESS_THAN && kind != SqlKind.LESS_THAN_OR_EQUAL) continue;
 			boolean inclusive = kind == SqlKind.GREATER_THAN_OR_EQUAL || kind == SqlKind.LESS_THAN_OR_EQUAL;
 			var operands = call.getOperands();
 			int side = operands.get(0) instanceof RexInputRef ? 0 : 1;
 			if (!(operands.get(side) instanceof RexInputRef ref)) continue;
 			var other = operands.get(1 - side);
 			if (ctx != null && other instanceof RexDynamicParam p && ctx.get("?" + p.getIndex()) == null) return null;
-			if (kind == SqlKind.EQUALS) continue;
 			var value = ConvexFilter.resolveValue(other, ctx);
 			if (value == null && !(ctx == null && other instanceof RexDynamicParam)) continue;
 			bounds.add(new TableView.Bound(ref.getIndex(), side == 0 ? lower : !lower, inclusive, value));

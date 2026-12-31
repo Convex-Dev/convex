@@ -168,6 +168,71 @@ class IndexPlanningTest {
 		}
 	}
 
+	@Test void preparedExistsRechecksCompositeCandidatesAndFallsBackOnlyOnDecline() throws Exception {
+		class Composite implements DatabaseView, TableView.Indexed, TableView.Binding {
+			final List<AVector<ACell>> rows = List.of(Vectors.of(1, 1, 90), Vectors.of(1, 2, 10), Vectors.of(1, 3, 30));
+			int probes, scans;
+			boolean available = true;
+			@Override public String[] getTableNames() { return new String[]{"ITEMS"}; }
+			@Override public TableView getTableView(String name) { return "ITEMS".equals(name) ? this : null; }
+			@Override public Binding getBinding() { return this; }
+			@Override public String[] columnNames() { return new String[]{"A", "B", "PRICE"}; }
+			@Override public ColumnType[] columnTypes() { return new ColumnType[]{() -> "INTEGER", () -> "INTEGER", () -> "INTEGER"}; }
+			@Override public List<Integer> primaryKey() { return List.of(0, 1); }
+			@Override public long getRowCount() { return rows.size(); }
+			@Override public void forEachRow(Consumer<AVector<ACell>> action) { rows.forEach(action); }
+			@Override public boolean anyRow(Predicate<AVector<ACell>> match) {
+				scans++;
+				return rows.stream().anyMatch(match);
+			}
+			@Override public boolean tryCandidates(Map<Integer, ACell> keys, Consumer<AVector<ACell>> action) {
+				probes++;
+				assertEquals(Set.of(0, 1), keys.keySet());
+				if (!available) return false;
+				// Deliberately coarse. The first row passes the price test but has the wrong key.
+				for (var row : rows) if (row.get(0).equals(keys.get(0))) action.accept(row);
+				return true;
+			}
+		}
+		var db = new Composite();
+		try (var c = ConvexDriver.connectView("SHOP", db)) {
+			for (boolean negate : List.of(false, true)) {
+				String sql = "SELECT " + (negate ? "NOT " : "") + "EXISTS (SELECT 1 FROM items WHERE a=? AND b=? AND price>?)";
+				try (var p = c.prepareStatement(sql)) {
+					int before = db.probes;
+					int scans = db.scans;
+					db.available = true;
+					p.setInt(1, 1);
+					p.setInt(2, 2);
+					p.setInt(3, 5);
+					assertExists(p, !negate);
+					p.setInt(3, 20);
+					assertExists(p, negate);
+					p.setInt(1, 9);
+					assertExists(p, negate);
+					p.setNull(1, java.sql.Types.INTEGER);
+					assertExists(p, negate);
+					assertEquals(before + 3, db.probes);
+					assertEquals(scans, db.scans);
+					db.available = false;
+					p.setInt(1, 1);
+					p.setInt(2, 3);
+					assertExists(p, !negate);
+					assertEquals(before + 4, db.probes);
+					assertEquals(scans + 1, db.scans);
+				}
+			}
+		}
+	}
+
+	private static void assertExists(java.sql.PreparedStatement query, boolean expected) throws Exception {
+		try (var result = query.executeQuery()) {
+			assertTrue(result.next());
+			assertEquals(expected, result.getObject(1));
+			assertFalse(result.next());
+		}
+	}
+
 	private static class Provider implements TableView.Indexed, DatabaseView {
 		String selected;
 		int scans;
