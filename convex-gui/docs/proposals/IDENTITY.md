@@ -98,7 +98,7 @@ The picker, the chip's status and the signer all ask the same binding.
 |---------|------------------|---------|---------------|
 | P2P node: the desktop node, or one a window launched | Any identity the node accepts a key for | `P2PNode.getDIDAuthorizer` | Social `Profile`, `:id` record |
 | Convex connection | An account on that network | The key the account holds there | None |
-| DLFS browser's node | A key | Direct keys only, the standard owner rule of `DLFSRegion` | None |
+| Drives: the desktop node's, or a store file the user opens | A key | Direct keys only, the standard owner rule of `DLFSRegion` | None |
 | None | Any identity | `Identity.binding` | None |
 
 A context that accepts direct keys only shows no hosted identity in its picker.
@@ -112,8 +112,11 @@ one store, one `:local` slot. A window may still launch a node of its own for a
 purpose such as testing. That node is then the window's context for binding and
 resolution, while local names still come from the user's address book.
 
-The address book lives in the shared node's `:local` slot, so it is kept with
-that node's key and store. It moves to another node as a private replica, with
+The address book and the user's drives live in the shared node's `:local`
+slot, so they are kept with that node's key and store. Both are private: the
+node publishes neither, and it serves other nodes from a separate store that
+holds only what it publishes and receives, so neither can be requested. The
+address book moves to another node as a private replica, with
 `AddressBook.mergeReplica`. When the shared node cannot start, for example
 because another copy of the desktop holds its store, there are no local names
 and every view still works without them.
@@ -157,9 +160,12 @@ over HTTPS when the user asks. `did:convex` is resolved locally, from the
   The account bar shows the key that account holds, as a chip: the user can
   sign, must unlock first, or holds no key for it. Choosing a key by hand
   remains possible.
-- **Drives.** The DLFS browser shows the drives of the owner the user picks
-  from their keys, and signs changes with that key. It makes no key of its own.
-  With no owner picked it shows every owner's drives in the store, read-only.
+- **Drives.** The user's drives are kept by the desktop node, shared by every
+  DLFS window and private to the user. Publishing a drive is a separate act,
+  not yet designed. The DLFS browser shows the drives of the owner the user
+  picks from their keys, and signs changes with that key. It makes no key of
+  its own. With no owner picked it shows every owner's drives, read-only. It
+  can show the drives in a store file instead.
   Its WebDAV server shows the same drives to other programs on the computer,
   read-only. Letting those programs change the owner's drives, signed with the
   owner's key, is something the user turns on in the browser, and it ends when
