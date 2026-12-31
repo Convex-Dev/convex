@@ -7,58 +7,38 @@ import java.time.format.FormatStyle;
 
 import javax.swing.DefaultListModel;
 import javax.swing.JComponent;
-import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 
-import convex.auth.did.DID;
-import convex.auth.did.DIDKey;
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
-import convex.core.data.AccountKey;
-import convex.core.data.Hash;
-import convex.gui.components.Identicon;
+import convex.core.data.Keyword;
 import convex.gui.components.Toast;
+import convex.gui.identity.Identity;
+import convex.gui.identity.IdentityChip;
+import convex.gui.identity.IdentityChip.Form;
+import convex.gui.identity.Names;
+import convex.gui.keys.KeyRing;
 import convex.gui.utils.Toolkit;
 
-/** Shared pieces of the social views. Names and DIDs come from other people, so none is taken as proof of the other. */
+/** Shared pieces of the social views. */
 final class SocialWidgets {
 	private static final DateTimeFormatter TIME=DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT);
-	private static final int ROOT_DID_LENGTH=(int)DID.forKey(AccountKey.ZERO).count();
-	private static final int KEY_CHARS=8;
 
 	private SocialWidgets() {}
 
-	/** A name with characters that could disguise it removed, or the fallback if nothing is left. */
-	static String name(ACell name,String fallback) {
-		if (name==null) return fallback;
-		String clean=name.toString().replaceAll("\\p{C}+"," ").strip();
-		return clean.isEmpty()?fallback:clean;
+	/** A chip showing a person, as {@link #show} does. */
+	static IdentityChip chip(Form form,SocialSession session,AString did,AHashMap<Keyword,ACell> row) {
+		var chip=new IdentityChip(KeyRing.get(),form);
+		show(chip,session,did,row);
+		return chip;
 	}
 
-	/** The end of a DID, enough to tell apart people who use the same name. */
-	static String shortDID(AString did) {
-		String text=did.toString();
-		return DIDKey.controllerKey(did)==null?text:"…"+text.substring(ROOT_DID_LENGTH-KEY_CHARS);
-	}
-
-	/** A person's name, if they have one, always with the end of their DID. */
-	static String person(ACell name,AString did) {
-		String shown=name(name,null);
-		return shown==null?shortDID(did):shown+"  "+shortDID(did);
-	}
-
-	/** Shows the person whose DID is given, with the whole DID as a tooltip. */
-	static JLabel personLabel(ACell name,AString did) {
-		JLabel label=new JLabel(person(name,did));
-		label.setToolTipText(did.toString());
-		return label;
-	}
-
-	/** An icon unique to a DID, including one of several identities hosted by one key. */
-	static Identicon identicon(AString did) {
-		AccountKey key=DID.keyFromDID(did);
-		return new Identicon(key!=null?key:Hash.get(did),Toolkit.IDENTICON_SIZE_LARGE);
+	/** Shows a person with the names a row holds for them, and what the user can do as them on the session's node. */
+	static void show(IdentityChip chip,SocialSession session,AString did,AHashMap<Keyword,ACell> row) {
+		chip.setIdentity(Identity.of(did),Names.of(row.get(SocialSession.LOCAL_NAME),row.get(SocialSession.NAME)),
+			session.node().getDIDAuthorizer());
 	}
 
 	static String time(long timestamp) {

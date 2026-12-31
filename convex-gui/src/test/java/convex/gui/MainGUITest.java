@@ -21,7 +21,7 @@ class MainGUITest {
 		var app=new AppNode(TestNodes::service);
 		var gui=CompletableFuture.supplyAsync(() -> new MainGUI(app),EventQueue::invokeLater).get();
 		P2PNode node=app.start().get(10,TimeUnit.SECONDS);
-		var browser=CompletableFuture.supplyAsync(() -> gui.adopt(new SocialBrowser(node)),EventQueue::invokeLater).get();
+		var browser=CompletableFuture.supplyAsync(() -> gui.adopt(new SocialBrowser(node,app.addressBook())),EventQueue::invokeLater).get();
 		var runningAtClose=new CompletableFuture<Boolean>();
 		browser.own(() -> runningAtClose.complete(node.isRunning()));
 		gui.close();

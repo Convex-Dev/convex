@@ -15,6 +15,8 @@ import convex.gui.components.ActionButton;
 import convex.gui.components.LatticePanel;
 import convex.gui.components.Toast;
 import convex.gui.components.account.KeyPairCombo;
+import convex.gui.identity.IdentityChip;
+import convex.gui.identity.LocalName;
 import convex.gui.keys.KeyAccess;
 import convex.gui.keys.KeyRing;
 import convex.gui.keys.KeyRingPanel;
@@ -26,21 +28,24 @@ import net.miginfocom.swing.MigLayout;
 class IdentityPanel extends LatticePanel<AHashMap<Keyword,ACell>> {
 	private final SocialSession session;
 	private final KeyPairCombo.KeyPairModel keys=new KeyPairCombo.KeyPairModel();
-	private final JLabel who=new JLabel();
-	private final ActionButton rename=ActionButton.build("Name...",0xe3c9,this::rename,"Set the name others see");
+	private final IdentityChip who=new IdentityChip();
+	private final ActionButton rename=ActionButton.build("Profile name...",0xe3c9,this::rename,"Set the name others see");
+	private final ActionButton name;
 	private final ActionButton copy=ActionButton.build(0xe14d,e -> copyDID(),"Copy your DID, which others follow");
 	private AString did;
 
 	IdentityPanel(SocialSession session) {
 		super(session::me,session.changes());
 		this.session=session;
-		setLayout(new MigLayout("insets 4","[][][][grow][][]"));
+		name=LocalName.button(session.addressBook(),() -> did);
+		setLayout(new MigLayout("insets 4","[][][][grow][][][]"));
 		add(new JLabel("Sign in as"));
 		var combo=new KeyPairCombo(keys);
 		combo.addActionListener(e -> signIn((AWalletEntry)keys.getSelectedItem()));
 		add(combo);
 		add(ActionButton.build("New Key",0xe145,e -> newKey(),"Create a new identity and save its key"));
 		add(who,"growx, wmin 0");
+		add(name);
 		add(rename);
 		add(copy);
 	}
@@ -82,8 +87,9 @@ class IdentityPanel extends LatticePanel<AHashMap<Keyword,ACell>> {
 
 	@Override protected void render(AHashMap<Keyword,ACell> me) {
 		did=me==null?null:(AString)me.get(SocialSession.ID);
-		who.setText(me==null?"Not signed in: you can read, but not post":SocialWidgets.person(me.get(SocialSession.NAME),did));
-		who.setToolTipText(did==null?null:did.toString());
+		if (me==null) who.showNone("Not signed in: you can read, but not post");
+		else SocialWidgets.show(who,session,did,me);
+		name.setEnabled(me!=null);
 		rename.setEnabled(me!=null);
 		copy.setEnabled(me!=null);
 	}

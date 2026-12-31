@@ -1,6 +1,8 @@
 package convex.gui.utils;
 
 import java.beans.PropertyChangeListener;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 import javax.swing.Timer;
@@ -32,6 +34,15 @@ public interface UpdateTrigger {
 			} catch (UnsupportedOperationException unsupported) {
 				return polling(200).subscribe(refresh);
 			}
+		};
+	}
+
+	/** Signals whenever any of these sources does. */
+	static UpdateTrigger any(UpdateTrigger... sources) {
+		return refresh -> {
+			List<Runnable> stops=new ArrayList<>();
+			for (UpdateTrigger source:sources) stops.add(source.subscribe(refresh));
+			return () -> stops.forEach(Runnable::run);
 		};
 	}
 

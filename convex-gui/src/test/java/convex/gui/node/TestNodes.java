@@ -28,6 +28,13 @@ public final class TestNodes implements AfterEachCallback {
 		return service.node();
 	}
 
+	/** The user's address book, kept on a node. */
+	public static UserAddressBook addressBook(P2PNode node) {
+		var book=new UserAddressBook();
+		book.open(node);
+		return book;
+	}
+
 	@Override public void afterEach(ExtensionContext context) {
 		for (P2PService service;(service=open.poll())!=null;) service.close();
 	}

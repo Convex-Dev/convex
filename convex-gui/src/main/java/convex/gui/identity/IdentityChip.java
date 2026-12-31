@@ -6,6 +6,7 @@ import javax.swing.Icon;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 
+import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.wallet.HotWalletEntry;
 import convex.core.data.Blobs;
@@ -73,13 +74,15 @@ public class IdentityChip extends JPanel {
 	}
 
 	/**
-	 * Shows an identity with the names known for it, and its status as it is now
+	 * Shows an identity as used in a context, such as a node, with the names known
+	 * for it and its status there as it is now
 	 * @param identity Identity to show
 	 * @param names Names known for that exact identity
+	 * @param binding Binding of the context
 	 */
-	public void setIdentity(Identity identity, Names names) {
+	public void setIdentity(Identity identity, Names names, DIDKeyAuthorizer binding) {
 		this.identity=identity;
-		this.status=identity.status(keyRing);
+		this.status=identity.status(keyRing, binding);
 		String identifier=Names.shortIdentifier(identity.did());
 		Icon identicon=Identicon.createIcon(identity.identiconData(), iconSize);
 
@@ -95,7 +98,17 @@ public class IdentityChip extends JPanel {
 	}
 
 	/**
-	 * Shows an identity for which no names are known
+	 * Shows an identity outside any context, with the names known for it and its
+	 * status as it is now
+	 * @param identity Identity to show
+	 * @param names Names known for that exact identity
+	 */
+	public void setIdentity(Identity identity, Names names) {
+		setIdentity(identity, names, identity.binding());
+	}
+
+	/**
+	 * Shows an identity outside any context for which no names are known
 	 * @param identity Identity to show
 	 */
 	public void setIdentity(Identity identity) {

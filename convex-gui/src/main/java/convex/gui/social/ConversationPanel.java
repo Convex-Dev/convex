@@ -3,11 +3,11 @@ package convex.gui.social;
 import java.awt.EventQueue;
 import java.awt.event.ActionEvent;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import javax.swing.DefaultListModel;
 import javax.swing.JLabel;
+import javax.swing.JPanel;
 import javax.swing.JScrollBar;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
@@ -23,6 +23,9 @@ import convex.gui.components.BaseListComponent;
 import convex.gui.components.LatticePanel;
 import convex.gui.components.RightCopyMenu;
 import convex.gui.components.ScrollyList;
+import convex.gui.identity.IdentityChip;
+import convex.gui.identity.IdentityChip.Form;
+import convex.gui.identity.LocalName;
 import convex.gui.utils.Async;
 import convex.gui.utils.Toolkit;
 import net.miginfocom.swing.MigLayout;
@@ -32,11 +35,12 @@ import net.miginfocom.swing.MigLayout;
 class ConversationPanel extends LatticePanel<AVector<AHashMap<Keyword,ACell>>> {
 	private static final int TEXT_COLUMNS=70;
 
+	private final SocialSession session;
 	private final BiConsumer<String,AHashMap<Keyword,ACell>> poster;
 	final DefaultListModel<AHashMap<Keyword,ACell>> posts=new DefaultListModel<>();
-	private final ScrollyList<AHashMap<Keyword,ACell>> list=new ScrollyList<>(posts,row -> new PostComponent(row,this::replyTo));
+	private final ScrollyList<AHashMap<Keyword,ACell>> list=new ScrollyList<>(posts,PostComponent::new);
 	final JTextField input=new JTextField();
-	private final JLabel replying=new JLabel();
+	private final JPanel replying=new JPanel(new MigLayout("fill, insets 0"));
 	private final ActionButton cancel=ActionButton.build(0xe5cd,e -> replyTo(null),"Stop replying");
 	private AHashMap<Keyword,ACell> parent;
 
@@ -48,6 +52,7 @@ class ConversationPanel extends LatticePanel<AVector<AHashMap<Keyword,ACell>>> {
 	ConversationPanel(SocialSession session,Supplier<AVector<AHashMap<Keyword,ACell>>> posts,
 			BiConsumer<String,AHashMap<Keyword,ACell>> poster) {
 		super(posts,session.changes());
+		this.session=session;
 		this.poster=poster;
 		setLayout(new MigLayout("fill, insets 0, hidemode 3","[grow][]","[grow][][]"));
 		add(list,"grow, span, wrap");
@@ -63,7 +68,9 @@ class ConversationPanel extends LatticePanel<AVector<AHashMap<Keyword,ACell>>> {
 
 	private void replyTo(AHashMap<Keyword,ACell> row) {
 		parent=row;
-		replying.setText(row==null?null:"Replying to "+quote(row));
+		replying.removeAll();
+		if (row!=null) replying.add(new Quote("Replying to",row),"growx, wmin 0");
+		replying.revalidate(); // which changing its visibility only does the first time
 		replying.setVisible(row!=null);
 		cancel.setVisible(row!=null);
 		if (row!=null) input.requestFocusInWindow();
@@ -92,28 +99,38 @@ class ConversationPanel extends LatticePanel<AVector<AHashMap<Keyword,ACell>>> {
 		if (atEnd) EventQueue.invokeLater(() -> Toolkit.scrollToBottom(list)); // once the new rows are laid out
 	}
 
-	static String quote(AHashMap<Keyword,ACell> post) {
-		String text=post.get(SocialSession.TEXT).toString().replaceAll("\\s+"," ");
-		return SocialWidgets.person(post.get(SocialSession.NAME),(AString)post.get(SocialSession.AUTHOR))
-			+": "+(text.length()>60?text.substring(0,60)+"…":text);
+	private IdentityChip author(AHashMap<Keyword,ACell> post) {
+		return SocialWidgets.chip(Form.COMPACT,session,(AString)post.get(SocialSession.AUTHOR),post);
 	}
 
-	private static class PostComponent extends BaseListComponent {
-		PostComponent(AHashMap<Keyword,ACell> post,Consumer<AHashMap<Keyword,ACell>> reply) {
-			setLayout(new MigLayout("insets 2","[][grow][]"));
-			AString author=(AString)post.get(SocialSession.AUTHOR);
-			add(SocialWidgets.identicon(author),"top, spany 3");
-			add(SocialWidgets.personLabel(post.get(SocialSession.NAME),author),"split 2");
-			JLabel time=new JLabel(SocialWidgets.time(((CVMLong)post.get(SocialSession.TIMESTAMP)).longValue()));
-			time.setEnabled(false);
-			add(time,"gapleft 12");
-			add(ActionButton.build(0xe15e,e -> reply.accept(post),"Reply"),"top, spany 3, wrap");
-			if (post.get(SocialSession.PARENT) instanceof AHashMap<?,?> parent) {
-				@SuppressWarnings("unchecked")
-				JLabel context=new JLabel("↪ "+quote((AHashMap<Keyword,ACell>)parent));
-				context.setEnabled(false);
-				add(context,"wrap");
-			}
+	/** One line naming a post by its author and the start of its text */
+	private class Quote extends JPanel {
+		Quote(String lead,AHashMap<Keyword,ACell> post) {
+			super(new MigLayout("insets 0","[][][grow]"));
+			setOpaque(false);
+			String text=post.get(SocialSession.TEXT).toString().replaceAll("\\s+"," ");
+			add(quiet(lead));
+			add(author(post));
+			add(quiet(text.length()>60?text.substring(0,60)+"…":text),"growx, wmin 0");
+		}
+	}
+
+	private static JLabel quiet(String text) {
+		JLabel label=new JLabel(text);
+		label.setEnabled(false);
+		return label;
+	}
+
+	private class PostComponent extends BaseListComponent {
+		PostComponent(AHashMap<Keyword,ACell> post) {
+			setLayout(new MigLayout("insets 2","[grow][][]"));
+			add(author(post),"split 2");
+			add(quiet(SocialWidgets.time(((CVMLong)post.get(SocialSession.TIMESTAMP)).longValue())),"gapleft 12");
+			add(LocalName.button(session.addressBook(),() -> (AString)post.get(SocialSession.AUTHOR)),"top, spany 3");
+			add(ActionButton.build(0xe15e,e -> replyTo(post),"Reply"),"top, spany 3, wrap");
+			@SuppressWarnings("unchecked")
+			var parent=(AHashMap<Keyword,ACell>)post.get(SocialSession.PARENT);
+			if (parent!=null) add(new Quote("↪",parent),"wrap");
 			JTextArea text=new JTextArea(post.get(SocialSession.TEXT).toString(),0,TEXT_COLUMNS);
 			text.setEditable(false);
 			text.setOpaque(false);

@@ -18,6 +18,8 @@ import convex.gui.components.LatticePanel;
 import convex.gui.components.ScrollyList;
 import convex.gui.components.Toast;
 import convex.gui.identity.Identity;
+import convex.gui.identity.IdentityChip.Form;
+import convex.gui.identity.LocalName;
 import convex.gui.utils.Async;
 import net.miginfocom.swing.MigLayout;
 
@@ -61,11 +63,11 @@ class PeoplePanel extends LatticePanel<AVector<AHashMap<Keyword,ACell>>> {
 
 	private class PersonComponent extends BaseListComponent {
 		PersonComponent(AHashMap<Keyword,ACell> row) {
-			setLayout(new MigLayout("insets 2","[][300:n][][]"));
+			setLayout(new MigLayout("insets 2","[300:n][][][]"));
 			AString did=(AString)row.get(SocialSession.ID);
 			boolean following=CVMBool.TRUE.equals(row.get(SocialSession.FOLLOWING));
-			add(SocialWidgets.identicon(did));
-			add(SocialWidgets.personLabel(row.get(SocialSession.NAME),did),"growx");
+			add(SocialWidgets.chip(Form.FULL,session,did,row),"growx");
+			add(LocalName.button(session.addressBook(),() -> did));
 			add(ActionButton.build(0xe14d,e -> SocialWidgets.copy(this,"DID",did.toString()),"Copy DID"));
 			add(new ActionButton(following?"Unfollow":"Follow",e -> follow(e,did,!following)));
 		}

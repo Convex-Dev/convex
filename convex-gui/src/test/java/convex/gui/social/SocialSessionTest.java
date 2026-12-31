@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import convex.core.data.Strings;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.gui.node.TestNodes;
+import convex.p2p.P2PNode;
 
 /** What a person sees and does in a session, without a display. */
 class SocialSessionTest {
@@ -29,7 +31,11 @@ class SocialSessionTest {
 	private final AKeyPair bob=AKeyPair.generate();
 
 	private SocialSession session() throws Exception {
-		return new SocialSession(nodes.node());
+		return session(nodes.node());
+	}
+
+	private static SocialSession session(P2PNode node) {
+		return new SocialSession(node,TestNodes.addressBook(node));
 	}
 
 	/** Waits until a change to a session's node makes the condition true. */
@@ -145,6 +151,36 @@ class SocialSessionTest {
 		}
 	}
 
+	/** A name the user gives someone is shown to them alone, for that identity alone. */
+	@Test void theUsersOwnNamesAreShownBesideClaimedOnesAndStayPrivate() throws Exception {
+		try (var session=session()) {
+			session.signIn(alice);
+			var agent=DID.forKey(alice.getAccountKey()).append(":g:scout");
+			var bobDID=DID.forKey(bob.getAccountKey());
+			Blob room=session.createRoom("Gardening");
+			session.node().rooms().room(room).post(bobDID,bob::signData,"Which roses?",null);
+			session.node().rooms().room(room).post(agent,alice::signData,"Pruning time",null);
+			session.setName("Alice");
+			session.follow(bobDID,true);
+
+			var signals=new AtomicInteger();
+			Runnable stop=session.changes().subscribe(signals::incrementAndGet);
+			session.addressBook().setName(bobDID,"Bob from the library");
+			session.addressBook().setName(DID.forKey(alice.getAccountKey()),"Me");
+			assertTrue(signals.get()>0,"views read again");
+			stop.run();
+
+			var name=Strings.create("Bob from the library");
+			assertEquals(name,post(session.posts(room),"Which roses?").get(SocialSession.LOCAL_NAME));
+			assertEquals(name,last(session.people(),SocialSession.LOCAL_NAME));
+			assertNull(last(session.people(),SocialSession.NAME),"Bob claims no name");
+			assertNull(post(session.posts(room),"Pruning time").get(SocialSession.LOCAL_NAME),"not the agent's name");
+			assertEquals(Strings.create("Me"),session.me().get(SocialSession.LOCAL_NAME));
+			assertEquals(Strings.create("Alice"),session.me().get(SocialSession.NAME));
+			assertNull(session.node().social().user(bobDID).profile().name(),"naming someone publishes nothing");
+		}
+	}
+
 	@Test void aRoomNotYetReceivedIsListedButCannotTakePosts() throws Exception {
 		Blob id=Blob.parse("01".repeat(22)+"0000");
 		try (var session=session()) {
@@ -160,8 +196,8 @@ class SocialSessionTest {
 	@Test void closingASessionSignsOutOfTheNode() throws Exception {
 		var node=nodes.node();
 		AString did=DID.forKey(alice.getAccountKey());
-		var first=new SocialSession(node);
-		var second=new SocialSession(node);
+		var first=session(node);
+		var second=new SocialSession(node,first.addressBook());
 		first.signIn(alice);
 		second.signIn(alice);
 		node.social().user(did).profile().setName("Alice");

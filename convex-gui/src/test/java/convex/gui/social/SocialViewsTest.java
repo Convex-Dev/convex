@@ -18,16 +18,28 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import convex.auth.did.DID;
+import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
+import convex.core.crypto.wallet.HotWalletEntry;
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Blob;
-import convex.core.data.Strings;
+import convex.core.data.Keyword;
+import convex.core.data.Maps;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
+import convex.core.store.MemoryStore;
+import convex.gui.identity.Identity.Status;
+import convex.gui.identity.IdentityChip.Form;
+import convex.gui.identity.Names;
+import convex.gui.keys.KeyRing;
 import convex.gui.node.TestNodes;
 import convex.gui.utils.Toolkit;
+import convex.node.NodeConfig;
+import convex.p2p.P2PLattice;
+import convex.p2p.P2PNode;
 
 /** The views render lattice rows, built on the EDT without a window. */
 class SocialViewsTest {
@@ -41,6 +53,11 @@ class SocialViewsTest {
 		return task.get();
 	}
 
+	private SocialSession session() throws Exception {
+		var node=nodes.node();
+		return new SocialSession(node,TestNodes.addressBook(node));
+	}
+
 	/** All text shown in a component, in layout order. */
 	private static String text(Component c) {
 		List<String> found=new ArrayList<>();
@@ -49,14 +66,15 @@ class SocialViewsTest {
 	}
 
 	private static void collect(Component c,List<String> found) {
-		if (c instanceof JLabel label && label.getText()!=null) found.add(label.getText());
+		if (!c.isVisible()) return;
+		if (c instanceof JLabel label && label.getText()!=null && !label.getText().isEmpty()) found.add(label.getText());
 		if (c instanceof JTextArea area) found.add(area.getText());
 		if (c instanceof Container container) for (Component child:container.getComponents()) collect(child,found);
 	}
 
 	@Test void viewsShowWhatTheSessionHolds() throws Exception {
 		Toolkit.init();
-		try (var session=new SocialSession(nodes.node())) {
+		try (var session=session()) {
 			session.signIn(alice);
 			session.setName("Alice");
 			var room=session.createRoom("Gardening");
@@ -88,7 +106,7 @@ class SocialViewsTest {
 				return text(panel);
 			});
 			assertTrue(conversation.contains("Which roses?") && conversation.contains("Alice"));
-			assertTrue(conversation.contains("↪ Alice"),"A reply quotes the post it answers");
+			assertTrue(conversation.contains("↪\nAlice\n"+Names.shortIdentifier(aliceDID)+"\nWhich roses?"),"A reply quotes the post it answers");
 
 			String people=edt(() -> {
 				var panel=new PeoplePanel(session);
@@ -96,7 +114,7 @@ class SocialViewsTest {
 				panel.close();
 				return text(panel);
 			});
-			assertTrue(people.contains(SocialWidgets.shortDID(bob)));
+			assertTrue(people.contains(Names.shortIdentifier(bob)));
 
 			String network=edt(() -> {
 				var panel=new NetworkPanel(session);
@@ -120,7 +138,7 @@ class SocialViewsTest {
 	}
 
 	@Test void leavingTheSelectedRoomSelectsAnother() throws Exception {
-		try (var session=new SocialSession(nodes.node())) {
+		try (var session=session()) {
 			session.signIn(alice);
 			var first=session.createRoom("Gardening");
 			var second=session.createRoom("Cooking");
@@ -144,8 +162,9 @@ class SocialViewsTest {
 
 	@Test void windowsShareANodeThatOutlivesThem() throws Exception {
 		var node=nodes.node();
-		var first=edt(() -> new SocialBrowser(node));
-		var second=edt(() -> new SocialBrowser(node));
+		var addressBook=TestNodes.addressBook(node);
+		var first=edt(() -> new SocialBrowser(node,addressBook));
+		var second=edt(() -> new SocialBrowser(node,addressBook));
 		first.close();
 		second.close();
 		assertTrue(node.isRunning());
@@ -164,13 +183,44 @@ class SocialViewsTest {
 		});
 	}
 
-	@Test void namesNeverHideWhoSomeoneIs() {
-		String did=aliceDID.toString(), tail=did.substring(did.length()-8);
-		ACell disguised=Strings.create("Bob\u202E\nadmin\u0000");
-		assertEquals("Bob admin  …"+tail,SocialWidgets.person(disguised,aliceDID));
-		assertEquals("…"+tail,SocialWidgets.person(Strings.create("\u200B\t"),aliceDID));
-		assertEquals("…"+tail,SocialWidgets.person(null,aliceDID));
-		assertEquals("…"+tail+":g:scout",SocialWidgets.person(null,aliceDID.append(":g:scout")));
-		assertEquals("did:convex:13",SocialWidgets.shortDID(Strings.create("did:convex:13")));
+	/** A name someone claims comes with who they are, and gives way to the user's own name for them. */
+	@Test void namesNeverHideWhoSomeoneIs() throws Exception {
+		try (var session=session()) {
+			session.signIn(alice);
+			session.setName("Bob\u202E\nadmin\u0000");
+			edt(() -> {
+				var chip=SocialWidgets.chip(Form.COMPACT,session,aliceDID,session.me());
+				assertEquals("Bob admin",chip.getNameText());
+				assertTrue(chip.isNameClaimed());
+				assertEquals(Names.shortIdentifier(aliceDID),chip.getIdentifierText());
+
+				session.addressBook().setName(aliceDID,"Mallory");
+				SocialWidgets.show(chip,session,aliceDID,session.me());
+				assertEquals("Mallory",chip.getNameText());
+				assertFalse(chip.isNameClaimed());
+				return null;
+			});
+		}
+	}
+
+	/** What the user can do as someone is what the session's node would accept, not what another might. */
+	@Test void statusIsWhatTheNodeWouldAccept() throws Exception {
+		var agent=aliceDID.append(":g:scout");
+		var entry=HotWalletEntry.create(alice,"test");
+		KeyRing.get().add(entry);
+		try (var store=new MemoryStore();
+				var strict=P2PNode.create(store,NodeConfig.localNetwork(),AKeyPair.generate(),P2PLattice.NODE_ROOT,DIDKeyAuthorizer.STRICT);
+				var usual=session()) {
+			var session=new SocialSession(strict,TestNodes.addressBook(strict));
+			edt(() -> {
+				AHashMap<Keyword,ACell> unnamed=Maps.empty();
+				assertEquals(Status.CAN_SIGN,SocialWidgets.chip(Form.FULL,usual,agent,unnamed).getStatus());
+				assertEquals(Status.WATCH_ONLY,SocialWidgets.chip(Form.FULL,session,agent,unnamed).getStatus());
+				assertEquals(Status.CAN_SIGN,SocialWidgets.chip(Form.FULL,session,aliceDID,unnamed).getStatus());
+				return null;
+			});
+		} finally {
+			KeyRing.get().remove(entry);
+		}
 	}
 }

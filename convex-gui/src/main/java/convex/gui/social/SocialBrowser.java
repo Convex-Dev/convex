@@ -5,6 +5,7 @@ import java.awt.Dimension;
 import javax.swing.JTabbedPane;
 
 import convex.gui.components.AbstractGUI;
+import convex.gui.node.UserAddressBook;
 import convex.gui.utils.SymbolIcon;
 import convex.gui.utils.Toolkit;
 import convex.p2p.P2PNode;
@@ -18,10 +19,10 @@ import net.miginfocom.swing.MigLayout;
 @SuppressWarnings("serial")
 public class SocialBrowser extends AbstractGUI {
 
-	/** Shows a node, which outlives this window. Construct on the EDT. */
-	public SocialBrowser(P2PNode node) {
+	/** Shows a node, with the user's own names for people. Both outlive this window. Construct on the EDT. */
+	public SocialBrowser(P2PNode node,UserAddressBook addressBook) {
 		super("Convex Social");
-		var session=own(new SocialSession(node));
+		var session=own(new SocialSession(node,addressBook));
 		setLayout(new MigLayout("fill","[grow]","[][grow]"));
 		add(new IdentityPanel(session),"growx, wrap");
 		JTabbedPane tabs=new JTabbedPane();

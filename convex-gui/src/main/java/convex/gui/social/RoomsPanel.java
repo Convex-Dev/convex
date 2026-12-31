@@ -24,6 +24,7 @@ import convex.core.data.Keyword;
 import convex.gui.components.ActionButton;
 import convex.gui.components.ActionPanel;
 import convex.gui.components.LatticePanel;
+import convex.gui.identity.Names;
 import convex.gui.utils.Async;
 import convex.p2p.P2PNode;
 import net.miginfocom.swing.MigLayout;
@@ -150,8 +151,9 @@ class RoomsPanel extends JPanel {
 				boolean isSelected,boolean cellHasFocus) {
 			AHashMap<?,?> row=(AHashMap<?,?>)value;
 			ACell id=row.get(SocialSession.ID);
+			String name=Names.clean(row.get(SocialSession.NAME));
 			String title=row.get(SocialSession.NAME)==null?"Waiting for "+id
-				:SocialWidgets.name(row.get(SocialSession.NAME),"Unnamed room")+"  ("+row.get(SocialSession.COUNT)+")";
+				:(name==null?"Unnamed room":name)+"  ("+row.get(SocialSession.COUNT)+")";
 			super.getListCellRendererComponent(list,title,index,isSelected,cellHasFocus);
 			setToolTipText(id.toString());
 			return this;

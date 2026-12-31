@@ -28,6 +28,7 @@ import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.gui.models.StateModel;
+import convex.gui.node.UserAddressBook;
 import convex.gui.utils.UpdateTrigger;
 import convex.net.PeerName;
 import convex.net.PeerResolver;
@@ -56,8 +57,10 @@ public final class SocialSession implements AutoCloseable {
 
 	/** Row fields: a room or post ID, or a person's DID */
 	static final Keyword ID=Keywords.ID;
-	/** The name of a room or person, or nil if this node has none */
+	/** The name of a room, or the name a person claims, or nil if this node has none */
 	static final Keyword NAME=Keywords.NAME;
+	/** The user's own name for a person, or nil if they have given none */
+	static final Keyword LOCAL_NAME=Keyword.intern("local-name");
 	static final Keyword AUTHOR=SocialEvent.AUTHOR;
 	static final Keyword TEXT=SocialEvent.TEXT;
 	static final Keyword TIMESTAMP=Keywords.TIMESTAMP;
@@ -67,27 +70,25 @@ public final class SocialSession implements AutoCloseable {
 	static final Keyword FOLLOWING=Keyword.intern("following");
 
 	private final P2PNode node;
+	private final UserAddressBook addressBook;
 	private final StateModel<AString> user=new StateModel<>();
 	private volatile AKeyPair key;
 
-	/** Uses a node, which outlives this session. */
-	SocialSession(P2PNode node) {
+	/** Uses a node and the user's address book, which outlive this session. */
+	SocialSession(P2PNode node,UserAddressBook addressBook) {
 		this.node=node;
+		this.addressBook=addressBook;
 	}
 
 	P2PNode node() { return node; }
 
-	/** Signals when a view of the network, or who is signed in, may have changed. */
+	/** The user's own names for people, which this session shows and never publishes. */
+	UserAddressBook addressBook() { return addressBook; }
+
+	/** Signals when a view of the network, who is signed in or the user's names for people may have changed. */
 	UpdateTrigger changes() {
-		var network=UpdateTrigger.changes(node().getApplication());
-		var identity=UpdateTrigger.changes(user);
-		return refresh -> {
-			Runnable first=network.subscribe(refresh), second=identity.subscribe(refresh);
-			return () -> {
-				first.run();
-				second.run();
-			};
-		};
+		return UpdateTrigger.any(UpdateTrigger.changes(node().getApplication()),
+			UpdateTrigger.changes(user),addressBook.changes());
 	}
 
 	/** Signs out, so that the node no longer holds this person's key. */
@@ -172,14 +173,15 @@ public final class SocialSession implements AutoCloseable {
 	}
 
 	private AHashMap<Keyword,ACell> person(AString did) {
-		return Maps.of(ID,did,NAME,Social.isOwnerDID(did)?node().social().user(did).profile().name():null);
+		return Maps.of(ID,did,LOCAL_NAME,addressBook.name(did),
+			NAME,Social.isOwnerDID(did)?node().social().user(did).profile().name():null);
 	}
 
 	private AHashMap<Keyword,ACell> post(Blob id,AString author,long timestamp,ACell content) {
 		AString text=RT.ensureString(content);
 		if (text!=null && text.count()>SocialEvent.MAX_TEXT_BYTES) text=text.slice(0,SocialEvent.MAX_TEXT_BYTES);
-		return Maps.of(ID,id,AUTHOR,author,NAME,person(author).get(NAME),TIMESTAMP,CVMLong.create(timestamp),
-			TEXT,text==null?Strings.EMPTY:text);
+		return person(author).assoc(ID,id).assoc(AUTHOR,author)
+			.assoc(TIMESTAMP,CVMLong.create(timestamp)).assoc(TEXT,text==null?Strings.EMPTY:text);
 	}
 
 	private static <T> AVector<AHashMap<Keyword,ACell>> rows(List<T> items,Function<T,AHashMap<Keyword,ACell>> row) {

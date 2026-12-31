@@ -106,7 +106,7 @@ public class MainGUI extends AbstractGUI {
 	public void launchSocial() {
 		node.start().whenCompleteAsync((running,failure)->{
 			if (failure!=null) Async.showFailure(this,failure);
-			else adopt(new SocialBrowser(running)).run();
+			else adopt(new SocialBrowser(running,node.addressBook())).run();
 		}, Async.EDT);
 	}
 
