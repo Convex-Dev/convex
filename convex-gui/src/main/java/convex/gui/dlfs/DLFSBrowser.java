@@ -80,7 +80,7 @@ import net.miginfocom.swing.MigLayout;
  * Data Lattice File System browser, with a WebDAV interface on top.
  *
  * <p>The browser shows the {@linkplain UserDrives user's own drives}, which Convex
- * Desktop's node keeps and does not share, or those in a store file the user opens.
+ * Desktop's node keeps, or those in a store file the user opens.
  *
  * <p>Each drive belongs to an owner, one of the user's keys, whom the user picks. The
  * browser works on that owner's drives through {@link DLFSRegion#drives}, which
@@ -107,9 +107,6 @@ public class DLFSBrowser extends AbstractGUI {
 
 	/** Which keys sign for a drive's owner: the owner alone, as {@link DLFSRegion}'s standard rule has it */
 	private static final DIDKeyAuthorizer OWNERS = DIDKeyAuthorizer.STRICT;
-
-	/** The user's own drives, or null for a browser that only opens store files */
-	private final UserDrives ownDrives;
 
 	/** Where the drives shown are kept, or null once closed */
 	private DriveSource source;
@@ -139,7 +136,7 @@ public class DLFSBrowser extends AbstractGUI {
 	private final Shutdown.Once shutdownTask = Shutdown.once(this::shutdown);
 
 	// UI
-	private final JMenuBar menuBar = new JMenuBar();
+	final JMenuBar menuBar = new JMenuBar();
 	private final IdentityPicker ownerPicker;
 	private final JLabel ownerHint = new JLabel();
 	private final ActionButton unlockButton;
@@ -154,12 +151,12 @@ public class DLFSBrowser extends AbstractGUI {
 	private JTextField storeField;
 
 	/**
-	 * Opens the user's own drives, with no owner picked. Call on the EDT.
+	 * Opens the user's local drives, with no owner picked. Call on the EDT.
 	 * @param drives The user's drives
 	 * @param addressBook The user's address book, which names owners
 	 */
 	public DLFSBrowser(UserDrives drives, UserAddressBook addressBook) {
-		this(drives, DriveSource.of(drives), addressBook);
+		this(drives, DriveSource.of(drives.local()), addressBook);
 	}
 
 	/**
@@ -180,9 +177,9 @@ public class DLFSBrowser extends AbstractGUI {
 		}
 	}
 
+	/** @param ownDrives The user's own drives, or null for a browser that only opens store files */
 	private DLFSBrowser(UserDrives ownDrives, DriveSource source, UserAddressBook addressBook) {
 		super("DLFS Browser");
-		this.ownDrives = ownDrives;
 		this.source = source;
 		// Saves at JVM shutdown too (Ctrl+C, logging off), before Etch files close
 		Shutdown.addHook(Shutdown.SERVICE, shutdownTask);
@@ -283,9 +280,12 @@ public class DLFSBrowser extends AbstractGUI {
 
 		// -- Menus --
 		JMenu fileMenu = new JMenu("File");
-		var ownDrivesItem = Toolkit.makeMenu("Your Drives", this::showOwnDrives);
-		ownDrivesItem.setEnabled(ownDrives != null);
-		fileMenu.add(ownDrivesItem);
+		if (ownDrives != null) {
+			fileMenu.add(Toolkit.makeMenu("Local Drives", () -> showPlace(ownDrives.local())));
+			if (ownDrives.region() != null) {
+				fileMenu.add(Toolkit.makeMenu("Region Drives (:fs)", () -> showPlace(ownDrives.region())));
+			}
+		}
 		fileMenu.add(Toolkit.makeMenu("Open Store File...", this::promptOpenStore));
 		fileMenu.addSeparator();
 		fileMenu.add(Toolkit.makeMenu("Explore Node...", () -> {
@@ -404,20 +404,27 @@ public class DLFSBrowser extends AbstractGUI {
 	}
 
 	/**
-	 * Shows the drives in a store file, or the user's own. If the file cannot be
-	 * opened, nothing changes.
-	 * @param file Store file, created if absent, or null for the user's own drives
+	 * Shows the drives in a store file. If the file cannot be opened, nothing changes.
+	 * @param file Store file, created if absent
 	 * @throws IOException if the file cannot be opened
 	 */
 	void switchStore(File file) throws IOException {
+		show(file.equals(source.file()) ? source : DriveSource.open(file));
+	}
+
+	/** Shows the user's own drives in one of the places their node keeps them. */
+	void showPlace(UserDrives.Place place) {
+		show(DriveSource.of(place));
+	}
+
+	private void show(DriveSource next) {
 		DriveSource previous = source;
-		boolean reopened = Objects.equals(file, previous.file());
-		if (!reopened) source = (file == null) ? DriveSource.of(ownDrives) : DriveSource.open(file);
+		source = next;
 		openDrives();
 		// Serves the new drives before the store of the old ones closes
 		serveDrives();
 		showDrives();
-		if (!reopened) previous.close();
+		if (next != previous) previous.close();
 	}
 
 	private void closeStore() {
@@ -537,14 +544,6 @@ public class DLFSBrowser extends AbstractGUI {
 
 		deleteDrive(currentDriveName);
 		refreshDrives();
-	}
-
-	private void showOwnDrives() {
-		try {
-			switchStore(null);
-		} catch (IOException e) {
-			throw new UncheckedIOException(e); // only opening a file fails
-		}
 	}
 
 	private void promptOpenStore() {

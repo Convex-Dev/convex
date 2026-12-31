@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
+import java.awt.Component;
 import java.awt.GraphicsEnvironment;
 import java.io.File;
 import java.io.IOException;
@@ -19,10 +20,12 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
+import javax.swing.JMenuItem;
 import javax.swing.SwingUtilities;
 
 import org.junit.jupiter.api.Test;
@@ -38,6 +41,7 @@ import convex.core.data.Blobs;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMLong;
+import convex.core.store.MemoryStore;
 import convex.core.util.JSON;
 import convex.dlfs.DLFSRegion;
 import convex.etch.EtchStore;
@@ -51,6 +55,7 @@ import convex.lattice.fs.DLFS;
 import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLFSProvider;
 import convex.lattice.fs.DLFileSystem;
+import convex.p2p.P2PNode;
 import convex.p2p.P2PService;
 
 public class DLFSGUITest {
@@ -190,7 +195,7 @@ public class DLFSGUITest {
 				assertTrue(second.createDrive("old"));
 				assertEquals(List.of("photos"),first.listDrives());
 
-				switchStore(second,null);
+				onEDT(() -> second.showPlace(drives.local()));
 				assertEquals(List.of("photos"),second.listDrives());
 				assertEquals("kept",program.send("GET","photos/note.txt","").body());
 			}
@@ -199,6 +204,44 @@ public class DLFSGUITest {
 				assertEquals(List.of("old"),browser.listDrives(),"saved when the browser left it");
 			}
 		}
+	}
+
+	/** A node with the :fs region offers its drives beside the local ones. One without it offers only those. */
+	@Test public void testShowsTheNodesDrivesRegion() throws Exception {
+		assumeFalse(GraphicsEnvironment.isHeadless());
+		try (P2PNode node=TestNodes.nodeWithDrivesRegion(new MemoryStore()); OwnerKey alice=new OwnerKey();
+				P2PService plain=TestNodes.service()) {
+			UserDrives drives=TestNodes.drives(node);
+			try (DLFSBrowser browser=open(drives); DLFSBrowser other=open(TestNodes.drives(plain.node()));
+					Program program=new Program(browser)) {
+				assertEquals(List.of("Local Drives","Region Drives (:fs)","Open Store File..."),sources(browser));
+				assertEquals(List.of("Local Drives","Open Store File..."),sources(other));
+
+				onEDT(() -> browser.setOwner(alice.identity()));
+				assertTrue(browser.createDrive("mine"));
+				onEDT(() -> browser.showPlace(drives.region()));
+				assertEquals(List.of(),browser.listDrives());
+				assertTrue(browser.createDrive("regional"));
+				Files.writeString(browser.getDrive("regional").getPath("/note.txt"),"kept");
+				assertEquals("kept",program.send("GET","regional/note.txt","").body());
+
+				onEDT(() -> browser.showPlace(drives.local()));
+				assertEquals(List.of("mine"),browser.listDrives());
+				assertEquals(404,program.status("GET","regional/note.txt"));
+			}
+		}
+	}
+
+	/** The File menu's choices of where to find drives, which come before its first separator. */
+	private static List<String> sources(DLFSBrowser browser) throws Exception {
+		var names=new ArrayList<String>();
+		onEDT(() -> {
+			for (Component item:browser.menuBar.getMenu(0).getMenuComponents()) {
+				if (!(item instanceof JMenuItem source)) return;
+				names.add(source.getText());
+			}
+		});
+		return names;
 	}
 
 	/** A store can hold entries that are not an owner's signed drives. They are not shown, and stay as they are. */

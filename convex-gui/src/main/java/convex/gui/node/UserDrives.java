@@ -20,17 +20,18 @@ import convex.core.util.ThreadUtils;
 import convex.dlfs.DLFSRegion;
 import convex.lattice.LatticeHost;
 import convex.lattice.cursor.AForkableCursor;
+import convex.lattice.cursor.LazyCursor;
 import convex.p2p.LocalRecord;
 import convex.p2p.P2PNode;
 
 /**
  * The user's drives, which Convex Desktop's windows share. The desktop's node keeps them
- * as a local record, which it does not publish.
+ * in up to two places, each holding every owner's signed drives: a local record, which it
+ * does not publish, and its {@code :fs} region, if it holds one.
  *
  * <pre>
- * [:local &lt;node key&gt; :drives]
- * {:timestamp t
- *  :fs        {&lt;owner key&gt; &lt;signed {name drive}&gt;}}
+ * [:local &lt;node key&gt; :drives :fs]  {&lt;owner key&gt; &lt;signed {name drive}&gt;}
+ * [:fs]                            {&lt;owner key&gt; &lt;signed {name drive}&gt;}
  * </pre>
  *
  * <p>Edits are saved shortly after they are made, and when the node closes.</p>
@@ -43,11 +44,24 @@ public final class UserDrives {
 	private static final Executor SOON=CompletableFuture.delayedExecutor(1,TimeUnit.SECONDS,
 		task -> ThreadUtils.runVirtual("drives-save",task));
 
+	/**
+	 * One place the node keeps drives.
+	 *
+	 * @param description where it is, in words for the user
+	 * @param cursor every owner's signed drives, live: always the same cursor, which tells
+	 *        windows that their drives are the same
+	 * @param persister writes to the store that holds the drives
+	 */
+	public record Place(String description,
+			AForkableCursor<AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>>> cursor,
+			Persister persister) {}
+
 	private final P2PNode node;
 	private final LatticeHost<?> host;
 	private final LocalRecord record;
-	/** One cursor for every window, which tells drives that they are the same */
-	private final AForkableCursor<AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>>> cursor;
+	private final Place local;
+	/** Null if the node does not hold the region */
+	private final Place region;
 	private final Executor saver;
 	private final AtomicBoolean saving=new AtomicBoolean();
 
@@ -62,17 +76,23 @@ public final class UserDrives {
 		this.saver=saver;
 		this.host=node.getNodeServer().getHost();
 		this.record=node.getApplication().addLocal(KEY);
-		this.cursor=record.field(Keywords.FS,DLFSRegion.LATTICE.zero());
-		record.watch((before,after) -> changed());
+		this.local=place("Your P2P node, local drives",record.field(Keywords.FS,DLFSRegion.LATTICE.zero()));
+		boolean held=node.getApplication().getLattice().path(Keywords.FS)!=null;
+		this.region=held?place("Your P2P node, :fs region",
+			LazyCursor.create(node.getCursor(),Keywords.FS,DLFSRegion.LATTICE.zero())):null;
 	}
 
-	/** Every owner's signed drives, live. */
-	public AForkableCursor<AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>>> cursor() {
-		return cursor;
+	private Place place(String description,
+			AForkableCursor<AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>>> cursor) {
+		cursor.watch((before,after) -> changed());
+		return new Place(description,cursor,host::persist);
 	}
 
-	/** Writes to the store that holds the drives. */
-	public Persister persister() { return host::persist; }
+	/** The drives in the node's local record. */
+	public Place local() { return local; }
+
+	/** The drives in the node's {@code :fs} region, or null if it does not hold one. */
+	public Place region() { return region; }
 
 	private void changed() {
 		if (saving.compareAndSet(false,true)) saver.execute(this::save);
@@ -82,7 +102,8 @@ public final class UserDrives {
 		saving.set(false); // first, so that an edit during this save starts another
 		if (!node.getNodeServer().isRunning()) return; // it saved the drives as it closed
 		try {
-			// Persisted before it is signed, so that files need not stay in memory
+			// Persisted before it is signed, so that files need not stay in memory. The region
+			// is in the host's root, which the host sync saves.
 			record.persist(host::persist);
 			record.sync();
 			host.sync();

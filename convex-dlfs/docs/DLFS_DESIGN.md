@@ -1119,8 +1119,10 @@ explicitly synced.
 The DLFSBrowser shows the user's [owner-signed drives](#owner-signed-drives), which
 Convex Desktop's P2P node keeps at `[:local <node key> :drives :fs]`. The node
 does not publish that slot ([Local state](../../convex-p2p/README.md#local-state)).
-Every browser window works on the same drives. A browser can
-instead open a store file, which it saves itself. It has no key of its own.
+If the node's root lattice has the `:fs` region, the browser also offers the drives there,
+apart from the local ones. Whether that region is replicated is the node's setting, not
+the browser's. Every browser window works on the same drives. A browser can instead open
+a store file, which it saves itself. It has no key of its own.
 
 The user picks an owner from the keys in their key ring. The browser shows that
 owner's drives and signs each change with their key. Until the key is unlocked,

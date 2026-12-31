@@ -27,16 +27,17 @@ import convex.lattice.cursor.AForkableCursor;
  *
  * @param cursor every owner's signed drives, live
  * @param persister writes to the store that holds the drives
+ * @param description where the drives are, in words for the user
  * @param file store file, or null for the user's own drives
  * @param release ends the browser's use of the drives
  */
 record DriveSource(AForkableCursor<AHashMap<ACell,SignedData<AHashMap<AString,AVector<ACell>>>>> cursor,
-		Persister persister,File file,Runnable release) implements AutoCloseable {
+		Persister persister,String description,File file,Runnable release) implements AutoCloseable {
 	private static final Logger log=LoggerFactory.getLogger(DriveSource.class);
 
-	/** The user's own drives, which the desktop's node keeps and saves. */
-	static DriveSource of(UserDrives drives) {
-		return new DriveSource(drives.cursor(),drives.persister(),null,() -> {});
+	/** The user's own drives in one place, which the desktop's node keeps and saves. */
+	static DriveSource of(UserDrives.Place place) {
+		return new DriveSource(place.cursor(),place.persister(),place.description(),null,() -> {});
 	}
 
 	/**
@@ -59,7 +60,7 @@ record DriveSource(AForkableCursor<AHashMap<ACell,SignedData<AHashMap<AString,AV
 				.thenAcceptAsync(error -> log.warn("DLFS store sync failed",error));
 			host.autoFlush(Duration.ofSeconds(30)).failure()
 				.thenAcceptAsync(error -> log.warn("DLFS store flush failed",error));
-			return new DriveSource(host.cursor(),host::persist,file,() -> {
+			return new DriveSource(host.cursor(),host::persist,file.getAbsolutePath(),file,() -> {
 				try (store; host) {
 					// Closing the host saves
 				} catch (IOException e) {
@@ -70,11 +71,6 @@ record DriveSource(AForkableCursor<AHashMap<ACell,SignedData<AHashMap<AString,AV
 			store.close();
 			throw e;
 		}
-	}
-
-	/** Where the drives are, in words for the user. */
-	String description() {
-		return file==null?"Your P2P node, not published":file.getAbsolutePath();
 	}
 
 	@Override public void close() { release.run(); }

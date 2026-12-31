@@ -134,7 +134,7 @@ not publish. It is experimental.
   signed with their key, until you untick it, pick another owner or store, or close the window.
 
 - **Store files:** **File > Open Store File...** shows the drives in a store file instead,
-  such as `~/.convex/dlfs/dlfs.db`, where the desktop kept drives before. **File > Your
+  such as `~/.convex/dlfs/dlfs.db`, where the desktop kept drives before. **File > Local
   Drives** goes back.
 
 ## Building from Source

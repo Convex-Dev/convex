@@ -8,15 +8,21 @@ import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
 
 import convex.core.crypto.AKeyPair;
+import convex.core.cvm.Keywords;
+import convex.core.store.AStore;
 import convex.core.store.MemoryStore;
+import convex.dlfs.DLFSRegion;
 import convex.node.NodeConfig;
 import convex.lattice.cursor.Root;
 import convex.p2p.AddressBook;
+import convex.p2p.P2PLattice;
 import convex.p2p.P2PNode;
 import convex.p2p.P2PService;
 
 /** Local P2P nodes for one test, stopped after it. Register as an instance extension. */
 public final class TestNodes implements AfterEachCallback {
+	private static final AKeyPair DRIVES_KEY=AKeyPair.generate();
+
 	private final Queue<P2PService> open=new ConcurrentLinkedQueue<>();
 
 	/** A node in memory, which the caller closes. */
@@ -51,6 +57,14 @@ public final class TestNodes implements AfterEachCallback {
 		var book=new UserAddressBook();
 		book.open(node);
 		return book;
+	}
+
+	/** A running node that also holds the drives region, with the same key each time. The caller closes it. */
+	public static P2PNode nodeWithDrivesRegion(AStore store) throws Exception {
+		var node=P2PNode.create(store,NodeConfig.port(-1),DRIVES_KEY,
+			P2PLattice.NODE_ROOT.addLattice(Keywords.FS,DLFSRegion.LATTICE));
+		node.launch();
+		return node;
 	}
 
 	/** The user's drives, kept on a node. */
