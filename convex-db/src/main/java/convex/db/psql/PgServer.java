@@ -15,6 +15,7 @@ import java.net.UnknownHostException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -67,7 +68,12 @@ public class PgServer {
 	private final boolean allowPlaintext;
 	private final Supplier<Connection> connectionSupplier;
 	private final boolean pgCatalog;
+	private final int queryThreads;
+	private final int maxConnections;
+	private final long statementTimeoutMillis;
 
+	private PgQueryPool queryPool;
+	private PgSessions sessions;
 	private EventLoopGroup bossGroup;
 	private EventLoopGroup workerGroup;
 	private Channel serverChannel;
@@ -86,6 +92,9 @@ public class PgServer {
 		this.sslContext = builder.sslContext;
 		this.allowPlaintext = builder.allowPlaintext;
 		this.pgCatalog = builder.pgCatalog;
+		this.queryThreads = builder.queryThreads;
+		this.maxConnections = builder.maxConnections;
+		this.statementTimeoutMillis = builder.statementTimeout.toMillis();
 
 		boolean hasPassword = password != null && !password.isEmpty();
 		if (!loopbackBind && !hasPassword && !allowTrustAuth) {
@@ -133,6 +142,8 @@ public class PgServer {
 			new io.netty.util.concurrent.DefaultThreadFactory("pg-worker", true);
 		bossGroup = new NioEventLoopGroup(1, bossFactory);
 		workerGroup = new NioEventLoopGroup(0, workerFactory);
+		PgQueryPool pool = queryPool = new PgQueryPool(queryThreads);
+		PgSessions open = sessions = new PgSessions(maxConnections);
 
 		try {
 			ServerBootstrap b = new ServerBootstrap();
@@ -141,9 +152,12 @@ public class PgServer {
 				.childHandler(new ChannelInitializer<SocketChannel>() {
 					@Override
 					protected void initChannel(SocketChannel ch) {
+						var control = new PgQueryControl(pool);
+						var protocol = new PgProtocolHandler(connectionSupplier, username, password, sslContext,
+							allowPlaintext, pgCatalog, control, statementTimeoutMillis);
 						ch.pipeline().addLast(
 							new PgMessageDecoder(sslContext != null),
-							new PgProtocolHandler(connectionSupplier, username, password, sslContext, allowPlaintext, pgCatalog)
+							new PgSession(open, pool, control, protocol)
 						);
 					}
 				})
@@ -211,7 +225,7 @@ public class PgServer {
 	}
 
 	/**
-	 * Stops the server.
+	 * Stops the server, along with any statements it is running.
 	 */
 	public void stop() {
 		if (running.compareAndSet(true, false)) {
@@ -224,15 +238,31 @@ public class PgServer {
 		Channel channel = serverChannel;
 		EventLoopGroup workers = workerGroup;
 		EventLoopGroup boss = bossGroup;
+		PgSessions open = sessions;
+		PgQueryPool pool = queryPool;
 		serverChannel = null;
+		sessions = null;
+		queryPool = null;
 		workerGroup = null;
 		bossGroup = null;
 		// A failure closing the listening socket still leaves both thread groups to stop
 		Cleanup cleanup = new Cleanup();
 		if (channel != null) cleanup.run(() -> await(channel.close(), 5));
+		// Sessions end first, as they need the network threads to do so
+		if (open != null) cleanup.run(() -> endSessions(open, pool));
 		if (workers != null) cleanup.run(() -> await(workers.shutdownGracefully(0, 2, TimeUnit.SECONDS), 3));
 		if (boss != null) cleanup.run(() -> await(boss.shutdownGracefully(0, 2, TimeUnit.SECONDS), 3));
 		cleanup.finish();
+	}
+
+	private static void endSessions(PgSessions sessions, PgQueryPool pool) {
+		try {
+			if (sessions.close(3000)) pool.close();
+			// What is left still ends by itself, and then so do the pool's threads
+			else log.warn("PostgreSQL server stopped before all its statements ended");
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
 	}
 
 	/** Waits up to the given time for a shutdown step; an interrupt ends the wait and is kept. */
@@ -316,6 +346,40 @@ public class PgServer {
 		private Supplier<Connection> connectionSupplier = null;
 		private boolean readOnly = false;
 		private boolean pgCatalog = true;
+		private int queryThreads = Runtime.getRuntime().availableProcessors();
+		private int maxConnections = 1000;
+		private Duration statementTimeout = Duration.ZERO;
+
+		/**
+		 * Sets the most threads that can run SQL at once. Default is the number of processors.
+		 * Further queries wait their turn. One that waits for its client to read rows does not count.
+		 */
+		public Builder queryThreads(int threads) {
+			if (threads < 1) throw new IllegalArgumentException("At least one query thread is needed: " + threads);
+			queryThreads = threads;
+			return this;
+		}
+
+		/**
+		 * Sets the most clients that can be connected at once. Default is 1000. Further
+		 * clients are refused with SQLSTATE 53300.
+		 */
+		public Builder maxConnections(int connections) {
+			if (connections < 1) throw new IllegalArgumentException("At least one connection is needed: " + connections);
+			maxConnections = connections;
+			return this;
+		}
+
+		/**
+		 * Sets how long a statement can take before it fails with SQLSTATE 57014, counting any
+		 * wait for a query thread. Default is zero, for no limit. Clients can choose another
+		 * for their own session with {@code SET statement_timeout}.
+		 */
+		public Builder statementTimeout(Duration timeout) {
+			if (timeout.isNegative()) throw new IllegalArgumentException("Negative statement timeout: " + timeout);
+			statementTimeout = timeout;
+			return this;
+		}
 
 		/** Install PostgreSQL discovery views on each Convex connection. Enabled by default. */
 		public Builder pgCatalog(boolean enabled) {
@@ -440,6 +504,7 @@ public class PgServer {
 		String username = null;
 		String password = null;
 		boolean allowTrustAuth = false;
+		Builder builder = PgServer.builder();
 
 		// Parse command line arguments
 		for (int i = 0; i < args.length; i++) {
@@ -450,20 +515,27 @@ public class PgServer {
 				case "-u", "--user" -> username = args[++i];
 				case "--password" -> password = args[++i];
 				case "--allow-trust-auth" -> allowTrustAuth = true;
+				case "--query-threads" -> builder.queryThreads(Integer.parseInt(args[++i]));
+				case "--max-connections" -> builder.maxConnections(Integer.parseInt(args[++i]));
+				case "--statement-timeout" -> builder.statementTimeout(Duration.ofMillis(Long.parseLong(args[++i])));
 				case "-h", "--help" -> {
-					System.out.println("Usage: PgServer [-b address] [-p port] [-d database] [-u user] [--password pass] [--allow-trust-auth]");
+					System.out.println("Usage: PgServer [-b address] [-p port] [-d database] [-u user] [--password pass] [--allow-trust-auth]"
+						+ " [--query-threads n] [--max-connections n] [--statement-timeout ms]");
 					System.out.println("  -b, --bind             Address to bind (default: " + DEFAULT_BIND_HOST + ")");
 					System.out.println("  -p, --port             Port to listen on (default: 5432)");
 					System.out.println("  -d, --database         Database name (default: convex)");
 					System.out.println("  -u, --user             Required username (optional)");
 					System.out.println("      --password         Required password (optional on loopback; required otherwise)");
 					System.out.println("      --allow-trust-auth Explicitly allow unauthenticated access on non-loopback addresses");
+					System.out.println("      --query-threads    Most queries to run at once (default: number of processors)");
+					System.out.println("      --max-connections  Most clients connected at once (default: 1000)");
+					System.out.println("      --statement-timeout Milliseconds a statement can take (default: 0, no limit)");
 					return;
 				}
 			}
 		}
 
-		PgServer server = PgServer.builder()
+		PgServer server = builder
 			.bindAddress(bind)
 			.port(port)
 			.database(database)

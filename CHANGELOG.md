@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Join [public rooms](convex-social/docs/ROOMS.md#public-rooms) by ID over the P2P network, and run a node that carries them with `convex p2p start --room`.
 - Try an experimental public social network in the desktop app, with rooms, posts and follows. ([Social](convex-gui/README.md#social))
 - Supply a fallback value when calling a set in Convex Lisp, as with `get`.
+- Limit the threads, connections and statement time of the PostgreSQL server, and cancel its running queries. ([Running queries](convex-db/README.md#running-queries))
+- Stop a running SQL statement with JDBC's `cancel` and `setQueryTimeout`. ([Stopping a statement](convex-db/docs/JDBC.md#stopping-a-statement))
 - `convex-p2p` adds a private, offline `AddressBook` with timestamped data for any canonical DID and per-entry replica merges.
 
 ### Changed
@@ -30,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Support SQL `NOT IN` and other membership tests on any subquery column, and follow the SQL rules for `NULL` when testing several columns at once.
 - Compare whole-number SQL columns with decimals and doubles by value in every filter and join. ([SQL types](convex-db/docs/SQL-TYPES.md#calcite-type-system))
 - Give SQL text functions, `LIKE` and casts the same result in a `WHERE` clause as in a `SELECT` list, and support `TRIM`, `||`, `POSITION`, `CHAR_LENGTH`, `FLOOR`, `CEIL` and `EXTRACT` there.
-- Honour the row limits and batched fetches of PostgreSQL clients, accept their `SET` commands, and close the connection of a cancel request. ([Limitations](convex-db/README.md#limitations))
+- Honour the row limits and batched fetches of PostgreSQL clients, and accept their `SET` commands. ([Limitations](convex-db/README.md#limitations))
 - Count each value once in SQL `SUM(DISTINCT)` and `AVG(DISTINCT)`, and return the subtotals of `ROLLUP`, `CUBE` and `GROUPING SETS`.
 
 ## [0.8.21] - 2026-12-28

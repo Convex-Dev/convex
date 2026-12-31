@@ -14,13 +14,15 @@ import io.netty.handler.ssl.SslHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.sql.*;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -28,12 +30,14 @@ import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 
 /**
- * Handles the PostgreSQL wire protocol and executes SQL queries.
+ * Handles the PostgreSQL wire protocol and executes SQL queries, on the thread that calls it.
+ * {@link PgServer} calls it on a thread of its query pool, one message at a time.
  */
 public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	private static final Logger log = LoggerFactory.getLogger(PgProtocolHandler.class);
 	private static final AtomicInteger processIdCounter = new AtomicInteger(1000);
+	private static final SecureRandom SECRET_KEYS = new SecureRandom();
 
 	private static final Pattern CURRENT_SCHEMA = Pattern.compile("(?i)\\bcurrent_schema\\s*\\(\\s*\\)");
 	private static final Pattern CURRENT_DATABASE = Pattern.compile("(?i)\\bcurrent_database\\s*\\(\\s*\\)");
@@ -46,6 +50,9 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private static final Pattern CAST = Pattern.compile(
 		"(?i)::(?:integer|int4|int8|int|bigint|text|varchar|regclass|oid)\\b");
 
+	/** Rows are sent to the client in batches of about this size */
+	private static final int ROW_BATCH_BYTES = 32 * 1024;
+
 	/** Time allowed for a client's TLS handshake after the server answers SSLRequest */
 	private static final long TLS_HANDSHAKE_TIMEOUT_MILLIS = 10_000;
 
@@ -55,15 +62,20 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private final SSLContext sslContext;
 	private final boolean allowPlaintext;
 	private final boolean pgCatalog;
+	private final PgQueryControl control;
+	private final long serverTimeoutMillis;
 
 	private Connection connection;
 	private String user;
 	private String database;
-	private String startupPath;
+	private Map<String, String> startupParams = Map.of();
+	private PgStatementTimeout statementTimeout;
 	private PgSearchPath searchPath;
-	private int processId;
-	private int secretKey;
+	private final List<PgSetting<?>> settings = new ArrayList<>();
+	private final int processId;
+	private final int secretKey;
 	private boolean authenticated = false;
+	private boolean closed = false;
 
 	/**
 	 * Creates a handler that uses the given connection supplier.
@@ -101,11 +113,19 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	 */
 	public PgProtocolHandler(Supplier<Connection> connectionSupplier, String requiredUser, String requiredPassword,
 			SSLContext sslContext, boolean allowPlaintext) {
-		this(connectionSupplier, requiredUser, requiredPassword, sslContext, allowPlaintext, true);
+		this(connectionSupplier, requiredUser, requiredPassword, sslContext, allowPlaintext, true, new PgQueryControl(null), 0);
 	}
 
+	/**
+	 * Creates a handler for a server, whose statements can be stopped.
+	 *
+	 * @param control Shared with whatever stops them
+	 * @param timeoutMillis Time a statement may take unless its client sets another, or 0 for no limit
+	 */
 	PgProtocolHandler(Supplier<Connection> connectionSupplier, String requiredUser, String requiredPassword,
-			SSLContext sslContext, boolean allowPlaintext, boolean pgCatalog) {
+			SSLContext sslContext, boolean allowPlaintext, boolean pgCatalog, PgQueryControl control, long timeoutMillis) {
+		this.control = control;
+		this.serverTimeoutMillis = timeoutMillis;
 		this.pgCatalog = pgCatalog;
 		this.connectionSupplier = connectionSupplier;
 		this.requiredUser = (requiredUser == null || requiredUser.isEmpty()) ? null : requiredUser;
@@ -113,8 +133,12 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		this.sslContext = sslContext;
 		this.allowPlaintext = allowPlaintext;
 		this.processId = processIdCounter.incrementAndGet();
-		this.secretKey = ThreadLocalRandom.current().nextInt();
+		this.secretKey = SECRET_KEYS.nextInt();
 	}
+
+	int processId() { return processId; }
+
+	int secretKey() { return secretKey; }
 
 	/**
 	 * Set by an error in the extended query protocol. Like PostgreSQL, the handler then
@@ -130,6 +154,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	@Override
 	public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+		if (closed) return; // sent before the client saw the connection close
 		if (discardUntilSync && isDiscardable(msg)) {
 			log.debug("Discarding {} until Sync after an error", msg.getClass().getSimpleName());
 			return;
@@ -162,8 +187,8 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		} else if (msg instanceof PgMessageDecoder.Flush) {
 			ctx.flush();
 		} else if (msg instanceof PgMessageDecoder.CancelRequest) {
-			// The server cannot cancel a query. The client waits for this connection to close
-			ctx.close();
+			// The client waits for this connection to close, which is the only answer
+			close(ctx);
 		} else {
 			log.warn("Unhandled message: {}", msg.getClass().getSimpleName());
 		}
@@ -203,13 +228,13 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 				.message("connection requires TLS")
 				.build());
 			ctx.flush();
-			ctx.close();
+			close(ctx);
 			return;
 		}
 
 		this.user = startup.params().get("user");
 		this.database = startup.params().get("database");
-		this.startupPath = startup.params().get("search_path");
+		this.startupParams = startup.params();
 
 		if (requiredPassword != null && !requiredPassword.isEmpty()) {
 			// Request password authentication (always ask before rejecting a wrong user)
@@ -218,7 +243,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		} else if (requiredUser != null && !constantTimeEquals(requiredUser, this.user)) {
 			write(ctx, ErrorResponse.authenticationFailed(user));
 			ctx.flush();
-			ctx.close();
+			close(ctx);
 		} else {
 			// Trust authentication
 			completeAuthentication(ctx);
@@ -227,7 +252,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	private void handlePassword(ChannelHandlerContext ctx, PgMessageDecoder.PasswordMessage pwd) {
 		if (authenticated) {
-			sendErrorAndClose(ctx, "08P01", "unexpected password message");
+			refuse(ctx, "08P01", "unexpected password message");
 			return;
 		}
 		boolean passwordMatches = constantTimeEquals(requiredPassword, pwd.password());
@@ -237,7 +262,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		} else {
 			write(ctx, ErrorResponse.authenticationFailed(user));
 			ctx.flush();
-			ctx.close();
+			close(ctx);
 		}
 	}
 
@@ -261,15 +286,19 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		// Get a connection
 		try {
 			connection = connectionSupplier.get();
+			statementTimeout = new PgStatementTimeout(startupParams.get("statement_timeout"), serverTimeoutMillis);
+			settings.add(statementTimeout);
 			if (connection != null && connection.isWrapperFor(ConvexConnection.class)) {
 				if (pgCatalog) PgCatalogSchema.install(connection, database);
-				searchPath = new PgSearchPath(connection, user, startupPath);
+				searchPath = new PgSearchPath(connection, user, startupParams.get("search_path"));
+				settings.add(searchPath);
+				connection.unwrap(ConvexConnection.class).setCancelFlag(control.flag());
 			}
 		} catch (Exception e) {
 			log.error("Failed to get connection", e);
 			write(ctx, ErrorResponse.fromException(e));
 			ctx.flush();
-			ctx.close();
+			close(ctx);
 			return;
 		}
 
@@ -295,7 +324,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	private void handleQuery(ChannelHandlerContext ctx, PgMessageDecoder.Query query) {
 		if (!authenticated) {
-			sendErrorAndClose(ctx, "28000", "not authenticated");
+			refuse(ctx, "28000", "not authenticated");
 			return;
 		}
 
@@ -310,7 +339,12 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 		for (String sql : PgSqlScanner.split(fullSql)) {
 			try {
-				if (!sessionCommand(ctx, sql, true)) executeQuery(ctx, sql);
+				if (!sessionCommand(ctx, sql, true)) {
+					stoppable(ctx, () -> {
+						executeQuery(ctx, sql);
+						return null;
+					});
+				}
 			} catch (SQLException e) {
 				reportQueryFailure(e);
 				writeError(ctx, ErrorResponse.fromException(e));
@@ -341,27 +375,28 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private boolean sessionCommand(ChannelHandlerContext ctx, String sql, boolean describe) throws SQLException {
 		if (transactionControl(ctx, sql)) return true;
 		requireTransactionNotFailed();
-		if (deallocate(ctx, sql) || pathCommand(ctx, sql, describe)) return true;
+		if (deallocate(ctx, sql)) return true;
+		for (var setting : settings) {
+			if (settingCommand(ctx, setting, sql, describe)) return true;
+		}
 		if (!SET.matcher(sql).lookingAt()) return false;
-		// Settings other than the search path are accepted for compatibility, and do nothing
+		// Other settings are accepted for compatibility, and do nothing
 		write(ctx, CommandComplete.set());
 		return true;
 	}
 
 	private static final Pattern SET = Pattern.compile("\\s*SET\\s", Pattern.CASE_INSENSITIVE);
 
-	private static final RowDescription PATH_DESCRIPTION = new RowDescription(new RowDescription.Column[]{
-			new RowDescription.Column("search_path", 0, 0, PgType.TEXT, (short) -1, -1, 0)});
-
-	private boolean pathCommand(ChannelHandlerContext ctx, String sql, boolean describe) throws SQLException {
-		if (searchPath == null) return false;
-		var command = searchPath.parse(sql);
+	/** Runs a statement if it changes or shows the given setting. */
+	private <T> boolean settingCommand(ChannelHandlerContext ctx, PgSetting<T> setting, String sql, boolean describe)
+			throws SQLException {
+		var command = setting.parse(sql);
 		if (command == null) return false;
-		if (command.tag().equals("SHOW")) {
-			if (describe) write(ctx, PATH_DESCRIPTION);
-			write(ctx, new DataRow(new byte[][]{searchPath.show().getBytes(StandardCharsets.UTF_8)}));
+		if (command.shows()) {
+			if (describe) write(ctx, setting.description());
+			write(ctx, setting.row());
 		} else {
-			searchPath.set(command, transactionStatus == ReadyForQuery.IN_TRANSACTION);
+			setting.set(command, transactionStatus == ReadyForQuery.IN_TRANSACTION);
 		}
 		write(ctx, new CommandComplete(command.tag()));
 		return true;
@@ -385,7 +420,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 			case BEGIN -> {
 				if (transactionStatus == ReadyForQuery.IDLE) {
 					connection.setAutoCommit(false);
-					if (searchPath != null) searchPath.begin();
+					settings.forEach(PgSetting::begin);
 					transactionStatus = ReadyForQuery.IN_TRANSACTION;
 				}
 				write(ctx, CommandComplete.begin());
@@ -416,7 +451,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 			} else connection.rollback();
 		} finally {
 			try {
-				if (searchPath != null) searchPath.end(committed);
+				for (var setting : settings) setting.end(committed);
 			} finally {
 				connection.setAutoCommit(true);
 			}
@@ -438,10 +473,34 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	/** Ends a simple query or a Sync, and with it the transaction of statements outside a block. */
 	private void sendReadyForQuery(ChannelHandlerContext ctx) {
+		control.ready();
 		boolean idle = transactionStatus == ReadyForQuery.IDLE;
 		if (idle) closeSuspended();
 		write(ctx, idle ? ReadyForQuery.IDLE_INSTANCE : new ReadyForQuery(transactionStatus));
 		ctx.flush();
+	}
+
+	/** Work on the database for one statement. */
+	private interface Work<T> { T run() throws SQLException; }
+
+	/**
+	 * Runs work that stops if its time runs out, or if its client cancels it or disconnects.
+	 * Everything that can take long on the database runs here, except ending a transaction.
+	 *
+	 * @throws SQLException with SQLSTATE 57014 if the work was stopped
+	 */
+	private <T> T stoppable(ChannelHandlerContext ctx, Work<T> work) throws SQLException {
+		try {
+			control.begin(statementTimeout.current(), ctx.channel().eventLoop());
+			return work.run();
+		} catch (SQLException | RuntimeException e) {
+			// However the work failed, a client that stopped it is told so
+			SQLException stopped = control.stopped(e);
+			if (stopped != null) throw stopped;
+			throw e;
+		} finally {
+			control.end();
+		}
 	}
 
 	private void executeQuery(ChannelHandlerContext ctx, String sql) throws SQLException {
@@ -519,7 +578,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	 * Sends the next rows of a result, each value in the format the client asked for in Bind:
 	 * text, or binary encoded as the type the RowDescription announces for the column. Then
 	 * reports the end of the result, or that the limit came first. As in PostgreSQL, a limit
-	 * reached with the last row comes first.
+	 * reached with the last row comes first. Waits when the client is slow to read the rows.
 	 *
 	 * @param resultFormats Bind's result format codes, or null for text
 	 * @param maxRows The most rows to send, or 0 for all
@@ -528,16 +587,28 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private boolean sendRows(ChannelHandlerContext ctx, ResultSet rs, short[] resultFormats, int maxRows) throws SQLException {
 		ResultSetMetaData meta = rs.getMetaData();
 		long rowCount = 0;
-		while (maxRows <= 0 || rowCount < maxRows) {
-			if (!rs.next()) {
-				write(ctx, CommandComplete.select(rowCount));
-				return true;
+		ByteBuf batch = ctx.alloc().buffer();
+		try {
+			while (maxRows <= 0 || rowCount < maxRows) {
+				boolean ended = !rs.next();
+				control.check(); // before the end too, as rows can end early when stopped
+				if (ended) {
+					CommandComplete.select(rowCount).write(batch);
+					return true;
+				}
+				DataRow.fromResultSet(rs, meta, resultFormats).write(batch);
+				rowCount++;
+				if (batch.readableBytes() >= ROW_BATCH_BYTES) {
+					ctx.writeAndFlush(batch);
+					batch = ctx.alloc().buffer();
+					control.awaitClient(ctx.channel());
+				}
 			}
-			write(ctx, DataRow.fromResultSet(rs, meta, resultFormats));
-			rowCount++;
+			PortalSuspended.INSTANCE.write(batch);
+			return false;
+		} finally {
+			ctx.write(batch);
 		}
-		write(ctx, PortalSuspended.INSTANCE);
-		return false;
 	}
 
 	// ========== Extended Query Protocol ==========
@@ -602,7 +673,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	private void handleParse(ChannelHandlerContext ctx, PgMessageDecoder.Parse parse) {
 		if (!authenticated) {
-			sendErrorAndClose(ctx, "28000", "not authenticated");
+			refuse(ctx, "28000", "not authenticated");
 			return;
 		}
 
@@ -623,7 +694,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	private void handleBind(ChannelHandlerContext ctx, PgMessageDecoder.Bind bind) {
 		if (!authenticated) {
-			sendErrorAndClose(ctx, "28000", "not authenticated");
+			refuse(ctx, "28000", "not authenticated");
 			return;
 		}
 
@@ -659,7 +730,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	private void handleDescribe(ChannelHandlerContext ctx, PgMessageDecoder.Describe describe) {
 		if (!authenticated) {
-			sendErrorAndClose(ctx, "28000", "not authenticated");
+			refuse(ctx, "28000", "not authenticated");
 			return;
 		}
 
@@ -678,7 +749,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 					return;
 				}
 
-				RowDescription rows = describeRows(stmt);
+				RowDescription rows = stoppable(ctx, () -> describeRows(stmt));
 				write(ctx, new ParameterDescription(stmt.paramTypes()));
 				write(ctx, (rows == null) ? NoData.INSTANCE : rows);
 			} else {
@@ -693,7 +764,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 					return;
 				}
 
-				RowDescription rows = describeRows(portal.stmt());
+				RowDescription rows = stoppable(ctx, () -> describeRows(portal.stmt()));
 				write(ctx, (rows == null) ? NoData.INSTANCE : rows);
 			}
 		} catch (Exception e) {
@@ -706,7 +777,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	private void handleExecute(ChannelHandlerContext ctx, PgMessageDecoder.Execute execute) {
 		if (!authenticated) {
-			sendErrorAndClose(ctx, "28000", "not authenticated");
+			refuse(ctx, "28000", "not authenticated");
 			return;
 		}
 
@@ -732,10 +803,16 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 			Suspended rest = suspended.get(portalName);
 			if (rest == null) {
-				executePortal(ctx, portalName, portal, execute.maxRows());
+				// pgjdbc sends COMMIT, ROLLBACK and SET through the extended protocol
+				if (sessionCommand(ctx, query, false)) return;
+				stoppable(ctx, () -> {
+					executePortal(ctx, portalName, portal, execute.maxRows());
+					return null;
+				});
 			} else {
 				requireTransactionNotFailed();
-				if (sendRows(ctx, rest.rows(), portal.resultFormats(), execute.maxRows())) closeRows(portalName);
+				boolean ended = stoppable(ctx, () -> sendRows(ctx, rest.rows(), portal.resultFormats(), execute.maxRows()));
+				if (ended) closeRows(portalName);
 			}
 		} catch (ResultTypeChanged e) {
 			log.debug("Execute error: {}", e.getMessage());
@@ -775,9 +852,6 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	 */
 	private void executePortal(ChannelHandlerContext ctx, String portalName, Portal portal, int maxRows) throws SQLException {
 		PreparedStmt stmt = portal.stmt();
-		// pgjdbc sends COMMIT, ROLLBACK and SET through the extended protocol
-		if (sessionCommand(ctx, stmt.query(), false)) return;
-
 		byte[][] paramValues = portal.paramValues();
 		short[] paramFormats = portal.paramFormats();
 		short[] resultFormats = portal.resultFormats();
@@ -903,9 +977,9 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	 */
 	private RowDescription describeRows(PreparedStmt stmt) throws SQLException {
 		if (PgTransactionControl.classify(stmt.query()) != null || deallocateTarget(stmt.query()) != null) return null;
-		if (searchPath != null) {
-			var command = searchPath.parse(stmt.query());
-			if (command != null) return command.tag().equals("SHOW") ? PATH_DESCRIPTION : null;
+		for (var setting : settings) {
+			var command = setting.parse(stmt.query());
+			if (command != null) return command.shows() ? setting.description() : null;
 		}
 		if (SET.matcher(stmt.query()).lookingAt()) return null;
 		String sql = rewriteQuery(stmt.query());
@@ -1140,14 +1214,15 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		return false;
 	}
 
-	private void sendErrorAndClose(ChannelHandlerContext ctx, String code, String message) {
+	/** Sends an error that ends the connection. */
+	void refuse(ChannelHandlerContext ctx, String code, String message) {
 		write(ctx, ErrorResponse.builder()
 			.severity("FATAL")
 			.code(code)
 			.message(message)
 			.build());
 		ctx.flush();
-		ctx.close();
+		close(ctx);
 	}
 
 	private void handleSync(ChannelHandlerContext ctx) {
@@ -1177,8 +1252,14 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private void closeConnectionAndChannel(ChannelHandlerContext ctx) {
 		Cleanup cleanup = new Cleanup();
 		cleanup.run(this::closeConnection);
-		cleanup.run(ctx::close);
+		cleanup.run(() -> close(ctx));
 		cleanup.finish();
+	}
+
+	/** Closes the channel. Later messages from the client are ignored. */
+	private void close(ChannelHandlerContext ctx) {
+		closed = true;
+		ctx.close();
 	}
 
 	private void write(ChannelHandlerContext ctx, PgMessage msg) {
@@ -1227,13 +1308,20 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	@Override
 	public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+		report(cause);
+		closeConnectionAndChannel(ctx);
+	}
+
+	/** Logs a failure that ends a connection. */
+	static void report(Throwable cause) {
 		if (cause instanceof CorruptedFrameException) {
 			// Invalid remote input is a rejected connection, not a server fault.
 			log.debug("Rejected malformed PostgreSQL frame",cause);
+		} else if (cause instanceof IOException) {
+			log.debug("Lost the connection to a client",cause);
 		} else {
 			log.error("Protocol error",cause);
 		}
-		closeConnectionAndChannel(ctx);
 	}
 
 	/**

@@ -221,13 +221,29 @@ PgServer server = PgServer.builder()
 
 Once TLS is offered, a client that does not request it is refused with SQLSTATE `28000`, as PostgreSQL's `hostssl` does. Set `.allowPlaintext(true)` to admit such clients as well. Clients connect as they would to PostgreSQL, from `sslmode=require` up to `sslmode=verify-full` when the certificate names the server's host. [CAD055](https://docs.convex.world/docs/cad/transport_security) specifies the behaviour.
 
+### Running Queries
+
+Queries run on a fixed number of threads, one at a time for each connection. Three builder settings control the load:
+
+| Setting | Default | Effect |
+|---------|---------|--------|
+| `queryThreads(n)` | Number of processors | The most queries that run at once. Others wait their turn. A query whose client is slow to read gives up its thread until the client catches up |
+| `maxConnections(n)` | 1000 | Further clients are refused with SQLSTATE `53300` |
+| `statementTimeout(duration)` | No limit | A statement that takes longer, counting any wait for a thread, fails with SQLSTATE `57014` |
+
+A client can set its own limit with `SET statement_timeout = '30s'`, or with `statement_timeout` in its startup parameters. A plain number is in milliseconds, and `0` means no limit. `SET LOCAL`, `RESET` and `SHOW` work too.
+
+A cancel request, such as Ctrl-C in `psql`, also stops a statement with SQLSTATE `57014`. The connection stays usable, although in a transaction block the client must roll back first. A stopped write changes nothing. A client that disconnects stops its statement as well.
+
+Statements stop while they are planned and as they read or compare rows. DDL, commits and the final step that applies a write run to completion. If a custom `connectionSupplier` returns something other than a Convex connection, its statements stop only between rows of a result.
+
 ### Command Line
 
 ```bash
 java -cp convex-db.jar convex.db.psql.PgServer -p 5432 -d mydb
 ```
 
-Options: `-b/--bind` (default `127.0.0.1`), `-p/--port` (default `5432`), `-d/--database` (default `convex`), `-u/--user`, `--password`, and `--allow-trust-auth`. The command-line server has no TLS option and serves a new in-memory database whose data is lost when the server stops.
+Options: `-b/--bind` (default `127.0.0.1`), `-p/--port` (default `5432`), `-d/--database` (default `convex`), `-u/--user`, `--password`, `--allow-trust-auth`, `--query-threads`, `--max-connections` and `--statement-timeout` (in milliseconds). The command-line server has no TLS option and serves a new in-memory database whose data is lost when the server stops.
 
 ### Connecting with Clients
 
@@ -276,9 +292,8 @@ Some PostgreSQL-specific features are not yet supported:
   and `ROLLBACK` (and their `START TRANSACTION`, `END` and `ABORT` forms) run such a
   transaction; `ISOLATION LEVEL SERIALIZABLE`, `READ ONLY`, savepoints, chained and
   two-phase transactions are refused with SQLSTATE `0A000`
-- Session settings other than `search_path`: `SET` accepts them and does nothing
-- Cancelling a query: the server closes the connection of a cancel request, but the query
-  runs on
+- Session settings other than `search_path` and `statement_timeout`: `SET` accepts them and does
+  nothing
 
 ## Lattice Tables API
 
