@@ -3,6 +3,7 @@ package convex.gui.dlfs;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -29,10 +30,14 @@ import org.junit.jupiter.api.Test;
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.wallet.HotWalletEntry;
 import convex.core.data.ACell;
+import convex.core.data.AHashMap;
 import convex.core.data.AMap;
 import convex.core.data.AString;
+import convex.core.data.AVector;
 import convex.core.data.Blobs;
 import convex.core.data.Maps;
+import convex.core.data.Strings;
+import convex.core.data.prim.CVMLong;
 import convex.core.util.JSON;
 import convex.dlfs.DLFSRegion;
 import convex.etch.EtchStore;
@@ -41,6 +46,7 @@ import convex.gui.identity.Names;
 import convex.gui.keys.KeyRing;
 import convex.gui.node.TestNodes;
 import convex.lattice.fs.DLFS;
+import convex.lattice.fs.DLFSNode;
 import convex.lattice.fs.DLFSProvider;
 import convex.lattice.fs.DLFileSystem;
 import convex.node.RelayHost;
@@ -142,6 +148,37 @@ public class DLFSGUITest {
 				assertEquals(List.of("photos"),browser.listDrives());
 				Files.createDirectory(browser.getDrive("photos").getPath("/2028"));
 				assertTrue(browser.deleteDrive("photos"));
+			}
+		}
+	}
+
+	/** A store can hold entries that are not an owner's signed drives. They are not shown, and stay as they are. */
+	@Test public void testOpensStoreWithUnsignedDrives() throws Exception {
+		assumeFalse(GraphicsEnvironment.isHeadless());
+		File store=newStore();
+		try (OwnerKey alice=new OwnerKey(); OwnerKey bob=new OwnerKey()) {
+			AHashMap<AString,AVector<ACell>> photos=Maps.of("photos",DLFSNode.createDirectory(CVMLong.ONE));
+			var unsigned=DLFSNode.createDirectory(CVMLong.ONE);
+			var forged=alice.entry().getKeyPair().signData(photos);
+			AHashMap<ACell,ACell> root=Maps.of(
+				alice.entry().getPublicKey(),alice.entry().getKeyPair().signData(photos),
+				"old",unsigned,
+				bob.entry().getPublicKey(),forged);
+			try (EtchStore etch=EtchStore.create(store)) {
+				etch.setRootData(root);
+			}
+
+			String shown="photos ("+Names.shortIdentifier(alice.identity().did())+")";
+			try (DLFSBrowser browser=open(store)) {
+				assertEquals(List.of(shown),browser.listDrives());
+				onEDT(() -> browser.setOwner(alice.identity()));
+				assertTrue(browser.createDrive("music"));
+			}
+			try (EtchStore etch=EtchStore.create(store)) {
+				AHashMap<ACell,ACell> saved=etch.getRootData();
+				assertEquals(unsigned,saved.get(Strings.create("old")));
+				assertEquals(forged,saved.get(bob.entry().getPublicKey()));
+				assertNotEquals(root,saved);
 			}
 		}
 	}

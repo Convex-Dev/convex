@@ -7,6 +7,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -40,7 +41,6 @@ import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
-import convex.core.data.AccountKey;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
@@ -372,15 +372,32 @@ public class DLFSBrowser extends AbstractGUI {
 	}
 
 	/**
+	 * Owners whose drives in the store are signed by their key, by the rule the region
+	 * applies to a delivery. A store may hold other entries, such as unsigned drives
+	 * from before drives had owners, which are left as they are.
+	 */
+	@SuppressWarnings("unchecked")
+	private static List<ACell> signedOwners(DLFSRegion region) {
+		List<ACell> owners = new ArrayList<>();
+		AHashMap<?, ?> slots = region.value(); // untyped, as an entry may be anything
+		for (ACell owner : slots.keySet()) {
+			ACell slot = slots.get(owner);
+			var rule = region.signingFor(owner);
+			if (rule != null && slot instanceof SignedData<?> signed
+				&& rule.checkForeign((SignedData<AHashMap<AString, AVector<ACell>>>) signed)) owners.add(owner);
+		}
+		return owners;
+	}
+
+	/**
 	 * Every owner's drives, each named with its owner, as they are now. They stay
 	 * current, as nothing changes a drive while no owner is picked.
 	 */
 	private DLFSDrives everyOwnersDrives() {
 		DLFSRegion region = readOnlyRegion();
 		AHashMap<AString, AVector<ACell>> all = Maps.empty();
-		for (ACell each : region.value().keySet()) {
-			AccountKey key = LatticeContext.ownerAccountKey(each);
-			String label = (key == null) ? each.toString() : Names.shortIdentifier(DID.forKey(key));
+		for (ACell each : signedOwners(region)) {
+			String label = Names.shortIdentifier(DID.forKey(LatticeContext.ownerAccountKey(each)));
 			DLFSDrives owned = region.drives(each);
 			for (String name : owned.driveNames()) {
 				all = all.assoc(Strings.create(name + " (" + label + ")"), owned.value().get(Strings.create(name)));
@@ -574,7 +591,7 @@ public class DLFSBrowser extends AbstractGUI {
 	/** Whether no owner has a drive in the store. */
 	private boolean isStoreEmpty() {
 		DLFSRegion region = readOnlyRegion();
-		for (ACell each : region.value().keySet()) {
+		for (ACell each : signedOwners(region)) {
 			if (!region.drives(each).driveNames().isEmpty()) return false;
 		}
 		return true;
