@@ -30,7 +30,9 @@ import convex.gui.utils.UpdateTrigger;
  * Chooses whom to act as in a context, such as a node, from the user's identities
  * there: each key in the key ring, then each identity in the address book that the
  * context accepts one of those keys for. The list is worked out from both as they
- * change and kept nowhere. Construct on the EDT.
+ * change and kept nowhere. Each is shown with the names the address book and the
+ * context know for it, so a view needs no other display of who is acting.
+ * Construct on the EDT.
  *
  * <p>Choosing unlocks nothing. The view that acts asks
  * {@link convex.gui.keys.KeyAccess#signerFor(Component, Identity, DIDKeyAuthorizer)}
@@ -48,11 +50,13 @@ public class IdentityPicker extends LatticePanel<AVector<AVector<ACell>>> {
 	 * @param keyRing Key ring holding the user's keys
 	 * @param addressBook The user's address book
 	 * @param binding Binding of the context
+	 * @param claimed Names claimed in the context
 	 * @param chosen Told on the EDT of each identity the user chooses, or null for no one
 	 */
-	public IdentityPicker(KeyRing keyRing, UserAddressBook addressBook, DIDKeyAuthorizer binding, Consumer<Identity> chosen) {
-		super(()->identities(keyRing, addressBook, binding),
-			UpdateTrigger.any(UpdateTrigger.changes(keyRing.listModel()), addressBook.changes()));
+	public IdentityPicker(KeyRing keyRing, UserAddressBook addressBook, DIDKeyAuthorizer binding,
+			ClaimedNames claimed, Consumer<Identity> chosen) {
+		super(()->identities(keyRing, addressBook, binding, claimed),
+			UpdateTrigger.any(UpdateTrigger.changes(keyRing.listModel()), addressBook.changes(), claimed.changes()));
 		setLayout(new BorderLayout());
 		combo.setRenderer(new Renderer(keyRing, binding));
 		combo.setFocusable(false);
@@ -67,17 +71,19 @@ public class IdentityPicker extends LatticePanel<AVector<AVector<ACell>>> {
 	}
 
 	/**
-	 * Works out the user's identities in a context, as rows of a DID and the user's
-	 * own name for it, or nil. Those of the keys come first, in key ring order.
+	 * Works out the user's identities in a context, as rows of a DID, the user's own
+	 * name for it and the name it claims, either nil if there is none. Those of the
+	 * keys come first, in key ring order.
 	 */
-	static AVector<AVector<ACell>> identities(KeyRing keyRing, UserAddressBook addressBook, DIDKeyAuthorizer binding) {
+	static AVector<AVector<ACell>> identities(KeyRing keyRing, UserAddressBook addressBook, DIDKeyAuthorizer binding,
+			ClaimedNames claimed) {
 		Set<AString> dids=new LinkedHashSet<>();
 		for (AWalletEntry entry: keyRing.getEntries()) dids.add(DID.forKey(entry.getPublicKey()));
 		addressBook.identities().stream().sorted()
 			.filter(did->Identity.of(did).signer(keyRing, binding)!=null)
 			.forEach(dids::add);
 		AVector<AVector<ACell>> rows=Vectors.empty();
-		for (AString did: dids) rows=rows.conj(Vectors.of(did, addressBook.name(did)));
+		for (AString did: dids) rows=rows.conj(Vectors.of(did, addressBook.name(did), claimed.name(did)));
 		return rows;
 	}
 
@@ -132,7 +138,7 @@ public class IdentityPicker extends LatticePanel<AVector<AVector<ACell>>> {
 		private AVector<ACell> find(AString did) {
 			if (did==null) return null;
 			for (AVector<ACell> row: rows) if (did.equals(did(row))) return row;
-			return Vectors.of(did, null);
+			return did.equals(did(selected))?selected:Vectors.of(did, null, null);
 		}
 
 		@SuppressWarnings("unchecked")
@@ -172,7 +178,7 @@ public class IdentityPicker extends LatticePanel<AVector<AVector<ACell>>> {
 		public Component getListCellRendererComponent(JList<? extends AVector<ACell>> list, AVector<ACell> row, int index,
 				boolean isSelected, boolean cellHasFocus) {
 			if (row==null) chip.showNone("<no one>");
-			else chip.setIdentity(Identity.of(did(row)), Names.of(row.get(1), null), binding);
+			else chip.setIdentity(Identity.of(did(row)), Names.of(row.get(1), row.get(2)), binding);
 			chip.setOpaque(isSelected);
 			if (isSelected) chip.setBackground(list.getSelectionBackground());
 			return chip;

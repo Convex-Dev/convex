@@ -128,16 +128,20 @@ class SocialViewsTest {
 			});
 			assertTrue(network.contains(session.node().getNodeKey().toChecksumHex()) && network.contains("To no one yet"));
 
-			String identity=edt(() -> {
+			// The picker alone shows who is signed in, with the name they claim
+			assertEquals(Strings.create("Alice"),session.claimedNames().name(aliceDID));
+			assertNull(session.claimedNames().name(bob));
+			edt(() -> {
 				var panel=new IdentityPanel(session);
 				panel.render(session.me());
-				String signedIn=text(panel);
+				assertEquals(aliceDID,panel.picker.getSelected());
+				assertFalse(text(panel).contains("Not signed in"));
 				panel.render(null);
-				panel.close();
+				assertNull(panel.picker.getSelected());
 				assertTrue(text(panel).contains("Not signed in"));
-				return signedIn;
+				panel.close();
+				return null;
 			});
-			assertTrue(identity.contains("Alice"));
 		}
 	}
 
@@ -199,7 +203,7 @@ class SocialViewsTest {
 				assertEquals(Names.shortIdentifier(aliceDID),chip.getIdentifierText());
 
 				session.addressBook().setName(aliceDID,"Mallory");
-				SocialWidgets.show(chip,session,aliceDID,session.me());
+				chip=SocialWidgets.chip(Form.COMPACT,session,aliceDID,session.me());
 				assertEquals("Mallory",chip.getNameText());
 				assertFalse(chip.isNameClaimed());
 				return null;
@@ -231,7 +235,6 @@ class SocialViewsTest {
 				stop.run();
 				panel.render(session.me());
 				assertEquals(agent,panel.picker.getSelected());
-				assertTrue(text(panel).contains("Scout"));
 				return null;
 			});
 			panel.close();

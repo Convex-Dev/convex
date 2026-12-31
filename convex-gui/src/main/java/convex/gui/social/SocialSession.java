@@ -26,6 +26,7 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
+import convex.gui.identity.ClaimedNames;
 import convex.gui.models.StateModel;
 import convex.gui.node.UserAddressBook;
 import convex.gui.utils.UpdateTrigger;
@@ -86,6 +87,15 @@ public final class SocialSession implements AutoCloseable {
 
 	/** The user's own names for people, which this session shows and never publishes. */
 	UserAddressBook addressBook() { return addressBook; }
+
+	/** The names people claim in the social state this node holds. */
+	ClaimedNames claimedNames() {
+		return new ClaimedNames(this::claimedName,UpdateTrigger.changes(node().getApplication()));
+	}
+
+	private AString claimedName(AString did) {
+		return Social.isOwnerDID(did)?node().social().user(did).profile().name():null;
+	}
 
 	/** Signals when a view of the network, who is signed in or the user's names for people may have changed. */
 	UpdateTrigger changes() {
@@ -175,8 +185,7 @@ public final class SocialSession implements AutoCloseable {
 	}
 
 	private AHashMap<Keyword,ACell> person(AString did) {
-		return Maps.of(ID,did,LOCAL_NAME,addressBook.name(did),
-			NAME,Social.isOwnerDID(did)?node().social().user(did).profile().name():null);
+		return Maps.of(ID,did,LOCAL_NAME,addressBook.name(did),NAME,claimedName(did));
 	}
 
 	private AHashMap<Keyword,ACell> post(Blob id,AString author,long timestamp,ACell content) {

@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.awt.EventQueue;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 
@@ -28,6 +30,7 @@ import convex.gui.identity.Identity.Status;
 import convex.gui.keys.KeyRing;
 import convex.gui.node.TestNodes;
 import convex.gui.node.UserAddressBook;
+import convex.gui.utils.UpdateSignal;
 
 /** Whom the picker offers, and that only the user's choice is reported as one. */
 class IdentityPickerTest {
@@ -37,6 +40,10 @@ class IdentityPickerTest {
 	private final AString scout=aliceDID.append(":g:scout");
 	private final AString stranger=DID.forKey(AKeyPair.generate().getAccountKey());
 	private final UserAddressBook addressBook=TestNodes.addressBook();
+	/** What identities claim to be called, in the context picked for */
+	private final Map<AString,AString> claimed=new HashMap<>();
+	private final UpdateSignal claimsChanged=new UpdateSignal();
+	private final ClaimedNames claims=new ClaimedNames(claimed::get,claimsChanged);
 
 	@BeforeEach void addKey() { keyRing.add(alice); }
 	@AfterEach void removeKey() { keyRing.remove(alice); }
@@ -49,11 +56,15 @@ class IdentityPickerTest {
 
 	/** The DIDs offered in a context, with the user's names for them */
 	private AVector<AVector<ACell>> identities(DIDKeyAuthorizer binding) {
-		return IdentityPicker.identities(keyRing,addressBook,binding);
+		return IdentityPicker.identities(keyRing,addressBook,binding,claims);
 	}
 
 	private static AVector<ACell> row(AString did,String name) {
-		return Vectors.of(did,name==null?null:Strings.create(name));
+		return row(did,name,null);
+	}
+
+	private static AVector<ACell> row(AString did,String name,String claimed) {
+		return Vectors.of(did,name==null?null:Strings.create(name),claimed==null?null:Strings.create(claimed));
 	}
 
 	@Test void offersTheUsersKeysAndTheIdentitiesTheyAreAcceptedFor() {
@@ -79,11 +90,35 @@ class IdentityPickerTest {
 		assertFalse(offered.contains(row(scout,"Scout")));
 	}
 
+	/** Who is acting reads the same as anywhere else the context shows them. */
+	@Test void showsTheNamesTheUserAndTheContextKnow() throws Exception {
+		claimed.put(aliceDID,Strings.create("Alice"));
+		assertTrue(identities(DIDKeyAuthorizer.CONVEX).contains(row(aliceDID,null,"Alice")));
+		edt(() -> {
+			var picker=new IdentityPicker(keyRing,addressBook,DIDKeyAuthorizer.CONVEX,claims,identity -> {});
+			@SuppressWarnings("unchecked")
+			var combo=(JComboBox<AVector<ACell>>)picker.getComponent(0);
+			picker.render(identities(DIDKeyAuthorizer.CONVEX));
+			picker.select(aliceDID);
+			var chip=(IdentityChip)combo.getRenderer().getListCellRendererComponent(
+				new JList<>(),(AVector<ACell>)combo.getSelectedItem(),-1,false,false);
+			assertEquals("Alice",chip.getNameText());
+			assertTrue(chip.isNameClaimed());
+
+			// Still named once the key has gone, while the owner goes on acting as them
+			keyRing.remove(alice);
+			picker.render(identities(DIDKeyAuthorizer.CONVEX));
+			assertEquals(row(aliceDID,null,"Alice"),combo.getSelectedItem());
+			picker.close();
+			return null;
+		});
+	}
+
 	@Test void reportsWhatTheUserChoosesAndNothingElse() throws Exception {
 		addressBook.setName(scout,"Scout");
 		List<AString> chosen=new ArrayList<>();
 		edt(() -> {
-			var picker=new IdentityPicker(keyRing,addressBook,DIDKeyAuthorizer.CONVEX,
+			var picker=new IdentityPicker(keyRing,addressBook,DIDKeyAuthorizer.CONVEX,claims,
 				identity -> chosen.add(identity==null?null:identity.did()));
 			@SuppressWarnings("unchecked")
 			var combo=(JComboBox<AVector<ACell>>)picker.getComponent(0);
@@ -119,7 +154,7 @@ class IdentityPickerTest {
 	/** A key locked or unlocked after the list was made shows as it is now. */
 	@Test void showsEachAsAFullChipWithItsCurrentStatus() throws Exception {
 		edt(() -> {
-			var picker=new IdentityPicker(keyRing,addressBook,DIDKeyAuthorizer.CONVEX,identity -> {});
+			var picker=new IdentityPicker(keyRing,addressBook,DIDKeyAuthorizer.CONVEX,claims,identity -> {});
 			@SuppressWarnings("unchecked")
 			var combo=(JComboBox<AVector<ACell>>)picker.getComponent(0);
 			var list=new JList<AVector<ACell>>();

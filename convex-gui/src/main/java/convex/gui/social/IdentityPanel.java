@@ -15,7 +15,6 @@ import convex.gui.components.LatticePanel;
 import convex.gui.components.Toast;
 import convex.gui.identity.AddIdentity;
 import convex.gui.identity.Identity;
-import convex.gui.identity.IdentityChip;
 import convex.gui.identity.IdentityPicker;
 import convex.gui.identity.LocalName;
 import convex.gui.keys.KeyAccess;
@@ -29,7 +28,7 @@ import net.miginfocom.swing.MigLayout;
 class IdentityPanel extends LatticePanel<AHashMap<Keyword,ACell>> {
 	private final SocialSession session;
 	final IdentityPicker picker;
-	private final IdentityChip who=new IdentityChip();
+	private final JLabel hint=new JLabel("Not signed in: you can read, but not post");
 	private final ActionButton rename=ActionButton.build("Profile name...",0xe3c9,this::rename,"Set the name others see");
 	private final ActionButton name;
 	private final ActionButton copy=ActionButton.build(0xe14d,e -> copyDID(),"Copy your DID, which others follow");
@@ -41,11 +40,12 @@ class IdentityPanel extends LatticePanel<AHashMap<Keyword,ACell>> {
 		name=LocalName.button(session.addressBook(),() -> did);
 		setLayout(new MigLayout("insets 4","[][][][][grow][][][]"));
 		add(new JLabel("Sign in as"));
-		picker=new IdentityPicker(KeyRing.get(),session.addressBook(),session.node().getDIDAuthorizer(),this::signIn);
-		add(picker);
+		picker=new IdentityPicker(KeyRing.get(),session.addressBook(),session.node().getDIDAuthorizer(),
+			session.claimedNames(),this::signIn);
+		add(picker,"wmin 0");
 		add(AddIdentity.button(KeyRing.get(),session.addressBook(),session.node().getDIDAuthorizer()));
 		add(ActionButton.build("New Key",0xe145,e -> newKey(),"Create a new identity and save its key"));
-		add(who,"growx, wmin 0");
+		add(hint,"growx, wmin 0");
 		add(name);
 		add(rename);
 		add(copy);
@@ -95,8 +95,7 @@ class IdentityPanel extends LatticePanel<AHashMap<Keyword,ACell>> {
 	@Override protected void render(AHashMap<Keyword,ACell> me) {
 		did=me==null?null:(AString)me.get(SocialSession.ID);
 		picker.select(did);
-		if (me==null) who.showNone("Not signed in: you can read, but not post");
-		else SocialWidgets.show(who,session,did,me);
+		hint.setVisible(me==null);
 		name.setEnabled(me!=null);
 		rename.setEnabled(me!=null);
 		copy.setEnabled(me!=null);

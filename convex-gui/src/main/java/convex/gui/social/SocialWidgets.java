@@ -28,17 +28,12 @@ final class SocialWidgets {
 
 	private SocialWidgets() {}
 
-	/** A chip showing a person, as {@link #show} does. */
+	/** A chip showing a person with the names a row holds for them, and what the user can do as them on the session's node. */
 	static IdentityChip chip(Form form,SocialSession session,AString did,AHashMap<Keyword,ACell> row) {
 		var chip=new IdentityChip(KeyRing.get(),form);
-		show(chip,session,did,row);
-		return chip;
-	}
-
-	/** Shows a person with the names a row holds for them, and what the user can do as them on the session's node. */
-	static void show(IdentityChip chip,SocialSession session,AString did,AHashMap<Keyword,ACell> row) {
 		chip.setIdentity(Identity.of(did),Names.of(row.get(SocialSession.LOCAL_NAME),row.get(SocialSession.NAME)),
 			session.node().getDIDAuthorizer());
+		return chip;
 	}
 
 	static String time(long timestamp) {
