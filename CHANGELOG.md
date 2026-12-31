@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Judge a node's first requests to a restricted lattice group by the key it proves, not as unverified. ([Connection capabilities](convex-peer/docs/LATTICE_NETWORKING.md#connection-capabilities))
 - Keep drives that other programs create through the desktop DLFS browser's WebDAV address.
 - Open drives made earlier in the desktop's DLFS browser, by picking the key that owns them. ([Lattice Filesystem](convex-gui/README.md#lattice-filesystem))
+- Serve other nodes from a store that holds only a P2P node's public data. ([Local state](convex-p2p/README.md#local-state))
 - Stop the desktop's account bar signing with the previous key after you choose an account whose key you do not hold.
 - Reject invalid key derivation paths instead of using the master key, and accept the `m/44'/864'/0'/0'/0'` form.
 - Import a BIP39 mnemonic file as the same key that `convex key generate` made.

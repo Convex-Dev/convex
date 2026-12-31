@@ -7,6 +7,7 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
 import convex.core.data.AMap;
@@ -18,6 +19,7 @@ import convex.core.util.FileUtils;
 import convex.core.util.Shutdown;
 import convex.etch.EtchStore;
 import convex.net.PeerName;
+import convex.node.LatticePropagatorConfig;
 import convex.node.NodeConfig;
 
 /**
@@ -35,14 +37,14 @@ public final class P2PService implements AutoCloseable {
 	private final P2PNode node;
 	private final Shutdown.Once shutdown;
 
-	private P2PService(AStore store,P2PNode node) {
+	private P2PService(AStore store,AStore servingStore,P2PNode node) {
 		this.node=node;
 		var host=node.getNodeServer().getHost();
 		this.shutdown=Shutdown.once(() -> {
 			// Sync the application's local state and checkpoint, then close the node
 			// (sends the checkpoint to peers), the host (stops flushing, saves anything
-			// merged since) and the store.
-			try (store; host; node) {
+			// merged since, which it may still hold in the serving store) and the stores.
+			try (store; servingStore; host; node) {
 				node.getApplication().sync();
 				host.checkpoint();
 			} catch (IOException | RuntimeException e) {
@@ -84,7 +86,8 @@ public final class P2PService implements AutoCloseable {
 	}
 
 	/**
-	 * Opens a service on a store, which it closes when it ends or cannot start.
+	 * Opens a service on a store, which it closes when it ends or cannot start. Other
+	 * nodes are served from a temporary store holding only public data.
 	 *
 	 * @param store store the node opens its host from
 	 * @param config node configuration, including any {@link P2PNode#SEEDS} and {@link P2PNode#ROOMS}
@@ -99,15 +102,19 @@ public final class P2PService implements AutoCloseable {
 		List<PeerName> seeds;
 		List<Blob> rooms;
 		P2PNode node;
+		AStore servingStore=null;
 		try {
 			seeds=P2PNode.seeds(config);
 			rooms=P2PNode.rooms(config);
-			node=P2PNode.create(store,config,keyPair).serveAllInbound();
-		} catch (RuntimeException e) {
+			servingStore=EtchStore.createTemp("convex-p2p-serving");
+			node=P2PNode.create(store,servingStore,config,LatticePropagatorConfig.from(config),keyPair,
+				P2PLattice.NODE_ROOT,DIDKeyAuthorizer.CONVEX).serveAllInbound();
+		} catch (IOException | RuntimeException e) {
+			if (servingStore!=null) servingStore.close();
 			store.close();
 			throw e;
 		}
-		var service=new P2PService(store,node);
+		var service=new P2PService(store,servingStore,node);
 		boolean started=false;
 		try {
 			var host=node.getNodeServer().getHost();
