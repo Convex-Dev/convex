@@ -4,8 +4,6 @@ import java.awt.event.ActionEvent;
 
 import javax.swing.JLabel;
 
-import convex.core.crypto.AKeyPair;
-import convex.core.crypto.wallet.HotWalletEntry;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
@@ -19,7 +17,7 @@ import convex.gui.identity.IdentityPicker;
 import convex.gui.identity.LocalName;
 import convex.gui.keys.KeyAccess;
 import convex.gui.keys.KeyRing;
-import convex.gui.keys.KeyRingPanel;
+import convex.gui.keys.NewKey;
 import convex.gui.utils.Async;
 import net.miginfocom.swing.MigLayout;
 
@@ -44,7 +42,7 @@ class IdentityPanel extends LatticePanel<AHashMap<Keyword,ACell>> {
 			session.claimedNames(),this::signIn);
 		add(picker,"wmin 0");
 		add(AddIdentity.button(KeyRing.get(),session.addressBook(),session.node().getDIDAuthorizer()));
-		add(ActionButton.build("New Key",0xe145,e -> newKey(),"Create a new identity and save its key"));
+		add(NewKey.button("Convex Social identity",key -> signIn(Identity.forKey(key.getPublicKey()))));
 		add(hint,"growx, wmin 0");
 		add(name);
 		add(rename);
@@ -69,15 +67,6 @@ class IdentityPanel extends LatticePanel<AHashMap<Keyword,ACell>> {
 			picker.select(did);
 			Async.showFailure(this,failure);
 		},Async.EDT);
-	}
-
-	private void newKey() {
-		var entry=HotWalletEntry.create(AKeyPair.generate(),"Convex Social identity");
-		KeyRing.get().add(entry);
-		if (!KeyRingPanel.saveKey(this,entry)) {
-			Toast.display(this,"This key is not saved: you lose this identity when Convex Desktop closes",Toast.FAIL);
-		}
-		signIn(Identity.forKey(entry.getPublicKey()));
 	}
 
 	private void rename(ActionEvent e) {
