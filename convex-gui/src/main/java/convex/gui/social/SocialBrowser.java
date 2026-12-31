@@ -1,29 +1,27 @@
 package convex.gui.social;
 
 import java.awt.Dimension;
-import java.util.concurrent.CompletableFuture;
 
 import javax.swing.JTabbedPane;
 
-import convex.core.util.FileUtils;
 import convex.gui.components.AbstractGUI;
-import convex.gui.utils.Async;
 import convex.gui.utils.SymbolIcon;
 import convex.gui.utils.Toolkit;
+import convex.p2p.P2PNode;
 import net.miginfocom.swing.MigLayout;
 
 /**
- * A public social network over this machine's own P2P node: rooms anyone can join by ID,
+ * A public social network over the application's P2P node: rooms anyone can join by ID,
  * people to follow, their posts, and the nodes that carry them. Everything shown is
  * lattice state held by the node, which each view watches.
  */
 @SuppressWarnings("serial")
 public class SocialBrowser extends AbstractGUI {
 
-	/** Shows a session, which closes with this window. Construct on the EDT. */
-	SocialBrowser(SocialSession session) {
+	/** Shows a node, which outlives this window. Construct on the EDT. */
+	public SocialBrowser(P2PNode node) {
 		super("Convex Social");
-		own(session);
+		var session=own(new SocialSession(node));
 		setLayout(new MigLayout("fill","[grow]","[][grow]"));
 		add(new IdentityPanel(session),"growx, wrap");
 		JTabbedPane tabs=new JTabbedPane();
@@ -36,10 +34,4 @@ public class SocialBrowser extends AbstractGUI {
 	}
 
 	private static SymbolIcon icon(int code) { return SymbolIcon.get(code,Toolkit.SMALL_ICON_SIZE); }
-
-	/** Starts the user's node and creates its window, ready to run, completing on the EDT. */
-	public static CompletableFuture<SocialBrowser> open() {
-		return Async.background(() -> SocialSession.open(FileUtils.getFile(SocialSession.DEFAULT_FOLDER)))
-			.thenApplyAsync(SocialBrowser::new,Async.EDT);
-	}
 }

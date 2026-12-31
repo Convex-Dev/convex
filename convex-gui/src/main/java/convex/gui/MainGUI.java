@@ -4,6 +4,7 @@ import java.awt.Color;
 import java.awt.EventQueue;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
@@ -13,11 +14,14 @@ import javax.swing.JPanel;
 import javax.swing.SwingConstants;
 
 import convex.api.Convex;
+import convex.core.util.FileUtils;
 import convex.gui.components.AbstractGUI;
 import convex.gui.components.ActionPanel;
 import convex.gui.components.ConnectPanel;
 import convex.gui.components.Toast;
 import convex.gui.dlfs.DLFSBrowser;
+import convex.gui.node.AppNode;
+import convex.gui.node.AppNodeStatus;
 import convex.gui.panels.HomePanel;
 import convex.gui.peer.PeerGUI;
 import convex.gui.peer.PeerLaunchDialog;
@@ -35,12 +39,27 @@ public class MainGUI extends AbstractGUI {
 	/** Peer Managers launched from here, in launch order. Used on the EDT. */
 	private final List<PeerGUI> peerManagers=new ArrayList<>();
 
+	/** The P2P node this application's windows share */
+	private final AppNode node;
+
+	/**
+	 * Creates the launcher with the user's own P2P node, which starts once this is shown.
+	 * Construct on the EDT.
+	 */
 	public MainGUI() {
+		this(AppNode.inFolder(FileUtils.getFile(AppNode.DEFAULT_FOLDER)));
+	}
+
+	/** Creates the launcher with a node, which it owns. */
+	MainGUI(AppNode node) {
 		super ("Convex Desktop");
+		// Owned before any window is adopted, so it stops after they have closed
+		this.node=own(node);
 		MigLayout layout=new MigLayout("wrap 1","[fill]");
 		setLayout(layout);
 		
 		add(new HomePanel(),"dock center");
+		add(new AppNodeStatus(node),"dock south");
 		
 		ActionPanel actionPanel=new ActionPanel();
 		actionPanel.setLayout(new MigLayout("center,align center,wrap 5,gap 12 8"));
@@ -75,14 +94,19 @@ public class MainGUI extends AbstractGUI {
 		add(actionPanel,"dock south");
 	}
 	
+	@Override public void afterRun() {
+		super.afterRun();
+		node.start(); // the status line shows the outcome
+	}
+
 	public void launchDLFS() {
 		adopt(new DLFSBrowser()).run();
 	}
 
 	public void launchSocial() {
-		SocialBrowser.open().whenCompleteAsync((browser,failure)->{
+		node.start().whenCompleteAsync((running,failure)->{
 			if (failure!=null) Async.showFailure(this,failure);
-			else adopt(browser).run();
+			else adopt(new SocialBrowser(running)).run();
 		}, Async.EDT);
 	}
 
@@ -164,14 +188,22 @@ public class MainGUI extends AbstractGUI {
 	}
 
 	/**
+	 * Opens the Convex Desktop application. Apps launched from Desktop are closed with
+	 * it, and then its P2P node. Must not be called on the EDT.
+	 * @return The application, now running
+	 */
+	public static MainGUI launch() {
+		MainGUI gui=CompletableFuture.supplyAsync(MainGUI::new,Async.EDT).join();
+		gui.run();
+		return gui;
+	}
+
+	/**
 	 * Launch the Convex Desktop application and waits until main frame is closed.
-	 * Apps launched from Desktop are closed with it.
 	 * @param args Command line args
 	 */
 	public static void main(String... args) {
-		MainGUI gui=new MainGUI();
-		gui.run();
-		gui.waitForClose();
+		launch().waitForClose();
 		System.exit(0);
 	}
 

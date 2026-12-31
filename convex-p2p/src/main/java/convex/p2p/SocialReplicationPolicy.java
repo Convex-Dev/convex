@@ -112,6 +112,9 @@ final class SocialReplicationPolicy {
 		localSigners.put(did,keyPair);
 	}
 
+	/** Forgets a local user's key. What they publish and follow stays wanted. */
+	void removeSigner(AString did) { localSigners.remove(did); }
+
 	void pin(AString did) {
 		requireDID(did);
 		pins.add(did);

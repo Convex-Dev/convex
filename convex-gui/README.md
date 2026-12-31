@@ -12,7 +12,8 @@ A full-featured desktop application for developers and power users working with 
 - **Wallet Management** - Secure key generation and account management
 - **Local Network** - Run a local Convex peer cluster for development
 - **Network Visualisation** - Real-time view of CPoS consensus and messaging
-- **Social** - Experimental public rooms, posts and follows over a P2P node of your own
+- **P2P Node** - A node of your own that runs while Convex Desktop is open
+- **Social** - Experimental public rooms, posts and follows over that node
 - **Testing Tools** - Simulations and stress testing capabilities
 
 ## Quick Start
@@ -47,11 +48,27 @@ On Windows, you can also double-click `convex.jar` if Java is properly configure
 
 This is expected for an unsigned build; signed/notarised installers are tracked as a future improvement.
 
+## P2P node
+
+Convex Desktop runs one P2P node, which its windows share. It starts and stops with the
+application, and the line at the bottom of the launcher shows whether it is running and
+how many nodes it is connected to.
+
+The node keeps its data in `~/.convex/p2p`. Its `node.json5` holds the node's own key,
+separate from the keys in your key ring, and takes the same settings as
+[`convex p2p start`](../convex-p2p/README.md#running-a-node). The node only makes outbound
+connections unless you set a `port`, and contacts no one until you connect it to a node.
+
+Only one copy of Convex Desktop can use the folder at a time. A second copy runs without a
+node, and opening **Social** tries to start it again.
+
+The Lattice Filesystem and Peer Manager windows run nodes and peers of their own.
+
 ## Social
 
-**Social** opens a small public social network with no central server. It runs a P2P
-node on your machine, and every room, post, profile and follow is lattice data that
-nodes share with each other. It is experimental, and everything you do there is public.
+**Social** opens a small public social network with no central server. Every room, post,
+profile and follow is lattice data that your [P2P node](#p2p-node) shares with others. It
+is experimental, and everything you do there is public.
 
 - **Sign in** with a key from your key ring, or create one. Your DID is your identity.
   Names are not unique, so the end of the DID is always shown beside them.
@@ -60,13 +77,12 @@ nodes share with each other. It is experimental, and everything you do there is 
 - **Timeline** shows text posts selected by your feed and the feeds you follow.
   Reposts keep their original author and time.
 - **People** lists everyone your node knows of from your rooms and follows.
-- **Network** shows your node and its connections. Connect to a node that others can
+- **Network** shows your node and its connections. Connect it to a node that others can
   reach and that carries your rooms, such as one run with `convex p2p start --room <id>`.
   There is no built-in one.
 
-The node keeps its data in `~/.convex/social`. Its `node.json5` holds the node's own key
-and takes the same settings as [`convex p2p start`](../convex-p2p/README.md#running-a-node).
-The node only makes outbound connections unless you set a `port`.
+Closing the window signs you out. Your node goes on carrying your rooms and the people you
+follow until Convex Desktop closes.
 
 The [new Social graph](../convex-social/docs/SOCIAL_DESIGN.md) replaces the
 experimental signed user index. If you used the previous format, keep a

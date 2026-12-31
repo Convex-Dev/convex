@@ -469,6 +469,14 @@ public class P2PNode implements Closeable {
 		return social;
 	}
 
+	/**
+	 * Forgets a local social user's signing key, so they can write again only once
+	 * registered again. This node still carries their public state and what they follow.
+	 */
+	public void releaseSocial(AString did) {
+		application.policy().removeSigner(did);
+	}
+
 	/** The social users this node holds. Reading needs no key; only registered local users can write. */
 	public Social social() {
 		return application.social();

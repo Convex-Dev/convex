@@ -1,8 +1,5 @@
 package convex.gui.social;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -18,7 +15,6 @@ import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
-import convex.core.data.AMap;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Blob;
@@ -31,16 +27,11 @@ import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
-import convex.core.util.ConfigUtils;
-import convex.core.util.FileUtils;
-import convex.core.util.JSON;
 import convex.gui.models.StateModel;
 import convex.gui.utils.UpdateTrigger;
 import convex.net.PeerName;
 import convex.net.PeerResolver;
-import convex.node.NodeConfig;
 import convex.p2p.P2PNode;
-import convex.p2p.P2PService;
 import convex.social.Room;
 import convex.social.SignedSocialEvent;
 import convex.social.Social;
@@ -60,11 +51,6 @@ import convex.social.TimelineEntry;
  */
 public final class SocialSession implements AutoCloseable {
 
-	/** Default folder of the node's settings and store */
-	static final String DEFAULT_FOLDER="~/.convex/social";
-	static final String SETTINGS_FILE="node.json5";
-	static final String STORE_FILE="social.etch";
-
 	/** Most posts a view shows */
 	static final int MAX_POSTS=200;
 
@@ -80,41 +66,16 @@ public final class SocialSession implements AutoCloseable {
 	static final Keyword COUNT=Keyword.intern("count");
 	static final Keyword FOLLOWING=Keyword.intern("following");
 
-	private final P2PService service;
+	private final P2PNode node;
 	private final StateModel<AString> user=new StateModel<>();
 	private volatile AKeyPair key;
 
-	SocialSession(P2PService service) {
-		this.service=service;
+	/** Uses a node, which outlives this session. */
+	SocialSession(P2PNode node) {
+		this.node=node;
 	}
 
-	/**
-	 * Opens the node kept in a folder, creating it with a new key on first use. Its
-	 * {@code node.json5} holds the settings {@code convex p2p start} reads; the node makes
-	 * outbound connections only, unless they set a port.
-	 *
-	 * @param folder folder holding the node's settings and store
-	 * @throws IOException if the folder is in use or cannot be read
-	 */
-	static SocialSession open(File folder) throws IOException, InterruptedException {
-		File settings=new File(folder,SETTINGS_FILE);
-		if (!settings.exists()) createSettings(settings);
-		AMap<AString,ACell> defaults=Maps.of(NodeConfig.PORT,CVMLong.create(-1),
-			P2PNode.STORE,new File(folder,STORE_FILE).getPath());
-		return new SocialSession(P2PService.open(defaults.merge(ConfigUtils.readConfigFile(settings.getPath()))));
-	}
-
-	private static void createSettings(File file) throws IOException {
-		FileUtils.ensureFilePath(file);
-		Files.createFile(file.toPath());
-		// Before the key is written: only its owner should read it
-		file.setReadable(false,false);
-		file.setReadable(true,true);
-		AMap<AString,ACell> settings=Maps.of(P2PNode.KEYPAIR,AKeyPair.generate().getSeed().toHexString());
-		Files.writeString(file.toPath(),JSON.toStringPretty(settings)+"\n");
-	}
-
-	P2PNode node() { return service.node(); }
+	P2PNode node() { return node; }
 
 	/** Signals when a view of the network, or who is signed in, may have changed. */
 	UpdateTrigger changes() {
@@ -129,7 +90,8 @@ public final class SocialSession implements AutoCloseable {
 		};
 	}
 
-	@Override public void close() { service.close(); }
+	/** Signs out, so that the node no longer holds this person's key. */
+	@Override public void close() { signIn(null); }
 
 	// ===== Views =====
 
@@ -230,9 +192,11 @@ public final class SocialSession implements AutoCloseable {
 
 	/** Uses a key as the person acting in this session, or none if null. */
 	void signIn(AKeyPair key) {
+		AString before=user.getValue(), did=key==null?null:DID.forKey(key.getAccountKey());
 		if (key!=null) node().social(key);
 		this.key=key;
-		user.setValue(key==null?null:DID.forKey(key.getAccountKey()));
+		if (before!=null && !before.equals(did)) node().releaseSocial(before);
+		user.setValue(did);
 	}
 
 	private AKeyPair signedIn() {
@@ -242,7 +206,9 @@ public final class SocialSession implements AutoCloseable {
 	}
 
 	private SocialUser self() {
-		return node().social().user(signedIn().getAccountKey());
+		AKeyPair current=signedIn();
+		// Registered each time: another session for the same person may have signed out since
+		return node().social(current).user(current.getAccountKey());
 	}
 
 	private void share() { node().getNodeServer().getHost().sync(); }

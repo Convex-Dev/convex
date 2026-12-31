@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Experiment with [signed social events and public feeds](convex-social/docs/EVENTS.md), including reposts that preserve authorship.
 - Share [chat rooms](convex-social/docs/ROOMS.md) between people and agents using signed social events. The new 24-byte IDs replace the earlier experimental room format.
 - Join [public rooms](convex-social/docs/ROOMS.md#public-rooms) by ID over the P2P network, and run a node that carries them with `convex p2p start --room`.
+- Run one P2P node while Convex Desktop is open, shared by its windows. ([P2P node](convex-gui/README.md#p2p-node))
 - Try an experimental public social network in the desktop app, with rooms, posts and follows. ([Social](convex-gui/README.md#social))
 - Supply a fallback value when calling a set in Convex Lisp, as with `get`.
 - Limit the threads, connections and statement time of the PostgreSQL server, and cancel its running queries. ([Running queries](convex-db/README.md#running-queries))

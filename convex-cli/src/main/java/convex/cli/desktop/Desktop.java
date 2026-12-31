@@ -11,8 +11,7 @@ public class Desktop extends ATopCommand {
 
 	@Override
 	public void execute() {
-		MainGUI gui = new MainGUI();
-		gui.run();
+		MainGUI gui = MainGUI.launch();
 		cli().notifyStartup();
 		gui.waitForClose();
 	}

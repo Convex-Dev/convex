@@ -15,6 +15,7 @@ import javax.swing.JLabel;
 import javax.swing.JTextArea;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
@@ -25,10 +26,12 @@ import convex.core.data.Blob;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
+import convex.gui.node.TestNodes;
 import convex.gui.utils.Toolkit;
 
 /** The views render lattice rows, built on the EDT without a window. */
 class SocialViewsTest {
+	@RegisterExtension final TestNodes nodes=new TestNodes();
 	private final AKeyPair alice=AKeyPair.createSeeded(7820);
 	private final AString aliceDID=DID.forKey(alice.getAccountKey());
 
@@ -53,7 +56,7 @@ class SocialViewsTest {
 
 	@Test void viewsShowWhatTheSessionHolds() throws Exception {
 		Toolkit.init();
-		try (var session=SocialSessionTest.session()) {
+		try (var session=new SocialSession(nodes.node())) {
 			session.signIn(alice);
 			session.setName("Alice");
 			var room=session.createRoom("Gardening");
@@ -117,7 +120,7 @@ class SocialViewsTest {
 	}
 
 	@Test void leavingTheSelectedRoomSelectsAnother() throws Exception {
-		try (var session=SocialSessionTest.session()) {
+		try (var session=new SocialSession(nodes.node())) {
 			session.signIn(alice);
 			var first=session.createRoom("Gardening");
 			var second=session.createRoom("Cooking");
@@ -139,12 +142,13 @@ class SocialViewsTest {
 		}
 	}
 
-	@Test void closingTheWindowStopsItsNode() throws Exception {
-		var session=SocialSessionTest.session();
-		var browser=edt(() -> new SocialBrowser(session));
-		assertTrue(session.node().isRunning());
-		browser.close();
-		assertFalse(session.node().isRunning());
+	@Test void windowsShareANodeThatOutlivesThem() throws Exception {
+		var node=nodes.node();
+		var first=edt(() -> new SocialBrowser(node));
+		var second=edt(() -> new SocialBrowser(node));
+		first.close();
+		second.close();
+		assertTrue(node.isRunning());
 	}
 
 	@Test void updatesKeepRowsThatDidNotChange() throws Exception {
