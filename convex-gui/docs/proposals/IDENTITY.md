@@ -94,6 +94,19 @@ that node's key and store. It moves to another node as a private replica, with
 because another copy of the desktop holds its store, there are no local names
 and every view still works without them.
 
+### Resolving
+
+A key, and an identity hosted by a key, need no resolution. `did:web` is fetched
+over HTTPS when the user asks. `did:convex` is resolved locally, from the
+`State` of the context:
+
+- A window on a peer the desktop runs reads that peer's consensus state.
+- A window on a remote connection has no state of its own. It can copy the
+  network's state with `Convex.acquireState`, which brings the whole consensus
+  state into a local store. Until it does, a named `did:convex` identity stays
+  unresolved there, and an account's key is read with a query, as the account
+  bar does.
+
 ## What the user sees
 
 - **Chip.** Identicon, label, and what they can do: sign, unlock first, watch
@@ -128,7 +141,3 @@ and every view still works without them.
 - **DLFS drive owner.** The DLFS browser opens a node of its own and signs
   drives with a new key each time, where the owner should be an identity the
   user chose.
-- **Resolving `did:convex` through a connection.** `DIDConvex` resolves from a
-  local `State`. A window connected to a remote peer has none, so named
-  `did:convex` identities cannot be resolved there without an addition to the
-  client API.
