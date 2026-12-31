@@ -188,8 +188,9 @@ desktop adds the user's choices.
 - **A node is an identity too.** It is shown with the chip of its key's
   `did:key`, and named in the address book like anyone else.
 - **Saving a node, connecting out to it and letting it connect in are separate
-  acts.** A node the desktop dials is served on that connection. Nodes that
-  dial in are refused unless the user has allowed them.
+  acts.** A node the desktop dials is served on that connection, whether the
+  user chose it or the node found it through discovery. Nodes that dial in
+  are refused unless the user has allowed them.
 - **Letting in is off until turned on.** The node listens only when the user
   says so, on this computer alone unless they choose all networks. The user
   then chooses between nodes they allow and anyone.
@@ -207,12 +208,12 @@ grants to design; an allowed node's entry has room to say which it holds.
 
 | Part | Responsibility | Lifetime | Owner | Class |
 |------|----------------|----------|-------|-------|
-| Listener | Accepts sockets, when turned on | Node run | Desktop user | `LatticeListener`, node settings |
+| Listener | Accepts sockets, when turned on | Node run | Desktop user | `P2PNode.listen`, node settings |
 | Node proof | Establishes the remote node key | Connection | Platform | Challenge and response |
-| Access policy | Who may read, receive updates and push | Node run | Desktop node | `LatticeGroupPolicy` |
-| Allowed nodes | Nodes the user lets connect in | Persistent, in the node's `:local` record | Desktop user | `AccessList`, to add beside the blocklist |
-| Blocked nodes | Nodes and addresses always refused | Persistent, in the node's `:local` record | Desktop user | `Blocklist` |
-| Requests | Proved nodes that were refused | Node run | Desktop node | To add |
+| Access policy | Who may read, receive updates, push and send messages | Node run | Desktop node | `P2PNode.Inbound`, over `LatticeGroupPolicy` |
+| Allowed nodes | Nodes the user lets connect in | Persistent, in the node's `:local` record | Desktop user | `P2PNode.allow`, an `AccessList` beside the blocklist |
+| Blocked nodes | Nodes and addresses always refused | Persistent, in the node's `:local` record | Desktop user | `P2PNode.block`, `Blocklist` |
+| Requests | Proved nodes that were refused | Node run | Desktop node | `P2PNode.requests`, `ConnectionRequests` |
 | Network view | Shows this node, its connections, the lists and requests | View | Window | To add, from Social's network tab |
 
 ## Open questions
