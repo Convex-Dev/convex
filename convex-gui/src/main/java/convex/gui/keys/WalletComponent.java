@@ -82,13 +82,13 @@ public class WalletComponent extends BaseListComponent {
 						char[] password=Toolkit.promptPassword(WalletComponent.this,"Lock Key","Enter lock password:");
 						if (password!=null) {
 							try {
-								walletEntry.lock(password);
+								KeyRing.get().lock(walletEntry, password);
 							} finally {
 								java.util.Arrays.fill(password, '\0');
 							}
 						}
 					} else {
-						walletEntry.lock();
+						KeyRing.get().lock(walletEntry, null);
 					}
 				
 				} catch (Exception e1) {

@@ -26,6 +26,7 @@ import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
+import convex.core.data.prim.CVMBool;
 import convex.gui.identity.Identity.Status;
 import convex.gui.keys.KeyRing;
 import convex.gui.node.TestNodes;
@@ -64,7 +65,7 @@ class IdentityPickerTest {
 	}
 
 	private static AVector<ACell> row(AString did,String name,String claimed) {
-		return Vectors.of(did,name==null?null:Strings.create(name),claimed==null?null:Strings.create(claimed));
+		return Vectors.of(did,name==null?null:Strings.create(name),claimed==null?null:Strings.create(claimed),CVMBool.FALSE);
 	}
 
 	@Test void offersTheUsersKeysAndTheIdentitiesTheyAreAcceptedFor() {
@@ -78,6 +79,11 @@ class IdentityPickerTest {
 		assertTrue(offered.contains(row(scout,"Scout")));
 		assertFalse(offered.contains(row(stranger,"Someone else")),"a contact, not one of the user's identities");
 		assertEquals(offered.count(),offered.stream().map(r -> r.get(0)).distinct().count(),"each once");
+
+		// Locking a key changes the row, so that the picker paints it again
+		alice.lock("secret".toCharArray());
+		assertTrue(identities(DIDKeyAuthorizer.CONVEX).contains(row(scout,"Scout").assoc(3,CVMBool.TRUE)));
+		assertTrue(alice.tryUnlock("secret".toCharArray()));
 
 		// As the context would answer
 		assertFalse(identities(DIDKeyAuthorizer.STRICT).contains(row(scout,"Scout")));

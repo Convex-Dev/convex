@@ -20,6 +20,7 @@ import convex.core.data.ACell;
 import convex.core.data.AString;
 import convex.core.data.AVector;
 import convex.core.data.Vectors;
+import convex.core.data.prim.CVMBool;
 import convex.gui.components.LatticePanel;
 import convex.gui.identity.IdentityChip.Form;
 import convex.gui.keys.KeyRing;
@@ -72,18 +73,20 @@ public class IdentityPicker extends LatticePanel<AVector<AVector<ACell>>> {
 
 	/**
 	 * Works out the user's identities in a context, as rows of a DID, the user's own
-	 * name for it and the name it claims, either nil if there is none. Those of the
-	 * keys come first, in key ring order.
+	 * name for it and the name it claims, either nil if there is none, and whether its
+	 * key is locked. Those of the keys come first, in key ring order.
 	 */
 	static AVector<AVector<ACell>> identities(KeyRing keyRing, UserAddressBook addressBook, DIDKeyAuthorizer binding,
 			ClaimedNames claimed) {
 		Set<AString> dids=new LinkedHashSet<>();
 		for (AWalletEntry entry: keyRing.getEntries()) dids.add(DID.forKey(entry.getPublicKey()));
-		addressBook.identities().stream().sorted()
-			.filter(did->Identity.of(did).signer(keyRing, binding)!=null)
-			.forEach(dids::add);
+		addressBook.identities().stream().sorted().forEach(dids::add);
 		AVector<AVector<ACell>> rows=Vectors.empty();
-		for (AString did: dids) rows=rows.conj(Vectors.of(did, addressBook.name(did), claimed.name(did)));
+		for (AString did: dids) {
+			AWalletEntry signer=Identity.of(did).signer(keyRing, binding);
+			if (signer==null) continue;
+			rows=rows.conj(Vectors.of(did, addressBook.name(did), claimed.name(did), CVMBool.create(signer.isLocked())));
+		}
 		return rows;
 	}
 
@@ -138,7 +141,7 @@ public class IdentityPicker extends LatticePanel<AVector<AVector<ACell>>> {
 		private AVector<ACell> find(AString did) {
 			if (did==null) return null;
 			for (AVector<ACell> row: rows) if (did.equals(did(row))) return row;
-			return did.equals(did(selected))?selected:Vectors.of(did, null, null);
+			return did.equals(did(selected))?selected:Vectors.of(did, null, null, null);
 		}
 
 		@SuppressWarnings("unchecked")

@@ -9,7 +9,11 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.EventQueue;
+
+import javax.swing.CellRendererPane;
 import javax.swing.JList;
+import javax.swing.JPanel;
 
 import org.junit.jupiter.api.Test;
 
@@ -326,5 +330,52 @@ public class IdentityTest {
 			chip=(IdentityChip)combo.getRenderer().getListCellRendererComponent(list, null, 1, true, false);
 			assertNull(chip.getIdentity());
 		}
+	}
+
+	/** A chip in a window says what the user can do now, without its view setting it again. */
+	@Test
+	public void testChipFollowsKeyRing() throws Exception {
+		KeyRing ring=KeyRing.get();
+		HotWalletEntry entry=HotWalletEntry.create(AKeyPair.generate(), "test");
+		IdentityChip chip=new IdentityChip(ring, Form.FULL);
+		JPanel window=new JPanel();
+		window.add(chip);
+		EventQueue.invokeAndWait(()->{
+			chip.setIdentity(Identity.forKey(entry.getPublicKey()), Names.of("Work", null));
+			window.addNotify();
+		});
+		try {
+			assertEquals(Status.WATCH_ONLY, statusNow(chip));
+			ring.add(entry);
+			assertEquals(Status.CAN_SIGN, statusNow(chip));
+			ring.lock(entry, "secret".toCharArray());
+			assertEquals(Status.LOCKED, statusNow(chip));
+			assertEquals("Work", chip.getNameText());
+
+			// Not while out of the window, and up to date on its return
+			EventQueue.invokeAndWait(window::removeNotify);
+			ring.unlock(entry, "secret".toCharArray());
+			assertEquals(Status.LOCKED, statusNow(chip));
+			EventQueue.invokeAndWait(window::addNotify);
+			assertEquals(Status.CAN_SIGN, statusNow(chip));
+
+			// A renderer is set for each cell instead
+			EventQueue.invokeAndWait(()->{
+				CellRendererPane pane=new CellRendererPane();
+				pane.add(chip);
+				pane.addNotify();
+			});
+			ring.remove(entry);
+			assertEquals(Status.CAN_SIGN, statusNow(chip));
+		} finally {
+			ring.remove(entry);
+		}
+	}
+
+	/** Status shown once every key ring change so far has reached the EDT */
+	private static Status statusNow(IdentityChip chip) throws Exception {
+		Status[] status=new Status[1];
+		EventQueue.invokeAndWait(()->status[0]=chip.getStatus());
+		return status[0];
 	}
 }

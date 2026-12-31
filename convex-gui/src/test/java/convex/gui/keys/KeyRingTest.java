@@ -126,6 +126,34 @@ public class KeyRingTest {
 	}
 
 	@Test
+	public void testLockIsSignalled() throws Exception {
+		KeyRing ring=new KeyRing();
+		AWalletEntry a=entry("a");
+		ring.add(a);
+		flushEDT();
+		List<Boolean> onEDT=Collections.synchronizedList(new ArrayList<>());
+		ring.listModel().addListDataListener(recorder(onEDT));
+
+		ring.lock(a, "secret".toCharArray());
+		assertTrue(a.isLocked());
+		assertFalse(ring.unlock(a, "wrong".toCharArray()));
+		assertTrue(a.isLocked());
+		assertTrue(ring.unlock(a, "secret".toCharArray()));
+		assertFalse(a.isLocked());
+		ring.lock(a, null);
+		assertTrue(a.isLocked());
+		flushEDT();
+		assertEquals(List.of(true,true,true), onEDT, "a wrong password changes nothing");
+
+		// An entry outside the key ring has no view to tell
+		AWalletEntry other=entry("other");
+		ring.lock(other, "secret".toCharArray());
+		assertTrue(other.isLocked());
+		flushEDT();
+		assertEquals(3, onEDT.size());
+	}
+
+	@Test
 	public void testKeyPairModels() throws Exception {
 		KeyRing ring=new KeyRing();
 		AWalletEntry a=entry("a");

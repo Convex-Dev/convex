@@ -2,6 +2,7 @@ package convex.gui.identity;
 
 import java.awt.Font;
 
+import javax.swing.CellRendererPane;
 import javax.swing.Icon;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -16,6 +17,7 @@ import convex.gui.identity.Identity.Status;
 import convex.gui.keys.KeyRing;
 import convex.gui.utils.SymbolIcon;
 import convex.gui.utils.Toolkit;
+import convex.gui.utils.UpdateTrigger;
 import net.miginfocom.swing.MigLayout;
 
 /**
@@ -27,6 +29,10 @@ import net.miginfocom.swing.MigLayout;
  * name, in italics as another party's claim, followed by the short identifier;
  * or the short identifier alone. A claimed name is never shown without the
  * identifier.
+ *
+ * <p>While it is part of a window, a chip follows the key ring, so its status stays
+ * current. As a cell renderer it is set for each cell, and the list or combo box
+ * follows the key ring instead.
  */
 @SuppressWarnings("serial")
 public class IdentityChip extends JPanel {
@@ -47,7 +53,11 @@ public class IdentityChip extends JPanel {
 	private final JLabel statusLabel=new JLabel();
 
 	private Identity identity;
+	private Names names;
+	private DIDKeyAuthorizer binding;
 	private Status status;
+	/** Stops following the key ring, or null while not following it */
+	private Runnable unfollow;
 
 	/**
 	 * Creates a chip showing no identity
@@ -75,13 +85,15 @@ public class IdentityChip extends JPanel {
 
 	/**
 	 * Shows an identity as used in a context, such as a node, with the names known
-	 * for it and its status there as it is now
+	 * for it and its status there
 	 * @param identity Identity to show
 	 * @param names Names known for that exact identity
 	 * @param binding Binding of the context
 	 */
 	public void setIdentity(Identity identity, Names names, DIDKeyAuthorizer binding) {
 		this.identity=identity;
+		this.names=names;
+		this.binding=binding;
 		this.status=identity.status(keyRing, binding);
 		String identifier=Names.shortIdentifier(identity.did());
 		Icon identicon=Identicon.createIcon(identity.identiconData(), iconSize);
@@ -99,7 +111,7 @@ public class IdentityChip extends JPanel {
 
 	/**
 	 * Shows an identity outside any context, with the names known for it and its
-	 * status as it is now
+	 * status
 	 * @param identity Identity to show
 	 * @param names Names known for that exact identity
 	 */
@@ -127,6 +139,25 @@ public class IdentityChip extends JPanel {
 		setToolTipText(null);
 	}
 
+	@Override
+	public void addNotify() {
+		super.addNotify();
+		if ((unfollow!=null)||(getParent() instanceof CellRendererPane)) return;
+		unfollow=UpdateTrigger.changes(keyRing.listModel()).subscribe(this::refresh);
+		refresh(); // for changes since the identity was set
+	}
+
+	@Override
+	public void removeNotify() {
+		if (unfollow!=null) unfollow.run();
+		unfollow=null;
+		super.removeNotify();
+	}
+
+	private void refresh() {
+		if (identity!=null) setIdentity(identity, names, binding);
+	}
+
 	/** Lays out the name and identifier, either of which may be absent, with the identicon on the first shown */
 	private void show(String name, int nameStyle, String identifier, Icon identicon) {
 		nameLabel.setVisible(name!=null);
@@ -148,7 +179,7 @@ public class IdentityChip extends JPanel {
 	}
 
 	/**
-	 * @return Status of the identity when it was last set, or null if none is shown
+	 * @return Status shown for the identity, or null if none is shown
 	 */
 	public Status getStatus() {
 		return status;

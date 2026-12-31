@@ -110,6 +110,38 @@ public final class KeyRing {
 	}
 
 	/**
+	 * Locks an entry, as the key ring's own lock control does. {@link #listModel()}
+	 * signals the change.
+	 * @param entry Wallet entry to lock
+	 * @param password New password for the entry, or null to keep the one it has
+	 */
+	public void lock(AWalletEntry entry, char[] password) {
+		if (password==null) entry.lock();
+		else entry.lock(password);
+		signalLock(entry);
+	}
+
+	/**
+	 * Unlocks an entry, leaving it unlocked, as the key ring's own lock control does.
+	 * {@link #listModel()} signals the change.
+	 * @param entry Wallet entry to unlock
+	 * @param password Password for the entry
+	 * @return true if the entry is unlocked, false if the password was wrong
+	 */
+	public boolean unlock(AWalletEntry entry, char[] password) {
+		if (!entry.tryUnlock(password)) return false;
+		signalLock(entry);
+		return true;
+	}
+
+	private void signalLock(AWalletEntry entry) {
+		EventQueue.invokeLater(()->{
+			int index=view.indexOf(entry);
+			if (index>=0) view.set(index, entry);
+		});
+	}
+
+	/**
 	 * Finds the entry for a public key
 	 * @param publicKey Public key to search for
 	 * @return Wallet entry, or null if not found
@@ -169,7 +201,8 @@ public final class KeyRing {
 
 	/**
 	 * Gets a Swing view of the key ring, for list and combo box models. It is
-	 * updated on the event dispatch thread and must only be read there.
+	 * updated on the event dispatch thread and must only be read there. An entry
+	 * locked or unlocked with {@link #lock} or {@link #unlock} is signalled as changed.
 	 * @return List model view of the entries
 	 */
 	public ListModel<AWalletEntry> listModel() {

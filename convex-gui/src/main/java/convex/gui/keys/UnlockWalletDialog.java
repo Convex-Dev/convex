@@ -119,10 +119,8 @@ public class UnlockWalletDialog extends JDialog {
 		UnlockWalletDialog dialog = UnlockWalletDialog.show(parent,walletEntry);
 		char[] passPhrase = dialog.getPassPhrase();
 		if (passPhrase!=null) {
-			try {
-				walletEntry.unlock(passPhrase);
-			} catch (Exception e1) {
-				JOptionPane.showMessageDialog(parent, "Unable to unlock keypair: " + e1.getMessage(),"Unlock Failed",JOptionPane.WARNING_MESSAGE);
+			if (!KeyRing.get().unlock(walletEntry, passPhrase)) {
+				JOptionPane.showMessageDialog(parent, "Unable to unlock keypair: Invalid password","Unlock Failed",JOptionPane.WARNING_MESSAGE);
 			}
 		}
 		return !walletEntry.isLocked();
