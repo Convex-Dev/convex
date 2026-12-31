@@ -29,6 +29,7 @@ import convex.lattice.cursor.ThreeWayMerge;
  * <ul>
  *   <li>{@link #feed()} — the user's post feed</li>
  *   <li>{@link #follows()} — the user's follow list</li>
+ *   <li>{@link #profile()} — the user's public profile</li>
  * </ul>
  *
  * @see Social#user(AccountKey)
@@ -90,7 +91,10 @@ public class SocialUser extends IndexComponent<Keyword, ACell> implements Transa
 		return rebind(storage.fork());
 	}
 
-	// TODO: public Profile profile() { ... }
+	/** Gets this user's public profile. */
+	public Profile profile() {
+		return new Profile(entry(SocialLattice.KEY_PROFILE),clock);
+	}
 
 	/**
 	 * Gets this user's account key.

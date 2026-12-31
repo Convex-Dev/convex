@@ -187,6 +187,31 @@ sets by stamp. If writers or sources change while a draft edits posts, retry
 admission against the new grants. See [RoomsTest](../src/test/java/convex/social/RoomsTest.java)
 for restore, conflicts and reopening with Etch.
 
+## Public rooms
+
+Use [PublicRooms](../src/main/java/convex/social/PublicRooms.java) for rooms
+that anyone can read, copy and post to. Unlike the private collection it can
+be served as it is: an `Index` from room ID to room record, holding no grants
+or other local policy.
+
+```java
+var rooms = new PublicRooms(cursor, DIDKeyAuthorizer.CONVEX, Utils::getCurrentTimestampCell);
+var room = rooms.create(alice, "Gardening");
+room.post(alice, "Which roses?");
+var same = rooms.room(room.roomID());   // null if not held
+```
+
+* **The ID is enough to join.** It is derived from the signed opening event,
+  so a record is accepted only under the ID its own opening event proves.
+  Share the ID and fetch the room from any peer.
+* **Posting is open.** A post needs only a key authorised for its author's
+  DID. The creator has no special rights, and there is no moderation.
+* **Merge takes whole records**, for the collection or one room. Part of a
+  record names no opening event to judge it by, so it is ignored.
+* **Selection is the application's.** Merging accepts every valid room, so
+  choose which to accept, keep and publish. `drop(id)` removes a local copy
+  only, and a later delivery restores it.
+
 ## Start offline
 
 Create the signed genesis once. Save it with the application's room
