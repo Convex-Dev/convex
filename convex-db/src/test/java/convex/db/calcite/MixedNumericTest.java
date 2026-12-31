@@ -8,8 +8,8 @@ import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.plan.RelOptRule;
+import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.runtime.Hook;
 import org.junit.jupiter.api.Test;
 
@@ -87,7 +87,7 @@ class MixedNumericTest {
 		calcite.addAll(List.of(ConvexRules.JOIN, ConvexRules.MERGE_JOIN));
 		removals.add(calcite);
 		for (var rules : removals) {
-			try (var hook = Hook.PLANNER.addThread((RelOptPlanner planner) -> rules.forEach(planner::removeRule))) {
+			try (var hook = Hook.CONVERTED.addThread((RelNode rel) -> rules.forEach(rel.getCluster().getPlanner()::removeRule))) {
 				assertEquals(expected, query(sql), () -> sql + " without " + rules);
 			}
 		}

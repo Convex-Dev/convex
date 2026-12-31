@@ -79,7 +79,11 @@ Operators call `Cancellation.check(context)` for each row they read and each pai
 
 ### Rules
 
-`ConvexDriver` registers the rules through `Hook.PLANNER`. `ConvexRules` provides the query rules:
+`ConvexPrepare.createPlanner` installs the rules on each Convex planner.
+Other Calcite drivers in the same JVM retain their own rules. For tests that
+need to remove a Convex rule, use a thread-local `Hook.CONVERTED` callback
+to access the configured planner via `rel.getCluster().getPlanner()`.
+`ConvexRules` provides the following query rules.
 
 - `ConvexFilterRule` — LogicalFilter → ConvexFilter
 - `ConvexSplitFilterRule` lets Calcite cost a native filter or index scan for
@@ -119,12 +123,10 @@ limit does not trigger this fallback.
 
 `SubqueryJoins` then turns correlated subqueries into joins, in place of Calcite's own step. Calcite 1.42 loses rows for some of them, such as two `EXISTS` tests on a nullable column. A query that Calcite cannot rewrite safely, such as one with a subquery that uses a row two levels out, runs its subqueries once for each outer row. Look for `EnumerableCorrelate` in the plan. `SemiJoinRules` limits Calcite's semi join rules to aggregates with a `GROUP BY`. Both classes say when to remove them.
 
-For data modification, the hook replaces Calcite's `ENUMERABLE_TABLE_MODIFICATION_RULE` with:
+For data modification, the Convex planner replaces Calcite's `ENUMERABLE_TABLE_MODIFICATION_RULE` with two rules.
 
 - `ConvexTableModifyRule` — ConvexLogicalTableModify → ConvexTableModify
 - `ConvexLogicalTableModifyRule` — a LogicalTableModify on a `ConvexTable`, as Calcite creates for `UPDATE` and `DELETE` → ConvexTableModify
-
-The query rules match only `ConvexTable` plans, but the removal of Calcite's rules applies to every Calcite connection in the JVM.
 
 ### Expression Evaluator
 
@@ -196,7 +198,7 @@ convex-db/src/main/java/convex/db/
 │   │   └── ConvexExpressionEvaluator.java  # RexNode → ACell evaluation
 │   └── pgcatalog/                        # pg_catalog tables for PostgreSQL clients
 └── jdbc/
-    └── ConvexDriver.java                 # JDBC driver, planner hook registration
+    └── ConvexDriver.java                 # JDBC driver
 ```
 
 ## Performance

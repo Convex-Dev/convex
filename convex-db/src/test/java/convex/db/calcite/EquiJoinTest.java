@@ -9,7 +9,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
-import org.apache.calcite.plan.RelOptPlanner;
+import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.runtime.Hook;
 import org.junit.jupiter.api.Test;
 
@@ -106,7 +106,7 @@ class EquiJoinTest {
 				assertEquals(expected(a, b, "FULL", false, 20), pairs(p.executeQuery()));
 			}
 			// Exercise the sorting fallback with heterogeneous key comparators.
-			try (var hook = Hook.PLANNER.addThread((RelOptPlanner planner) -> planner.removeRule(ConvexRules.HASH_JOIN))) {
+			try (var hook = Hook.CONVERTED.addThread((RelNode rel) -> rel.getCluster().getPlanner().removeRule(ConvexRules.HASH_JOIN))) {
 				String explain = plan(c, sql);
 				assertTrue(explain.contains("ConvexMergeJoin"), explain);
 				assertEquals(expected(a, b, "FULL", false, 20), pairs(s.executeQuery(sql)));

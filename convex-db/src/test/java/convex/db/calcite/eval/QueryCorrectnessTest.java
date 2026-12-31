@@ -12,7 +12,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-import org.apache.calcite.plan.RelOptPlanner;
+import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.runtime.Hook;
 import org.junit.jupiter.api.Test;
 
@@ -81,7 +81,7 @@ class QueryCorrectnessTest {
 	@Test
 	void enumerableSumAndAverageKeepWidening() throws Exception {
 		// Force the alternate aggregate implementation, independent of cost estimates.
-		try (Hook.Closeable hook = Hook.PLANNER.addThread((RelOptPlanner planner) -> planner.removeRule(ConvexRules.AGGREGATE));
+		try (var hook = Hook.CONVERTED.addThread((RelNode rel) -> rel.getCluster().getPlanner().removeRule(ConvexRules.AGGREGATE));
 			 Connection c = ConvexDB.create(RowLWW::merge).getConnection("aggregate"); Statement s = c.createStatement()) {
 			s.execute("CREATE TABLE d (id INTEGER, v VARCHAR)");
 			s.execute("INSERT INTO d VALUES (1, 'one'), (2, 'two'), (3, 'three')");

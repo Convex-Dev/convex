@@ -9,6 +9,7 @@ import java.util.function.UnaryOperator;
 
 import org.apache.calcite.adapter.enumerable.EnumerableConvention;
 import org.apache.calcite.adapter.enumerable.EnumerableRel;
+import org.apache.calcite.adapter.enumerable.EnumerableRules;
 import org.apache.calcite.adapter.java.JavaTypeFactory;
 import org.apache.calcite.avatica.Meta;
 import org.apache.calcite.config.CalciteConnectionConfig;
@@ -58,7 +59,11 @@ import convex.db.calcite.convention.ConvexRel;
 import convex.db.calcite.rel.ConvexExists;
 import convex.db.calcite.rel.ConvexIndexScan;
 import convex.db.calcite.rel.ConvexResultConverter;
+import convex.db.calcite.rules.ConvexEnumerableAggregateRule;
+import convex.db.calcite.rules.ConvexEnumerableJoinRule;
+import convex.db.calcite.rules.ConvexRules;
 import convex.db.calcite.rules.RowMembership;
+import convex.db.calcite.rules.SemiJoinRules;
 import convex.db.calcite.rules.SubqueryJoins;
 
 /**
@@ -88,7 +93,18 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 	protected RelOptPlanner createPlanner(Context context, org.apache.calcite.plan.Context external, RelOptCostFactory cost) {
 		var cancel = ConvexMeta.cancelFlag(context.getDataContext());
 		if (external == null && cancel != null) external = Contexts.of(context.config(), new CancelFlag(cancel));
-		return super.createPlanner(context, external, cost);
+		// Keep these replacements local to this driver. Other Calcite engines can share the JVM.
+		var planner = super.createPlanner(context, external, cost);
+		planner.removeRule(EnumerableRules.ENUMERABLE_AGGREGATE_RULE);
+		planner.addRule(ConvexEnumerableAggregateRule.INSTANCE);
+		planner.removeRule(EnumerableRules.ENUMERABLE_JOIN_RULE);
+		planner.addRule(ConvexEnumerableJoinRule.INSTANCE);
+		SemiJoinRules.install(planner);
+		planner.removeRule(EnumerableRules.ENUMERABLE_TABLE_MODIFICATION_RULE);
+		planner.addRule(ConvexTableModifyRule.INSTANCE);
+		planner.addRule(ConvexLogicalTableModifyRule.INSTANCE);
+		ConvexRules.queryRules().forEach(planner::addRule);
+		return planner;
 	}
 
 	private <T> CalciteSignature<T> plan(Context context, Query<T> query, Type elementType, long maxRowCount) {

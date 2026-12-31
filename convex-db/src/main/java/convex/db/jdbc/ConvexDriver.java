@@ -13,9 +13,6 @@ import org.apache.calcite.avatica.Meta;
 import org.apache.calcite.jdbc.CalciteConnection;
 import org.apache.calcite.jdbc.ConvexMeta;
 import org.apache.calcite.jdbc.Driver;
-import org.apache.calcite.plan.RelOptPlanner;
-import org.apache.calcite.plan.RelOptRule;
-import org.apache.calcite.runtime.Hook;
 
 import convex.core.store.AStore;
 import convex.core.util.Shutdown;
@@ -26,12 +23,6 @@ import convex.db.calcite.InformationSchema;
 import convex.db.calcite.IndexDdl;
 import convex.db.calcite.DatabaseWriter;
 import convex.db.calcite.ConvexPrepare;
-import convex.db.calcite.ConvexLogicalTableModifyRule;
-import convex.db.calcite.ConvexTableModifyRule;
-import convex.db.calcite.rules.ConvexRules;
-import convex.db.calcite.rules.SemiJoinRules;
-import convex.db.calcite.rules.ConvexEnumerableAggregateRule;
-import convex.db.calcite.rules.ConvexEnumerableJoinRule;
 import convex.db.lattice.RowLWW;
 import convex.db.lattice.DatabaseView;
 import convex.db.lattice.SchemaCatalog;
@@ -44,8 +35,6 @@ import convex.db.calcite.TableDdl;
 import convex.etch.EtchStore;
 import convex.lattice.LatticeHost;
 import convex.node.NodeServer;
-
-import org.apache.calcite.adapter.enumerable.EnumerableRules;
 
 /**
  * JDBC Driver for Convex SQL databases.
@@ -92,11 +81,6 @@ import org.apache.calcite.adapter.enumerable.EnumerableRules;
  * // Direct from a ConvexDB the application holds (no DriverManager)
  * Connection conn = cdb.getConnection("mydb");
  * </pre>
- *
- * <p><b>Note:</b> This driver registers Convex-specific planner rules globally via
- * a {@link Hook#PLANNER} hook. The query rules (SELECT) only match ConvexTable
- * and won't affect other Calcite adapters. However, the DML rule replacement
- * (removing ENUMERABLE_TABLE_MODIFICATION_RULE) is global.
  */
 public class ConvexDriver extends Driver {
 
@@ -119,21 +103,6 @@ public class ConvexDriver extends Driver {
 
 	static {
 		new ConvexDriver().register();
-
-		// Register Convex rules with the planner.
-		Hook.PLANNER.add((RelOptPlanner planner) -> {
-			planner.removeRule(EnumerableRules.ENUMERABLE_AGGREGATE_RULE);
-			planner.addRule(ConvexEnumerableAggregateRule.INSTANCE);
-			planner.removeRule(EnumerableRules.ENUMERABLE_JOIN_RULE);
-			planner.addRule(ConvexEnumerableJoinRule.INSTANCE);
-			SemiJoinRules.install(planner);
-			planner.removeRule(EnumerableRules.ENUMERABLE_TABLE_MODIFICATION_RULE);
-			planner.addRule(ConvexTableModifyRule.INSTANCE);
-			planner.addRule(ConvexLogicalTableModifyRule.INSTANCE);
-			for (RelOptRule rule : ConvexRules.queryRules()) {
-				planner.addRule(rule);
-			}
-		});
 	}
 
 	public ConvexDriver() {

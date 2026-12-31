@@ -12,7 +12,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
-import org.apache.calcite.plan.RelOptPlanner;
+import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.runtime.Hook;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -393,7 +393,7 @@ class JoinSubqueryTest {
 		assertEquals(expected.toString(), ids(sql + " ORDER BY t.id"));
 		// Preserve the original nested-loop SEMI regression even when the
 		// planner prefers a primary key probe for this selective self-join.
-		try (var hook = Hook.PLANNER.addThread((RelOptPlanner p) -> ConvexRules.INDEX_JOINS.forEach(p::removeRule))) {
+		try (var hook = Hook.CONVERTED.addThread((RelNode rel) -> ConvexRules.INDEX_JOINS.forEach(rel.getCluster().getPlanner()::removeRule))) {
 			String plan = plan(sql);
 			assertTrue(plan.contains("ConvexJoin") && plan.contains("joinType=[semi]"), plan);
 			assertEquals(expected.toString(), ids(sql + " ORDER BY t.id"));
