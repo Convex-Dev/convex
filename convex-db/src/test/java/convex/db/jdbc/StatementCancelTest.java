@@ -6,13 +6,18 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.apache.calcite.DataContext;
+import org.apache.calcite.adapter.java.JavaTypeFactory;
 import org.apache.calcite.jdbc.CalciteConnection;
+import org.apache.calcite.linq4j.QueryProvider;
+import org.apache.calcite.schema.SchemaPlus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +26,7 @@ import org.junit.jupiter.api.function.Executable;
 
 import convex.db.ConvexDB;
 import convex.db.calcite.ConvexSchema;
+import convex.db.calcite.DatabaseWriter;
 import convex.db.calcite.EndlessView;
 import convex.db.lattice.RowLWW;
 
@@ -128,6 +134,36 @@ class StatementCancelTest {
 			}
 			assertTrue(s.executeQuery("SELECT id FROM t").next());
 		}
+	}
+
+	@Test void cancellationSignalledAsEndOfInputDiscardsCollectedChanges() throws SQLException {
+		var flag = new AtomicBoolean();
+		var calcite = connection.unwrap(CalciteConnection.class);
+		var context = new DataContext() {
+			@Override public QueryProvider getQueryProvider() { return calcite; }
+			@Override public SchemaPlus getRootSchema() { return calcite.getRootSchema(); }
+			@Override public JavaTypeFactory getTypeFactory() { return calcite.getTypeFactory(); }
+			@Override public Object get(String name) { return Variable.CANCEL_FLAG.camelName.equals(name) ? flag : null; }
+		};
+		var schema = new ConvexSchema(cdb.database(database), database);
+		var binding = schema.getView().getTableView("T").getBinding();
+		// Some Calcite operators respond to cancellation by returning false from moveNext().
+		Iterable<Object[]> input = () -> new Iterator<>() {
+			boolean sent;
+			@Override public boolean hasNext() {
+				if (sent) flag.set(true);
+				return !sent;
+			}
+			@Override public Object[] next() {
+				sent = true;
+				return new Object[]{4L, "partial"};
+			}
+		};
+		var failure = assertThrows(RuntimeException.class, () -> schema.getConvexTable("T")
+				.executeStatement(context, binding, DatabaseWriter.Operation.INSERT, new int[0], ignored -> input));
+		assertEquals("57014", assertInstanceOf(SQLException.class, failure.getCause()).getSQLState());
+		flag.set(false);
+		assertEquals(6, sumOfIds("TRUE"));
 	}
 
 	@Test void aCancelledWriteLeavesItsTransactionUsable() throws Throwable {

@@ -179,6 +179,17 @@ class PgQueryExecutionTest {
 		}
 	}
 
+	@Test void timeoutCannotCommitPartOfARecursiveInsert() throws Exception {
+		try (var c = connect(); var s = c.createStatement()) {
+			String insert = "INSERT INTO t WITH RECURSIVE r(n) AS "
+					+ "(VALUES (2) UNION ALL SELECT n + 1 FROM r WHERE n < 100000) SELECT n, 'generated' FROM r";
+			s.execute("SET statement_timeout = '20ms'");
+			assertEquals("57014", assertThrows(SQLException.class, () -> s.executeUpdate(insert)).getSQLState());
+			s.execute("SET statement_timeout = 0");
+			assertEquals(1, count(c));
+		}
+	}
+
 	@Test void aDisconnectedClientStopsItsStatement() throws Exception {
 		try (var other = connect()) {
 			var c = connect();

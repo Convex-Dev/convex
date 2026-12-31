@@ -204,7 +204,10 @@ public class ConvexTable extends AbstractQueryableTable
 				target.getConvexTable(tableName).boundTable(definition);
 				// The target uses its draft. Other standard mounts each get one read snapshot.
 				var local = new ConvexSchemaFactory.StatementContext(new ConvexSchemaFactory.QueryContext(context, target.catalog()), target);
-				return changes(operation, targetColumns, definition, input.apply(local));
+				var changes = changes(local, operation, targetColumns, definition, input.apply(local));
+				// Calcite can report cancellation as end of input. Never publish that prefix.
+				Cancellation.check(local);
+				return changes;
 			});
 		} catch (SQLException e) {
 			throw new IllegalStateException(e.getMessage(), e);
@@ -213,10 +216,12 @@ public class ConvexTable extends AbstractQueryableTable
 		}
 	}
 
-	private StatementChanges changes(Operation operation, int[] targets, TableView.Binding definition, Iterable<?> input) {
+	private StatementChanges changes(DataContext context, Operation operation, int[] targets,
+			TableView.Binding definition, Iterable<?> input) {
 		var types = ConvexColumnType.forBinding(definition);
 		List<RowChange> rows = new ArrayList<>();
 		for (Object value : input) {
+			Cancellation.check(context);
 			Object[] row = value instanceof Object[] array ? array : new Object[] {value};
 			if (row.length != types.length + targets.length) {
 				throw new IllegalArgumentException("Unexpected row width for " + operation + " on " + tableName);
