@@ -5,7 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -21,6 +24,8 @@ import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
 import convex.core.data.ASet;
 import convex.core.data.AVector;
+import convex.core.data.AccountKey;
+import convex.core.data.Blobs;
 import convex.core.data.Hash;
 import convex.core.data.Sets;
 import convex.core.data.SignedData;
@@ -157,10 +162,15 @@ class ChallengedConnectionTest {
 	@Test void aStrangerIsAnsweredAndThenRefused() throws Exception {
 		group.setPolicy(group.getPolicy().withAuthentication(key -> true));
 		var stranger=new Dialler(AKeyPair.createSeeded(723));
+		var proved=new ArrayList<AccountKey>();
+		group.setInboundAuthenticationListener((connection,key) -> {
+			if (connection==stranger.connection) proved.add(key);
+		});
 		var answered=stranger.dial();
 		proveLate(stranger,stranger.signer);
 
 		assertFalse(await(answered).isError());
+		assertEquals(List.of(stranger.signer.getAccountKey()),proved,"reported by the time it is answered");
 		assertEquals(ErrorCodes.TRUST,await(stranger.pushed).getErrorCode());
 		assertEquals(ErrorCodes.TRUST,await(stranger.read).getErrorCode());
 	}
@@ -169,11 +179,31 @@ class ChallengedConnectionTest {
 	@Test void aFailedProofIsAnsweredAndThenRefused() throws Exception {
 		var claimant=new Dialler(memberKey);
 		var answered=claimant.dial();
+		group.setInboundAuthenticationListener((connection,key) -> fail("Nothing was proved"));
 		proveLate(claimant,ChallengeSigner.create(AKeyPair.createSeeded(723),Message.LATTICE_PEER_CHALLENGE_CONTEXT));
 
 		assertFalse(await(answered).isError());
 		assertEquals(ErrorCodes.TRUST,await(claimant.pushed).getErrorCode());
 		assertFalse(app.value().contains(CVMLong.ONE));
+	}
+
+	/** Cells sent ahead of a push are kept only from a node that may push. */
+	@Test void aNodeThatMayNotPushStoresNothing() throws Exception {
+		group.setPolicy(group.getPolicy().withPush(key -> false));
+		var reader=new Dialler(memberKey);
+		reader.dial();
+		reader.prove(reader.challengedBack(),reader.signer);
+		assertFalse(await(reader.read).isError());
+
+		ACell cell=Blobs.createRandom(400);
+		var data=Message.create(MessageType.DATA,Vectors.create(MessageTag.DATA,cell)).withConnection(reader.connection);
+		assertNull(reader.handler.handle(data));
+		settle();
+		assertNull(store.refForHash(cell.getHash()));
+		group.setPolicy(LatticeGroupPolicy.members(memberKey.getAccountKey()::equals));
+		assertNull(reader.handler.handle(data));
+		settle();
+		assertNotNull(store.refForHash(cell.getHash()));
 	}
 
 	/** Only the challenge that earned a challenge back waits for it, so a sender cannot pile up answers. */

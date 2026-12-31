@@ -165,6 +165,8 @@ final class LatticeInboundVerifier {
 				return null;
 			});
 			if (!remoteKey.equals(connection.getTrustedKey())) return;
+			// Before a route exists, so a listener hears of the node before anything is sent to it
+			pending.owner().inboundAuthenticated(connection,remoteKey);
 			if (pending.explicitRoute().get() || pending.owner().allowsUpdates(remoteKey)) {
 				upgrade(pending.owner(),connection,remoteKey);
 			}

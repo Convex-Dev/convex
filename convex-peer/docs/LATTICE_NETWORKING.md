@@ -424,7 +424,7 @@ without automatically sending it every update.
 | `shouldAuthenticate(claimedKey)` | Whether to challenge an inbound claimant back. The key is still unproved. |
 | `allowsRead(key)` | Each path query and hash request, including requests on connections this node opened. |
 | `allowsUpdates(key)` | Automatic return-route creation after proof and each outgoing root announcement or delta sequence, including its data chunks. |
-| `allowsPush(key)` | Before acquiring or persisting an incoming push and again before merge. |
+| `allowsPush(key)` | Before acquiring or persisting an incoming push, including data sent ahead of it, and again before merge. |
 
 The last three decisions receive the proved transport key, or `null` for an
 unverified connection. Route eligibility still applies. Permitting updates
@@ -457,6 +457,10 @@ and reports a group failure. A refused read returns `:TRUST`. Replacing the
 policy does not recall queued messages, cancel work already admitted or create
 new routes. To start automatic updates to a previously unupgraded reader,
 reconnect or explicitly upgrade its authenticated connection.
+
+`setInboundAuthenticationListener` reports each inbound connection whose node has
+proved its key, before it becomes a route and before the node is answered. It lets an
+application see who asks to connect, including nodes its policy then refuses.
 
 The deprecated `setChallengerAdmission` replaces just the authentication rule.
 `setPolicy` replaces all rules. These decisions govern the standard lattice

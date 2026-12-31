@@ -346,7 +346,8 @@ final class LatticeProtocolEndpoint implements Closeable {
 			case DATA -> {
 				if (context.connection()!=null && !context.connection().isTrusted()) {
 					recordMergeReject(context.connection(),context.stats());
-				} else {
+				} else if (admitPush(message,context.stats())) {
+					// Cells sent ahead of a push need the same permission as the push itself
 					processData(message,context.stats());
 				}
 			}
@@ -488,6 +489,7 @@ final class LatticeProtocolEndpoint implements Closeable {
 		Result answer=signer.answer(challenge);
 		CVMLong id=RT.ensureLong(message.getRequestID());
 		AConnection connection=message.getConnection();
+		// Checked last: without an ID the challenge back still runs, but no answer could be matched
 		if (id!=null) proof.thenRun(() -> connection.returnMessage(Message.createResult(answer.withID(id))));
 	}
 

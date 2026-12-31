@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -105,6 +106,7 @@ public class LatticePropagator implements Closeable {
 	private Predicate<Message> applicationMessageHandler;
 	private InboundLatticeListener inboundLatticeListener;
 	private volatile LatticeGroupPolicy policy=LatticeGroupPolicy.DEFAULT;
+	private volatile BiConsumer<AConnection,AccountKey> inboundAuthenticationListener;
 
 	/** Background publication worker. */
 	private Thread propagationThread;
@@ -511,6 +513,32 @@ public class LatticePropagator implements Closeable {
 		synchronized (writeLock) {
 			this.inboundLatticeListener=listener;
 			if (endpoint!=null) endpoint.setInboundLatticeListener(listener);
+		}
+	}
+
+	/**
+	 * Sets the observer of connections on which the remote node has proved its key. It
+	 * is called once for each inbound connection, with the key, before the connection
+	 * becomes a route and before the node learns that it was believed. It decides
+	 * nothing: the group's policy says what the node may do, which may be nothing. It
+	 * runs on the thread that checked the proof, so it must be quick. A failure is
+	 * recorded and changes nothing else.
+	 *
+	 * @param listener observer, or {@code null} for none
+	 */
+	public void setInboundAuthenticationListener(BiConsumer<AConnection,AccountKey> listener) {
+		this.inboundAuthenticationListener=listener;
+	}
+
+	/** Reports a key proved on an inbound connection. */
+	void inboundAuthenticated(AConnection connection,AccountKey key) {
+		BiConsumer<AConnection,AccountKey> listener=inboundAuthenticationListener;
+		if (listener==null) return;
+		try {
+			listener.accept(connection,key);
+		} catch (Throwable e) {
+			Utils.checkRequestFailure(e);
+			recordFailure("inbound authentication listener",e);
 		}
 	}
 
