@@ -135,18 +135,20 @@ local.
 | Node records and identities | `:p2p`, `:id` | Yes | In place |
 | Profiles, feeds, follows | `:social` | Yes: those the node wants, from who the user follows | In place |
 | Public rooms | `:app`, public rooms | Yes: the rooms the user joined | In place |
-| Shared drives | `:fs`, each owner's signed drives | Yes: the user's own, and others' the user chooses to carry | The region and its components exist; the desktop's node does not have the region, and a node has no rule yet for whose drives it carries |
+| Region drives | `:fs`, each owner's signed drives | Only if the node replicates that region, which it does not unless told to | The region and its components exist; the desktop's node does not have the region yet |
 | Local drives | `:local`, under `:drives` | No | In place, the same `DLFSRegion` component |
 | Address book | `:local`, under `:address-book` | No | In place |
 | Seeds, contacts, blocked and allowed nodes, joined rooms | `:local`, under `:p2p` | No | In place |
 | Requests to connect | Memory | No | In place |
 
-A drive is local or shared by which of the two places holds it. Sharing a
-drive moves it into `:fs`, signed by the same owner, and making it local moves
-it back; nodes that already hold a copy keep it. For a region to be on the
-node, the node needs a rule for what it carries of other people's data in
-that region, as follows and joined rooms give `:social` and public rooms.
-Without one the node would keep whatever any connected node sent.
+The desktop's node holds the standard lattice regions as well as the P2P
+module's own, so that the desktop can work with them and test them. Holding a
+region does not replicate it: a region beyond the P2P module's own goes
+nowhere unless the node is told to replicate it. Two things are needed from
+the P2P module before the desktop can add a region: its node service has to
+accept the regions to hold, and a held region must not be replicated by
+default. Today the service fixes its regions, and a node publishes and merges
+every region it holds except `:local`.
 
 The address book moves
 to another node as a private replica, with
@@ -194,8 +196,8 @@ over HTTPS when the user asks. `did:convex` is resolved locally, from the
   sign, must unlock first, or holds no key for it. Choosing a key by hand
   remains possible.
 - **Drives.** The user's drives are kept by the desktop node, shared by every
-  DLFS window. Today they are in its `:local` slot and not published. Sharing
-  drives with other nodes is the main purpose and is not yet designed. The
+  DLFS window, in two places: its `:fs` region and its `:local` slot. The
+  user chooses which place the browser shows. The
   DLFS browser shows the drives of the owner the user
   picks from their keys, and signs changes with that key. It makes no key of
   its own. With no owner picked it shows every owner's drives, read-only. It
