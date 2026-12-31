@@ -107,16 +107,23 @@ signature.
 
 ### The desktop node
 
-The desktop shares one node between its windows for convenience: one node key,
-one store, one `:local` slot. A window may still launch a node of its own for a
-purpose such as testing. That node is then the window's context for binding and
-resolution, while local names still come from the user's address book.
+Convex Desktop is a platform for public networks, and a test partner for other
+implementations of the shared social and P2P facilities. Its windows share one
+node: one node key, one store, one `:local` slot. The node starts and connects
+quickly, and what it holds is mainly public and shared. A window may still
+launch a node of its own for a purpose such as testing. That node is then the
+window's context for binding and resolution, while local names still come from
+the user's address book.
+
+Keys are the only thing the desktop keeps confidential, and they are never in
+the node's store. What the user keeps for themselves on the node lives in its
+`:local` slot, which the node does not publish. That is the whole of the
+protection, so `:local` is for convenience data such as names, not for
+secrets.
 
 The address book and the user's drives live in the shared node's `:local`
-slot, so they are kept with that node's key and store. Both are private: the
-node publishes neither, and it serves other nodes from a separate store that
-holds only what it publishes and receives, so neither can be requested. The
-address book moves to another node as a private replica, with
+slot, so they are kept with that node's key and store. The address book moves
+to another node as a private replica, with
 `AddressBook.mergeReplica`. When the shared node cannot start, for example
 because another copy of the desktop holds its store, there are no local names
 and every view still works without them.
@@ -161,8 +168,9 @@ over HTTPS when the user asks. `did:convex` is resolved locally, from the
   sign, must unlock first, or holds no key for it. Choosing a key by hand
   remains possible.
 - **Drives.** The user's drives are kept by the desktop node, shared by every
-  DLFS window and private to the user. Publishing a drive is a separate act,
-  not yet designed. The DLFS browser shows the drives of the owner the user
+  DLFS window. Today they are in its `:local` slot and not published. Sharing
+  drives with other nodes is the main purpose and is not yet designed. The
+  DLFS browser shows the drives of the owner the user
   picks from their keys, and signs changes with that key. It makes no key of
   its own. With no owner picked it shows every owner's drives, read-only. It
   can show the drives in a store file instead.
