@@ -3,11 +3,9 @@ package convex.gui.node;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,6 +21,7 @@ import convex.core.util.ConfigUtils;
 import convex.core.util.FileUtils;
 import convex.core.util.JSON;
 import convex.gui.utils.Async;
+import convex.gui.utils.UpdateSignal;
 import convex.gui.utils.UpdateTrigger;
 import convex.node.NodeConfig;
 import convex.p2p.P2PNode;
@@ -41,12 +40,13 @@ public final class AppNode implements AutoCloseable {
 	static final String STORE_FILE="node.etch";
 
 	private final Callable<P2PService> opener;
-	private final List<Runnable> watchers=new CopyOnWriteArrayList<>();
+	private final UserAddressBook addressBook=new UserAddressBook();
+	private final UpdateSignal changes=new UpdateSignal();
 	/** The latest start, or null before the first. Guarded by this, as is closed. */
 	private CompletableFuture<P2PService> service;
 	private boolean closed;
 
-	/** A node that a function opens, called in the background by {@link #start}. */
+	/** A node that a function opens with a key of its own, called in the background by {@link #start}. */
 	public AppNode(Callable<P2PService> opener) {
 		this.opener=opener;
 	}
@@ -98,16 +98,31 @@ public final class AppNode implements AutoCloseable {
 	public synchronized CompletableFuture<P2PNode> start() {
 		if (closed) return CompletableFuture.failedFuture(new IllegalStateException("The P2P node has been stopped"));
 		if (service==null || service.isCompletedExceptionally()) {
-			service=Async.background(opener);
+			service=Async.background(this::open);
 			service.whenComplete((started,failure) -> {
 				if (failure!=null) log.warn("Unable to start the P2P node",failure);
-				else started.node().routes().watch((before,after) -> changed());
-				changed();
+				else started.node().routes().watch((before,after) -> changes.fire());
+				changes.fire();
 			});
-			changed();
+			changes.fire();
 		}
 		return service.thenApply(P2PService::node);
 	}
+
+	/** Opens the node, and the address book before anyone has the node. */
+	private P2PService open() throws Exception {
+		P2PService opened=opener.call();
+		try {
+			addressBook.open(opened.node());
+			return opened;
+		} catch (RuntimeException e) {
+			opened.close();
+			throw e;
+		}
+	}
+
+	/** The user's address book, which this node keeps. It opens when the node starts. */
+	public UserAddressBook addressBook() { return addressBook; }
 
 	/** What the node is doing now, in words for the user. */
 	AString status() {
@@ -122,14 +137,7 @@ public final class AppNode implements AutoCloseable {
 	}
 
 	/** Signals when {@link #status} may have changed. */
-	UpdateTrigger changes() {
-		return refresh -> {
-			watchers.add(refresh);
-			return () -> watchers.remove(refresh);
-		};
-	}
-
-	private void changed() { for (Runnable watcher:watchers) watcher.run(); }
+	UpdateTrigger changes() { return changes; }
 
 	/** Stops the node, saving its state, and lets it start no more. Waits for a start in progress. */
 	@Override public void close() {

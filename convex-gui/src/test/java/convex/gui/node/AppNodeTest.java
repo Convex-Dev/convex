@@ -15,6 +15,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
 
+import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
 import convex.core.data.ACell;
 import convex.core.data.Blob;
@@ -92,7 +93,7 @@ class AppNodeTest {
 		}
 	}
 
-	/** The node keeps its key and rooms in its folder. (NEVER: Windows can hold a closed store's mapping until GC.) */
+	/** The node keeps its key, its rooms and the user's address book in its folder. (NEVER: Windows can hold a closed store's mapping until GC.) */
 	@Test void aFolderKeepsTheNodeAndServesOneCopyAtATime(@TempDir(cleanup=CleanupMode.NEVER) File temp) throws Exception {
 		File folder=new File(temp,"p2p");
 		Blob room;
@@ -103,6 +104,7 @@ class AppNodeTest {
 			key=node.getNodeKey();
 			assertNull(node.getHostAddress(),"Connects to others only, unless its settings say otherwise");
 			room=node.createRoom(AKeyPair.generate(),"Gardening").roomID();
+			first.addressBook().setName(DID.forKey(node.getNodeKey()),"This computer");
 			assertInstanceOf(IOException.class,failure(second.start()));
 			assertTrue(second.status().toString().contains("another copy"),second.status()::toString);
 		}
@@ -110,6 +112,7 @@ class AppNodeTest {
 			P2PNode node=get(second.start());
 			assertEquals(key,node.getNodeKey());
 			assertEquals("Gardening",Utils.toString(node.rooms().room(room).name()));
+			assertEquals("This computer",Utils.toString(second.addressBook().name(DID.forKey(node.getNodeKey()))));
 		}
 	}
 }
