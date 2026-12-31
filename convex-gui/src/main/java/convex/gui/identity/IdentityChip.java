@@ -1,13 +1,13 @@
 package convex.gui.identity;
 
+import java.awt.Font;
+
 import javax.swing.Icon;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 
-import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.wallet.HotWalletEntry;
-import convex.core.data.AccountKey;
 import convex.core.data.Blobs;
 import convex.core.data.Strings;
 import convex.gui.components.Identicon;
@@ -18,20 +18,31 @@ import convex.gui.utils.Toolkit;
 import net.miginfocom.swing.MigLayout;
 
 /**
- * Shows one identity on a line: its identicon, a short label and what the user
- * can do with it. The same component wherever an identity appears, including
- * as a list or combo box cell.
+ * Shows one identity on a line: its identicon, its name or short identifier,
+ * and what the user can do with it. The same component wherever an identity
+ * appears, including as a list or combo box cell.
+ *
+ * <p>The label is the local name if there is one. Otherwise it is the claimed
+ * name, in italics as another party's claim, followed by the short identifier;
+ * or the short identifier alone. A claimed name is never shown without the
+ * identifier.
  */
 @SuppressWarnings("serial")
 public class IdentityChip extends JPanel {
 
-	/** Longest label shown in full; a longer DID has its middle left out */
-	private static final int MAX_LABEL=32;
-
-	private static final int ICON_SIZE=21;
+	/** How much a chip shows */
+	public enum Form {
+		/** For pickers and lists: with what the user can do with the identity */
+		FULL,
+		/** For an identity shown many times, such as the author of each post: smaller, without the status */
+		COMPACT
+	}
 
 	private final KeyRing keyRing;
-	private final JLabel label=new JLabel();
+	private final Form form;
+	private final int iconSize;
+	private final JLabel nameLabel=new JLabel();
+	private final JLabel identifierLabel=new JLabel();
 	private final JLabel statusLabel=new JLabel();
 
 	private Identity identity;
@@ -40,33 +51,55 @@ public class IdentityChip extends JPanel {
 	/**
 	 * Creates a chip showing no identity
 	 * @param keyRing Key ring that decides what the user can do with an identity
+	 * @param form How much the chip shows
 	 */
-	public IdentityChip(KeyRing keyRing) {
+	public IdentityChip(KeyRing keyRing, Form form) {
 		this.keyRing=keyRing;
-		setLayout(new MigLayout("insets 0, gap 6, aligny center"));
+		this.form=form;
+		this.iconSize=(form==Form.FULL)?21:Toolkit.IDENTICON_SIZE;
+		setLayout(new MigLayout("insets 0, gap 6, aligny center, hidemode 3"));
 		setOpaque(false);
-		label.setFont(Toolkit.MONO_FONT);
-		add(label);
+		identifierLabel.setFont(Toolkit.MONO_FONT);
+		add(nameLabel);
+		add(identifierLabel);
 		add(statusLabel);
+		statusLabel.setVisible(form==Form.FULL);
 		showNone("");
 	}
 
-	/** Creates a chip for the user's own key ring, showing no identity */
+	/** Creates a full chip for the user's own key ring, showing no identity */
 	public IdentityChip() {
-		this(KeyRing.get());
+		this(KeyRing.get(), Form.FULL);
 	}
 
 	/**
-	 * Shows an identity, with its status as it is now
+	 * Shows an identity with the names known for it, and its status as it is now
+	 * @param identity Identity to show
+	 * @param names Names known for that exact identity
+	 */
+	public void setIdentity(Identity identity, Names names) {
+		this.identity=identity;
+		this.status=identity.status(keyRing);
+		String identifier=Names.shortIdentifier(identity.did());
+		Icon identicon=Identicon.createIcon(identity.identiconData(), iconSize);
+
+		if (names.local()!=null) {
+			show(names.local(), Font.PLAIN, null, identicon);
+		} else if (names.claimed()!=null) {
+			show(names.claimed(), Font.ITALIC, identifier, identicon);
+		} else {
+			show(null, Font.PLAIN, identifier, identicon);
+		}
+		statusLabel.setIcon(statusIcon(status));
+		setToolTipText(identity.did()+" ("+describe(identity, status)+")");
+	}
+
+	/**
+	 * Shows an identity for which no names are known
 	 * @param identity Identity to show
 	 */
 	public void setIdentity(Identity identity) {
-		this.identity=identity;
-		this.status=identity.status(keyRing);
-		label.setText(shortLabel(identity));
-		label.setIcon(Identicon.createIcon(identity.identiconData(), ICON_SIZE));
-		statusLabel.setIcon(statusIcon(status));
-		setToolTipText(identity.did()+" ("+describe(identity, status)+")");
+		setIdentity(identity, Names.NONE);
 	}
 
 	/**
@@ -76,10 +109,22 @@ public class IdentityChip extends JPanel {
 	public void showNone(String text) {
 		this.identity=null;
 		this.status=null;
-		label.setText(text);
-		label.setIcon(Identicon.createIcon(Blobs.empty(), ICON_SIZE));
+		show(null, Font.PLAIN, text, Identicon.createIcon(Blobs.empty(), iconSize));
 		statusLabel.setIcon(null);
 		setToolTipText(null);
+	}
+
+	/** Lays out the name and identifier, either of which may be absent, with the identicon on the first shown */
+	private void show(String name, int nameStyle, String identifier, Icon identicon) {
+		nameLabel.setVisible(name!=null);
+		nameLabel.setText(name);
+		Font font=nameLabel.getFont();
+		if (font!=null) nameLabel.setFont(font.deriveFont(nameStyle));
+		nameLabel.setIcon((name!=null)?identicon:null);
+
+		identifierLabel.setVisible(identifier!=null);
+		identifierLabel.setText(identifier);
+		identifierLabel.setIcon((name==null)?identicon:null);
 	}
 
 	/**
@@ -97,26 +142,32 @@ public class IdentityChip extends JPanel {
 	}
 
 	/**
-	 * @return The label text shown
+	 * @return The name shown, or null if the chip shows no name
 	 */
-	public String getLabelText() {
-		return label.getText();
+	public String getNameText() {
+		return nameLabel.isVisible()?nameLabel.getText():null;
 	}
 
 	/**
-	 * Gets the short label for an identity: for a {@code did:key} the start of
-	 * its public key, as keys are shown elsewhere, and otherwise the DID, with
-	 * the middle left out if it is long.
-	 * @param identity Identity to label
-	 * @return Label text
+	 * @return The identifier shown, or null if the chip shows a local name alone
 	 */
-	public static String shortLabel(Identity identity) {
-		AccountKey key=DID.keyFromDID(identity.did());
-		if (key!=null) return "0x"+key.toChecksumHex().substring(0,16)+"...";
-		String did=identity.did().toString();
-		if (did.length()<=MAX_LABEL) return did;
-		int tail=8;
-		return did.substring(0, MAX_LABEL-tail-3)+"..."+did.substring(did.length()-tail);
+	public String getIdentifierText() {
+		return identifierLabel.isVisible()?identifierLabel.getText():null;
+	}
+
+	/**
+	 * @return true if the name shown is set apart as another party's claim
+	 */
+	public boolean isNameClaimed() {
+		Font font=nameLabel.getFont();
+		return nameLabel.isVisible()&&(font!=null)&&font.isItalic();
+	}
+
+	/**
+	 * @return true if the chip shows what the user can do with the identity
+	 */
+	public boolean showsStatus() {
+		return form==Form.FULL;
 	}
 
 	/**
@@ -149,7 +200,7 @@ public class IdentityChip extends JPanel {
 		}
 	}
 
-	/** Shows a chip in each status, for looking at the component on its own */
+	/** Shows chips in each status, form and naming, for looking at the component on its own */
 	public static void main(String... args) {
 		Toolkit.init();
 		KeyRing keyRing=KeyRing.get();
@@ -160,19 +211,29 @@ public class IdentityChip extends JPanel {
 		lockedEntry.lock("demo".toCharArray());
 		keyRing.add(lockedEntry);
 
-		JPanel p=new JPanel(new MigLayout("insets 20, wrap 1"));
-		Identity[] identities={
-			Identity.forKey(open.getAccountKey()),
-			Identity.forKey(locked.getAccountKey()),
-			Identity.forKey(AKeyPair.generate().getAccountKey()),
-			Identity.of(Strings.create("did:web:example.com")),
-			Identity.of(Strings.create("did:convex:user.alice")),
-			Identity.of(Strings.create("did:web:a-long-host-name.example.com:users:alice")),
+		Identity mine=Identity.forKey(open.getAccountKey());
+		Identity stranger=Identity.forKey(AKeyPair.generate().getAccountKey());
+		Identity hosted=Identity.of(mine.did().append(":g:scout"));
+		Object[][] rows={
+			{mine, Names.NONE},
+			{mine, Names.of("Work key", null)},
+			{Identity.forKey(locked.getAccountKey()), Names.NONE},
+			{hosted, Names.NONE},
+			{stranger, Names.NONE},
+			{stranger, Names.of(null, "Alice")},
+			{stranger, Names.of("Alice from the library", "Alice")},
+			{Identity.of(Strings.create("did:web:example.com")), Names.NONE},
+			{Identity.of(Strings.create("did:convex:user.alice")), Names.of(null, "A name far too long to be shown in full beside an identifier")},
+			{Identity.of(Strings.create("did:web:a-long-host-name.example.com:users:alice")), Names.NONE},
 		};
-		for (Identity identity: identities) {
-			IdentityChip chip=new IdentityChip(keyRing);
-			chip.setIdentity(identity);
-			p.add(chip);
+
+		JPanel p=new JPanel(new MigLayout("insets 20, wrap 2, gapx 40"));
+		for (Object[] row: rows) {
+			for (Form form: Form.values()) {
+				IdentityChip chip=new IdentityChip(keyRing, form);
+				chip.setIdentity((Identity)row[0], (Names)row[1]);
+				p.add(chip);
+			}
 		}
 		Toolkit.showMainFrame(p);
 	}

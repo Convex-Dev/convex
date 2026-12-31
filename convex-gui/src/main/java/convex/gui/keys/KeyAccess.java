@@ -8,6 +8,7 @@ import java.util.function.Supplier;
 import javax.swing.JOptionPane;
 
 import convex.api.Convex;
+import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.wallet.AWalletEntry;
 import convex.core.cvm.Address;
@@ -116,16 +117,17 @@ public final class KeyAccess {
 	}
 
 	/**
-	 * Finds the key pair to sign with as an identity: a key the identity accepts
-	 * that is in the key ring, unlocked for use, asking for its password if
-	 * needed. Call on the EDT.
+	 * Finds the key pair to sign with as an identity: a key in the key ring that
+	 * may sign for it, unlocked for use, asking for its password if needed. Call
+	 * on the EDT.
 	 * @param parent Parent component for the password dialog
 	 * @param identity Identity to sign as
+	 * @param binding Binding of the node or connection the signature is for
 	 * @return The signer, or the reason there is none
 	 */
-	public static Signer signerFor(Component parent, Identity identity) {
+	public static Signer signerFor(Component parent, Identity identity, DIDKeyAuthorizer binding) {
 		KeyRing keyRing=KeyRing.get();
-		switch (identity.status(keyRing)) {
+		switch (identity.status(keyRing, binding)) {
 			case UNRESOLVED: {
 				String problem=identity.problem();
 				return Signer.none((problem==null)?"This identity has not been resolved.":"This identity could not be resolved: "+problem);
@@ -133,8 +135,20 @@ public final class KeyAccess {
 			case DEACTIVATED:
 				return Signer.none("This identity has been deactivated.");
 			default:
-				return signerWith(parent, identity.signer(keyRing), "identity");
+				return signerWith(parent, identity.signer(keyRing, binding), "identity");
 		}
+	}
+
+	/**
+	 * Finds the key pair to sign with as an identity outside any node or
+	 * connection, as {@link #signerFor(Component, Identity, DIDKeyAuthorizer)}
+	 * does with the identity's own binding. Call on the EDT.
+	 * @param parent Parent component for the password dialog
+	 * @param identity Identity to sign as
+	 * @return The signer, or the reason there is none
+	 */
+	public static Signer signerFor(Component parent, Identity identity) {
+		return signerFor(parent, identity, identity.binding());
 	}
 
 	/**

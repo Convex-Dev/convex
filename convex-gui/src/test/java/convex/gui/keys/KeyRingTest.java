@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 import javax.swing.ListModel;
 import javax.swing.event.ListDataEvent;
@@ -83,21 +84,22 @@ public class KeyRingTest {
 		AWalletEntry absent=entry("absent");
 		ring.add(a);
 		ring.add(b);
-		List<AccountKey> keys=List.of(absent.getPublicKey(), a.getPublicKey(), b.getPublicKey());
+		Predicate<AccountKey> any=key->true;
 
-		// Both unlocked: the first key found, in the order asked
-		assertSame(a, ring.findAny(keys));
+		// Both unlocked: the first accepted, in key ring order
+		assertSame(a, ring.findAny(any));
+		assertSame(b, ring.findAny(b.getPublicKey()::equals));
 
 		// An unlocked entry is preferred, so no password is needed
 		a.lock("secret".toCharArray());
-		assertSame(b, ring.findAny(keys));
+		assertSame(b, ring.findAny(any));
 
-		// All locked: the first key found
+		// All locked: the first accepted
 		b.lock("secret".toCharArray());
-		assertSame(a, ring.findAny(keys));
+		assertSame(a, ring.findAny(any));
 
-		assertNull(ring.findAny(List.of(absent.getPublicKey())));
-		assertNull(ring.findAny(List.of()));
+		assertNull(ring.findAny(absent.getPublicKey()::equals));
+		assertNull(ring.findAny(key->false));
 	}
 
 	@Test

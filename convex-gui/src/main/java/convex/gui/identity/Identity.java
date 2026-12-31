@@ -5,6 +5,7 @@ import java.util.concurrent.CompletableFuture;
 import convex.auth.did.DID;
 import convex.auth.did.DIDDocuments;
 import convex.auth.did.DIDKey;
+import convex.auth.did.DIDKeyAuthorizer;
 import convex.auth.did.DIDResolution;
 import convex.auth.did.DIDResolver;
 import convex.core.crypto.wallet.AWalletEntry;
@@ -31,17 +32,17 @@ import convex.gui.keys.KeyRing;
  */
 public record Identity(AString did, DIDResolution resolution) {
 
-	/** What the user can do with an identity, given the keys in a key ring */
+	/** What the user can do with an identity, given a binding and the keys in a key ring */
 	public enum Status {
-		/** The key ring holds an unlocked key the identity accepts */
+		/** The key ring holds an unlocked key that may sign for the identity */
 		CAN_SIGN,
-		/** The key ring holds a key the identity accepts, which is locked */
+		/** The key ring holds a key that may sign for the identity, which is locked */
 		LOCKED,
-		/** Resolved, but the key ring holds no key the identity accepts */
+		/** The keys that sign for the identity are known, and the key ring holds none */
 		WATCH_ONLY,
 		/** The identity has been deactivated */
 		DEACTIVATED,
-		/** Not resolved yet, or resolution failed */
+		/** The key ring holds no key for the identity, and which keys sign for it is not known */
 		UNRESOLVED
 	}
 
@@ -106,9 +107,9 @@ public record Identity(AString did, DIDResolution resolution) {
 	}
 
 	/**
-	 * Gets the keys this identity accepts for signing, in the order its
-	 * document gives them
-	 * @return Keys, empty if the identity is unresolved or has none
+	 * Gets the keys this identity's document accepts for authentication, in
+	 * the order the document gives them
+	 * @return Keys, empty if the identity is unresolved or its document has none
 	 */
 	public AVector<AccountKey> keys() {
 		AMap<AString,ACell> document=(resolution==null)?null:resolution.getDocument();
@@ -117,26 +118,65 @@ public record Identity(AString did, DIDResolution resolution) {
 	}
 
 	/**
-	 * Finds a key ring entry this identity accepts for signing
+	 * Gets the binding the desktop applies to this identity outside any node or
+	 * connection: the Convex default, which a key and the identities it hosts
+	 * need no resolution for, and the keys the resolved document accepts.
+	 * @return Binding for this identity alone
+	 */
+	public DIDKeyAuthorizer binding() {
+		AVector<AccountKey> keys=keys();
+		return DIDKeyAuthorizer.CONVEX.or((subject,key)->did.equals(subject)&&keys.contains(key));
+	}
+
+	/**
+	 * Finds a key ring entry that may sign for this identity
+	 * @param keyRing Key ring to search
+	 * @param binding Binding of the context the signature is for
+	 * @return Wallet entry, unlocked if there is one, or null if there is none
+	 */
+	public AWalletEntry signer(KeyRing keyRing, DIDKeyAuthorizer binding) {
+		return keyRing.findAny(key->binding.safeAuthorises(did, key));
+	}
+
+	/**
+	 * Finds a key ring entry that may sign for this identity outside any context
 	 * @param keyRing Key ring to search
 	 * @return Wallet entry, unlocked if there is one, or null if there is none
 	 */
 	public AWalletEntry signer(KeyRing keyRing) {
-		return keyRing.findAny(keys());
+		return signer(keyRing, binding());
 	}
 
 	/**
 	 * Gets what the user can do with this identity
 	 * @param keyRing Key ring holding the user's keys
+	 * @param binding Binding of the context the identity is used in
+	 * @return Status of the identity for that key ring and binding
+	 */
+	public Status status(KeyRing keyRing, DIDKeyAuthorizer binding) {
+		if ((resolution!=null)&&resolution.isDeactivated()) return Status.DEACTIVATED;
+		AWalletEntry entry=signer(keyRing, binding);
+		if (entry!=null) return entry.isLocked()?Status.LOCKED:Status.CAN_SIGN;
+		// Without a known binding, holding no key for it proves nothing
+		return isBindingKnown()?Status.WATCH_ONLY:Status.UNRESOLVED;
+	}
+
+	/**
+	 * Gets what the user can do with this identity outside any context
+	 * @param keyRing Key ring holding the user's keys
 	 * @return Status of the identity for that key ring
 	 */
 	public Status status(KeyRing keyRing) {
-		if (resolution==null) return Status.UNRESOLVED;
-		if (resolution.isDeactivated()) return Status.DEACTIVATED;
-		if (resolution.getDocument()==null) return Status.UNRESOLVED;
-		AWalletEntry entry=signer(keyRing);
-		if (entry==null) return Status.WATCH_ONLY;
-		return entry.isLocked()?Status.LOCKED:Status.CAN_SIGN;
+		return status(keyRing, binding());
+	}
+
+	/**
+	 * @return true if the keys that sign for this identity are known: it is a
+	 *         key or hosted by one, or its document has been resolved
+	 */
+	public boolean isBindingKnown() {
+		if (DIDKey.controllerKey(did)!=null) return true;
+		return (resolution!=null)&&(resolution.getDocument()!=null);
 	}
 
 	/**
@@ -150,7 +190,8 @@ public record Identity(AString did, DIDResolution resolution) {
 	/**
 	 * Gets the data an identicon for this identity is drawn from: the key of a
 	 * {@code did:key}, so a key and its identity look the same, and otherwise the
-	 * DID, so the picture stays the same when the identity's keys change.
+	 * DID, so the picture stays the same when the identity's keys change and
+	 * differs between identities hosted by one key.
 	 * @return Identicon data
 	 */
 	public AArrayBlob identiconData() {

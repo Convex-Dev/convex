@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
 
 import javax.swing.DefaultListModel;
 import javax.swing.ListModel;
@@ -122,16 +123,15 @@ public final class KeyRing {
 	}
 
 	/**
-	 * Finds an entry for any of several public keys
-	 * @param publicKeys Public keys to search for, in order of preference
-	 * @return Wallet entry for the first key with an unlocked entry, else for the
-	 *         first key with any entry, or null if none is found
+	 * Finds an entry whose public key is accepted
+	 * @param accepts Test of a public key
+	 * @return The first unlocked entry accepted, else the first locked one, in
+	 *         key ring order, or null if none is accepted
 	 */
-	public synchronized AWalletEntry findAny(Iterable<AccountKey> publicKeys) {
+	public synchronized AWalletEntry findAny(Predicate<AccountKey> accepts) {
 		AWalletEntry locked=null;
-		for (AccountKey publicKey: publicKeys) {
-			AWalletEntry we=find(publicKey);
-			if (we==null) continue;
+		for (AWalletEntry we: entries) {
+			if (!accepts.test(we.getPublicKey())) continue;
 			if (!we.isLocked()) return we;
 			if (locked==null) locked=we;
 		}

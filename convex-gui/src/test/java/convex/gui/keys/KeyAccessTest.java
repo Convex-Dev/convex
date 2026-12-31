@@ -29,6 +29,7 @@ import convex.core.cvm.Keywords;
 import convex.core.cvm.Migrations;
 import convex.core.cvm.State;
 import convex.core.data.Keyword;
+import convex.core.data.Strings;
 import convex.core.init.Init;
 import convex.core.store.MemoryStore;
 import convex.gui.identity.Identity;
@@ -120,8 +121,8 @@ public class KeyAccessTest {
 		assertNull(missing.keyPair());
 		assertNotNull(missing.reason());
 
-		// An identity that is not resolved has no known keys to sign with
-		Signer unresolved=KeyAccess.signerFor(null, Identity.of(identity.did()));
+		// An identity whose signing keys are not known has no signer
+		Signer unresolved=KeyAccess.signerFor(null, Identity.of(Strings.create("did:web:example.com")));
 		assertNull(unresolved.keyPair());
 		assertNotNull(unresolved.reason());
 
