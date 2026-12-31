@@ -1,0 +1,134 @@
+# Identity in Convex Desktop
+
+A proposal for how Convex Desktop shows and uses identities. Today the desktop
+treats "who you are" as a key pair. This design makes the identity the unit, a
+[DID](https://docs.convex.world/docs/cad/did), with a key as the simplest case, so
+that a person who only uses keys sees nothing new.
+
+Scope: every identity is still proved with an Ed25519 key in the key ring. Signers
+that are not local keys (a signing service, a delegation) and other key types are
+outside this design, which keeps room for the first.
+
+## Vocabulary
+
+| Term | Meaning | Source |
+|------|---------|--------|
+| Identity | A canonical base DID: `did:key`, a hosted `did:key:…:u:alice`, `did:convex`, `did:web` | [CAD043](https://docs.convex.world/docs/cad/did) |
+| Key | An Ed25519 key pair held in the key ring | `KeyRing` |
+| Binding | Whether a key may sign for an identity | `DIDKeyAuthorizer` |
+| Resolution | An identity's DID document, as last fetched | `DIDResolver`, `DIDResolution` |
+| Local name | The name the desktop's user gives an identity. Private | `AddressBook` |
+| Claimed name | A name an identity publishes about itself | `:id` record, social `Profile` |
+| Context | The node or connection a view acts through | `P2PNode`, `Convex` |
+| Desktop node | The lattice node the desktop shares between its windows, with its node key and `:local` slot | `AppNode` |
+
+## Principles
+
+These apply the [lattice design principles](../../../convex-core/docs/LATTICE_APPLICATIONS.md#design-principles)
+to the desktop.
+
+1. **A key is an identity.** Each key in the key ring is the identity of its
+   `did:key`, with nothing to set up. A person who uses only keys never has to
+   read or type a DID.
+2. **Who, proof and binding stay separate.** An identity says who; a key proves
+   it; a binding joins them at the moment of use. None is stored with another.
+3. **The desktop answers "can I sign?" as the verifier would.** The binding is
+   the same `DIDKeyAuthorizer` predicate that nodes apply to a signature. A view
+   that acts through a node or connection asks that context's authoriser. Outside
+   any context the desktop uses the Convex default, plus the keys a resolved
+   document lists for authentication.
+4. **Control is derived, never recorded.** An identity is "yours" while a
+   binding accepts a key you hold. Nothing stores that fact, so it cannot go
+   stale when a key leaves the key ring or a document changes.
+5. **Every name has an owner.** A local name is the user's and is shown as
+   given. A claimed name is the subject's claim: it is shown as a claim, always
+   beside part of the identifier, and never replaces a local name. A name
+   belongs to one exact DID, so a hosted identity never takes the name of the
+   key that hosts it. Local names are never published.
+6. **Showing is offline.** Displaying or saving an identity starts no network
+   request. Resolving one that needs the network is something the user asks for,
+   and the result says when and in which context it was read.
+7. **Each act is separate.** Naming an identity, saving it, following it,
+   connecting to it and granting it access are different decisions. None implies
+   another.
+8. **Context is explicit.** `did:convex` means an account or name on one
+   network, so it is always shown with the network it was read from.
+9. **One display, one picker, one field.** No window formats, chooses or parses
+   an identity itself.
+10. **Using a key never changes the key ring.** A view takes a key for one use
+    and gets no more of the secret than the use needs.
+
+## Anatomy
+
+| Part | Responsibility | Lifetime | Owner | Class |
+|------|----------------|----------|-------|-------|
+| Key ring | Holds the user's keys and their lock state | Process, saved in the key store | Desktop user | `KeyRing` |
+| Key access | Hands out a key for one use | One call | Caller | `KeyAccess` |
+| Identity | A DID as a value, with the resolution last seen | Value | Whoever holds it | `Identity` |
+| Binding | Decides which keys sign for an identity | The context's, or the desktop default | Context | `DIDKeyAuthorizer` |
+| Resolver | Reads an identity's document | The context's, or the desktop default | Context | `DIDResolver`: `KEY`, `DIDWebResolver`, `DIDConvex.resolver` |
+| Address book | The user's private data about any identity: local name, notes | Persistent | Desktop user | `AddressBook`, as its own record in the desktop node's `:local` slot, beside the node's `:p2p` record |
+| Claimed names | What subjects publish about themselves | Replicated | Each subject | `P2PIdentities`, social `Profile` |
+| Desktop node | Hosts the desktop's private and shared lattice state | Process, saved in its store | Desktop user | `AppNode` |
+| Names | The local and claimed name known for one identity, cleaned for display | Value | The view's snapshot | `Names` |
+| Identity chip | Shows one identity | Component | View | `IdentityChip` |
+| Identity picker | Chooses whom to act as | Component | View | To add; replaces choosing a key |
+| Identity field | Reads an identity someone else gave | Component | View | To add; replaces free-text DID prompts |
+| Identities view | Lists the user's identities and contacts | View | Window | To add, as a `LatticePanel` over the address book |
+
+The user's identities are the `did:key` of each key in the key ring, and every
+address book entry a binding accepts one of those keys for. Every other entry is
+a contact. The same list serves both; there is no separate store of "my
+identities".
+
+### The desktop node
+
+The desktop shares one node between its windows for convenience: one node key,
+one store, one `:local` slot. A window may still launch a node of its own for a
+purpose such as testing. That node is then the window's context for binding and
+resolution, while local names still come from the user's address book.
+
+The address book lives in the shared node's `:local` slot, so it is kept with
+that node's key and store. It moves to another node as a private replica, with
+`AddressBook.mergeReplica`. When the shared node cannot start, for example
+because another copy of the desktop holds its store, there are no local names
+and every view still works without them.
+
+## What the user sees
+
+- **Chip.** Identicon, label, and what they can do: sign, unlock first, watch
+  only, deactivated, not resolved. It has a full form for pickers and lists, and
+  a compact form, without the status, for the author of each post in a
+  conversation.
+- **Label.** The local name if there is one. Otherwise the claimed name, set
+  apart as a claim and followed by the short identifier. Otherwise the short
+  identifier alone. Names from other people have control, direction and
+  invisible characters removed and are cut to a fixed length, so a name can
+  neither disguise itself nor push the identifier out of view.
+- **Short identifier.** A key's is the start of its public key, as keys are
+  shown on the network, so a key looks the same in every window. A hosted
+  identity's is the start of the hosting key followed by the hosted part, which
+  always stays visible. Any other identity's is its DID.
+- **Identicon.** Drawn from the key for a `did:key` and from the DID otherwise,
+  so it survives a change of keys and differs between identities hosted by one
+  key.
+- **Acting as.** Where a view signs, the user picks an identity and the key
+  follows from the binding. For a Convex account the identity is the account and
+  the key is the one the account holds, as the account bar already works out.
+  Choosing the key by hand remains possible.
+- **Entering someone.** One field accepts a DID. It rejects a DID URL, which
+  names a resource of an identity and not the identity.
+- **Naming.** Any identity, the user's or another's, can be given a local name
+  from its chip.
+
+## Open questions
+
+- **A context's binding.** `P2PNode` does not expose the authoriser it verifies
+  with, so a view cannot yet ask its node the question in principle 3.
+- **DLFS drive owner.** The DLFS browser opens a node of its own and signs
+  drives with a new key each time, where the owner should be an identity the
+  user chose.
+- **Resolving `did:convex` through a connection.** `DIDConvex` resolves from a
+  local `State`. A window connected to a remote peer has none, so named
+  `did:convex` identities cannot be resolved there without an addition to the
+  client API.
