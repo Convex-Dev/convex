@@ -82,6 +82,27 @@ class SocialReplicationPolicyTest {
 		assertThrows(IllegalArgumentException.class,() -> target.policy().join(Blob.EMPTY));
 	}
 
+	/** The key that signs for a hosted author owns only its own social slot. */
+	@Test void hostedAuthorsHaveNoSocialSlot() {
+		var alice=AKeyPair.createSeeded(7817);
+		var aliceDid=DID.forKey(alice.getAccountKey());
+		var agent=aliceDid.append(":g:scout");
+		var source=application();
+		source.social(alice).user(aliceDid).profile().setName("Alice");
+		var room=source.rooms().create(AKeyPair.createSeeded(7818),"Gardening");
+		var post=room.post(agent,alice::signData,"Pruning time",null);
+		source.policy().join(room.roomID());
+		assertFalse(source.policy().desiredOwners().contains(agent));
+
+		var target=application();
+		target.policy().join(room.roomID());
+		var renamed=RT.assocIn(source.value(),source.policy().social().value().get(aliceDid),Social.KEY_SOCIAL,agent);
+		assertNull(RT.getIn(target.project(RT.ensureIndex(renamed)),Social.KEY_SOCIAL,agent));
+		target.merge(renamed);
+		assertEquals(agent,target.rooms().room(room.roomID()).get(post).actor());
+		assertTrue(target.policy().social().value().isEmpty());
+	}
+
 	/** One delivery can bring a room and the people in it, because the room's posts are judged first. */
 	@Test void joiningARoomWantsTheAuthorsOfItsRecentPosts() {
 		var alice=AKeyPair.createSeeded(7815);

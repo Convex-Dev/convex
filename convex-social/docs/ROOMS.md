@@ -195,7 +195,7 @@ be served as it is: an `Index` from room ID to room record, holding no grants
 or other local policy.
 
 ```java
-var rooms = new PublicRooms(cursor, DIDKeyAuthorizer.HOSTED, Utils::getCurrentTimestampCell);
+var rooms = new PublicRooms(cursor, DIDKeyAuthorizer.CONVEX, Utils::getCurrentTimestampCell);
 var room = rooms.create(alice, "Gardening");
 room.post(alice, "Which roses?");
 var same = rooms.room(room.roomID());   // null if not held
