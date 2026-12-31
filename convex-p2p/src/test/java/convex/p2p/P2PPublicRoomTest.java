@@ -150,6 +150,25 @@ class P2PPublicRoomTest {
 		assertThrows(IllegalArgumentException.class,() -> P2PService.open(settings.dissoc(P2PNode.KEYPAIR)));
 	}
 
+	/** What a node receives is in its own store, not only in the temporary one it serves others from. */
+	@Test void aServiceKeepsWhatItReceived() throws Exception {
+		File file;
+		try (var store=EtchStore.createTemp("p2p-service")) { file=store.getFile(); }
+		AMap<AString,ACell> settings=Maps.of(NodeConfig.PORT,CVMLong.create(-1),
+			P2PNode.STORE,file.getPath(),P2PNode.KEYPAIR,aliceNode.getSeed().toHexString());
+		Blob id;
+		try (var hub=P2PService.open(new MemoryStore(),NodeConfig.localNetwork(),AKeyPair.generate());
+				var service=P2PService.open(settings)) {
+			id=hub.node().createRoom(alice,"Gardening ".repeat(100)).roomID();
+			service.node().joinRoom(id);
+			service.node().connect(hub.node().getNodeKey(),hub.node().getHostAddress()).get(10,TimeUnit.SECONDS);
+			assertNotNull(service.node().rooms().room(id).name());
+		}
+		try (var service=P2PService.open(settings)) {
+			assertEquals(Strings.create("Gardening ".repeat(100)),service.node().rooms().room(id).name());
+		}
+	}
+
 	/** One key can speak for several hosted people and agents in a public room. */
 	@Test void hostedAuthorsCanPost() throws Exception {
 		try (var store=new MemoryStore()) {

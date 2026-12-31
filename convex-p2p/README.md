@@ -540,7 +540,10 @@ var book = AddressBook.bind(record.field(Keyword.intern("entries"), null));
 ```
 
 The application syncs and persists every added record with its own. To keep an edit at
-once, sync the record and then the node's host. A record belongs to one service, so adding
+once, sync the record and then the node's host. The node service serves other nodes from a
+separate, temporary store that holds only what the node publishes and receives, so they
+cannot request a record from it. A node assembled with `P2PNode.create` serves from its own
+store unless given a serving store. A record belongs to one service, so adding
 it twice fails, as does adding one to a node without a key.
 
 The `:p2p` record also holds the node's blocklist. `node.block(nodeKey)` refuses a node: its
