@@ -30,6 +30,7 @@ import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMDouble;
+import convex.db.calcite.Cancellation;
 import convex.db.calcite.ConvexTable;
 import convex.db.calcite.ConvexType;
 import convex.db.calcite.convention.ConvexConvention;
@@ -118,6 +119,7 @@ public class ConvexFilter extends Filter implements ConvexRel {
 
 		List<ACell[]> result = new ArrayList<>();
 		for (ACell[] row : input) {
+			Cancellation.check(ctx);
 			ACell evaluated = ConvexExpressionEvaluator.evaluate(condition, row, getRowType(), ctx);
 			if (evaluated instanceof CVMBool b && b.booleanValue()) {
 				result.add(row);
@@ -189,6 +191,7 @@ public class ConvexFilter extends Filter implements ConvexRel {
 		// values (for example case variants) that SQL considers distinct.
 		List<ACell[]> result = new ArrayList<>();
 		Consumer<AVector<ACell>> filter = row -> {
+			Cancellation.check(ctx);
 			var cells = row.toCellArray();
 			if (CVMBool.TRUE.equals(ConvexExpressionEvaluator.evaluate(condition, cells, rowType, ctx))) {
 				result.add(cells);

@@ -66,6 +66,10 @@ SQL "SELECT name FROM t WHERE id = 1"
 | `ConvexToEnumerableConverter` | Stashes the `ConvexRel` tree in the plan and generates a call to `ConvexResultConverter` |
 | `ConvexResultConverter` | Runs the `ConvexRel` tree, converting each value to the Java value for its result column's type |
 
+### Stopping a Statement
+
+Operators call `Cancellation.check(context)` for each row they read and each pair of rows they compare, so that a [cancelled or timed-out statement](JDBC.md#stopping-a-statement) ends promptly. A new operator with a loop of its own must do the same.
+
 ### Data Modification
 
 | Class | Purpose |

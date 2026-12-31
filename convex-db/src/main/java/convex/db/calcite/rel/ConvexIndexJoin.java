@@ -29,6 +29,7 @@ import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBool;
+import convex.db.calcite.Cancellation;
 import convex.db.calcite.ConvexSchemaFactory;
 import convex.db.calcite.ConvexTable;
 import convex.db.calcite.convention.ConvexEnumerable;
@@ -141,6 +142,7 @@ public final class ConvexIndexJoin extends SingleRel implements ConvexRel {
 		List<AVector<ACell>> fallback = null;
 		var types = probe.scan.getBinding().columnTypes();
 		for (var outer : ((ConvexRel) getInput()).execute(ctx)) {
+			Cancellation.check(ctx);
 			Map<Integer, ACell> values = new HashMap<>();
 			boolean excluded = false, probed = true;
 			for (var key : probe.keys) {
@@ -154,6 +156,7 @@ public final class ConvexIndexJoin extends SingleRel implements ConvexRel {
 			boolean[] matched = {false};
 			if (!excluded) {
 				Consumer<AVector<ACell>> accept = candidate -> {
+					Cancellation.check(ctx);
 					if (matched[0] && !probe.type.projectsRight()) return;
 					if (probe.filter != null && !CVMBool.TRUE.equals(ConvexExpressionEvaluator.evaluate(
 							probe.filter, candidate.toCellArray(), probe.scan.getRowType(), ctx))) return;

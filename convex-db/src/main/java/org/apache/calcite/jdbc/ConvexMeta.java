@@ -11,9 +11,12 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.calcite.DataContext;
 import org.apache.calcite.avatica.AvaticaConnection;
+import org.apache.calcite.avatica.AvaticaStatement;
+import org.apache.calcite.avatica.NoSuchStatementException;
 import org.apache.calcite.schema.SchemaPlus;
 
 import convex.db.calcite.CatalogMetadata;
@@ -67,6 +70,27 @@ public class ConvexMeta extends CalciteMetaImpl {
 		if (context.getQueryProvider() instanceof CalciteConnectionImpl connection
 				&& connection.meta() instanceof ConvexMeta meta) return meta.searchPath;
 		return null;
+	}
+
+	private volatile AtomicBoolean cancelFlag;
+
+	/** Stops this connection's statements while the flag is set, or never for null. */
+	public void setCancelFlag(AtomicBoolean flag) { cancelFlag = flag; }
+
+	/** The flag that stops every statement of the executing connection, or null if it has none. */
+	public static AtomicBoolean cancelFlag(DataContext context) {
+		if (context.getQueryProvider() instanceof CalciteConnectionImpl connection
+				&& connection.meta() instanceof ConvexMeta meta) return meta.cancelFlag;
+		return null;
+	}
+
+	/** The flag that JDBC's cancel sets on one statement, or null once it is closed. */
+	public AtomicBoolean cancelFlag(AvaticaStatement statement) {
+		try {
+			return calciteConnection.getCancelFlag(statement.handle);
+		} catch (NoSuchStatementException closed) {
+			return null;
+		}
 	}
 
 	private List<CatalogMetadata.Relation> relations(String catalogName, String schema, String table) {

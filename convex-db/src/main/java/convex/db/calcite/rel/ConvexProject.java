@@ -62,7 +62,7 @@ public class ConvexProject extends Project implements ConvexRel {
 			if ((inputRel instanceof ConvexIndexScan scan && !scan.primaryLookup()) || inputRel instanceof ConvexFilter) {
 				var exact = ExactScan.from(inputRel, ctx);
 				var range = exact == null ? null : exact.rows();
-				if (range != null) return ExactScan.page(range, 0, Long.MAX_VALUE, columns);
+				if (range != null) return ExactScan.page(range, 0, Long.MAX_VALUE, columns, ctx);
 			}
 			return ExactScan.project(inputRel.execute(ctx), columns);
 		}

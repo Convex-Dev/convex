@@ -18,7 +18,9 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.apache.calcite.avatica.AvaticaStatement;
 import org.apache.calcite.jdbc.CalciteConnection;
 import org.apache.calcite.jdbc.ConvexMeta;
 import org.apache.calcite.sql.SqlKind;
@@ -28,6 +30,7 @@ import org.apache.calcite.sql.parser.SqlParser;
 import org.apache.calcite.sql.parser.SqlParseException;
 import org.apache.calcite.sql.validate.SqlValidatorException;
 
+import convex.db.calcite.Cancellation;
 import convex.db.calcite.ConvexDdlExecutor;
 import convex.db.calcite.ConvexSqlValidation;
 import convex.db.calcite.StalePlanException;
@@ -89,6 +92,10 @@ final class JdbcErrors {
 				meta.setSearchPath(path);
 				return null;
 			}
+			if (name.equals("setCancelFlag")) {
+				meta.setCancelFlag((AtomicBoolean) args[0]);
+				return null;
+			}
 			if (name.equals("setSchema")) meta.setSearchPath(null);
 			if (name.equals("getConnection") && connection != null) return connection;
 			if (name.equals("getStatement") && statement != null) return statement;
@@ -127,6 +134,11 @@ final class JdbcErrors {
 				if (batch && batchWrites && owner.isReadOnly()) {
 					throw new BatchUpdateException("Cannot execute writes on a read-only database connection", "25006", new int[0]);
 				}
+				if (execute && target instanceof AvaticaStatement idle) {
+					// An earlier cancel was for an earlier execution. Avatica never clears it
+					var cancelled = meta.cancelFlag(idle);
+					if (cancelled != null) cancelled.set(false);
+				}
 				// DDL may run during preparation, and a failing write may already have effects.
 				if ((prepare || execute) && (batch ? batchWrites : Boolean.FALSE.equals(query))) meta.writeAttempted();
 				Object value;
@@ -164,10 +176,19 @@ final class JdbcErrors {
 				// Do not turn VM failures or assertion failures into ordinary SQL errors.
 				if (failure instanceof Error && !(failure instanceof ExceptionInInitializerError)) throw failure;
 				for (Class<?> exception : method.getExceptionTypes()) {
-					if (exception == SQLException.class) throw translate(failure);
+					if (exception == SQLException.class) throw stopped(translate(failure));
 				}
 				throw failure;
 			}
+		}
+
+		/** Avatica's own refusal to read more rows of a cancelled statement has no SQLSTATE. */
+		private SQLException stopped(SQLException failure) throws SQLException {
+			if (failure.getSQLState() != null || !(target instanceof ResultSet rows)
+					|| !(rows.getStatement() instanceof AvaticaStatement owner)) return failure;
+			var cancelled = meta.cancelFlag(owner);
+			return cancelled != null && cancelled.get()
+					? new SQLException(failure.getMessage(), Cancellation.SQLSTATE, failure) : failure;
 		}
 	}
 

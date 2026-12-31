@@ -28,6 +28,7 @@ import org.apache.calcite.sql.SqlKind;
 
 import convex.core.data.ACell;
 import convex.core.data.prim.CVMBool;
+import convex.db.calcite.Cancellation;
 import convex.db.calcite.ConvexSchemaFactory;
 import convex.db.calcite.ConvexTable;
 import convex.db.calcite.convention.ConvexEnumerable;
@@ -167,10 +168,11 @@ public final class ConvexRangeScan extends TableScan implements ConvexRel {
 		if (view instanceof TableView.Scannable provider) {
 			if ((skip > 0 || projection != null) && ExactScan.complete(expanded, request)) {
 				var range = provider.exactRange(request, -1);
-				if (range != null) return ExactScan.page(range, skip, limit, projection);
+				if (range != null) return ExactScan.page(range, skip, limit, projection, ctx);
 			}
 			long[] remaining = {skip};
 			boolean available = provider.tryScan(path.name(), request, candidate -> {
+				Cancellation.check(ctx);
 				var row = candidate.toCellArray();
 				if (!matches(row, ctx)) return true;
 				if (remaining[0] > 0) remaining[0]--;
@@ -183,6 +185,7 @@ public final class ConvexRangeScan extends TableScan implements ConvexRel {
 		// A write, a late fetch or a second refusal cannot restart. Honour
 		// the promised collation and page on the same immutable view.
 		view.forEachRow(candidate -> {
+			Cancellation.check(ctx);
 			var row = candidate.toCellArray();
 			if (matches(row, ctx)) results.add(row);
 		});

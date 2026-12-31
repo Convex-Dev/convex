@@ -65,6 +65,6 @@ public class ConvexTableScan extends TableScan implements ConvexRel {
 	@Override
 	public ConvexEnumerable execute(DataContext ctx) {
 		var current = view(ctx);
-		return current == null ? ConvexEnumerable.empty() : ConvexEnumerable.of(ConvexTableEnumerator.collect(current));
+		return current == null ? ConvexEnumerable.empty() : ConvexEnumerable.of(ConvexTableEnumerator.collect(current, ctx));
 	}
 }

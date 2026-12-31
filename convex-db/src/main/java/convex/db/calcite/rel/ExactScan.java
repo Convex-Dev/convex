@@ -14,6 +14,7 @@ import org.apache.calcite.rex.RexUtil;
 import com.google.common.collect.Iterators;
 
 import convex.core.data.ACell;
+import convex.db.calcite.Cancellation;
 import convex.db.calcite.convention.ConvexEnumerable;
 import convex.db.calcite.convention.ConvexRel;
 import convex.db.lattice.TableView;
@@ -53,10 +54,11 @@ record ExactScan(TableView.Scannable view, TableView.Scan request) {
 		return view.exactRange(new TableView.Scan(request.equalities(), Set.of(), request.bounds(), order, 1), column);
 	}
 
-	static ConvexEnumerable page(TableView.Range range, long skip, long limit, List<Integer> projection) {
+	static ConvexEnumerable page(TableView.Range range, long skip, long limit, List<Integer> projection, DataContext ctx) {
 		if (limit == 0 || skip >= range.count()) return ConvexEnumerable.empty();
 		var results = new ArrayList<ACell[]>();
 		range.visit(skip, projection, row -> {
+			Cancellation.check(ctx);
 			results.add(row.toCellArray());
 			return results.size() < limit;
 		});

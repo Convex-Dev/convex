@@ -92,6 +92,6 @@ public final class ConvexOrderedMergeJoin extends ConvexMergeJoin {
 			ConvexSchemaFactory.unavailablePath(ctx);
 			return super.execute(ctx);
 		}
-		return () -> new Cursor(ctx, EquiJoinCursor.cells(l).iterator(), EquiJoinCursor.cells(r).iterator(), true);
+		return () -> new Cursor(ctx, EquiJoinCursor.cells(l, ctx).iterator(), EquiJoinCursor.cells(r, ctx).iterator(), true);
 	}
 }

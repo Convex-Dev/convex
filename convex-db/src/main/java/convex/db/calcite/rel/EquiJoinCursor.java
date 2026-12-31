@@ -14,6 +14,7 @@ import com.google.common.collect.Iterators;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.prim.CVMBool;
+import convex.db.calcite.Cancellation;
 import convex.db.calcite.convention.ConvexEnumerable;
 import convex.db.calcite.convention.ConvexRel;
 import convex.db.calcite.eval.ConvexExpressionEvaluator;
@@ -73,13 +74,16 @@ abstract class EquiJoinCursor extends AbstractIterator<ACell[]> {
 		}
 		if (source instanceof ConvexTableScan scan && scan.view(ctx) instanceof TableView.Scannable provider) {
 			var rows = provider.orderedRows(List.of(), columns);
-			if (rows != null) return cells(rows);
+			if (rows != null) return cells(rows, ctx);
 		}
 		return rel.execute(ctx);
 	}
 
-	static ConvexEnumerable cells(TableView.OrderedRows rows) {
-		return () -> Iterators.transform(rows.rows().iterator(), AVector::toCellArray);
+	static ConvexEnumerable cells(TableView.OrderedRows rows, DataContext ctx) {
+		return () -> Iterators.transform(rows.rows().iterator(), row -> {
+			Cancellation.check(ctx);
+			return row.toCellArray();
+		});
 	}
 
 	final boolean excluded(ACell[] row, int[] keys) {
@@ -109,6 +113,7 @@ abstract class EquiJoinCursor extends AbstractIterator<ACell[]> {
 	@Override protected final ACell[] computeNext() {
 		while (true) {
 			while (pending != null) {
+				Cancellation.check(ctx);
 				var candidate = pending;
 				pending = candidate.next;
 				if (probe == null) {

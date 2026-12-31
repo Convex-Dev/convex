@@ -21,6 +21,7 @@ import org.apache.calcite.sql.SqlKind;
 import convex.core.data.ACell;
 import convex.core.data.AVector;
 import convex.core.data.prim.CVMBool;
+import convex.db.calcite.Cancellation;
 import convex.db.calcite.convention.ConvexEnumerable;
 import convex.db.calcite.convention.ConvexRel;
 import convex.db.calcite.eval.ConvexExpressionEvaluator;
@@ -93,6 +94,7 @@ public final class ConvexExists extends SingleRel implements ConvexRel {
 	}
 
 	private boolean matches(AVector<ACell> row, ConvexTableScan scan, DataContext ctx) {
+		Cancellation.check(ctx);
 		return condition == null || CVMBool.TRUE.equals(
 				ConvexExpressionEvaluator.evaluate(condition, row.toCellArray(), scan.getRowType(), ctx));
 	}

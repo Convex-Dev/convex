@@ -23,6 +23,7 @@ import org.apache.calcite.sql.validate.SqlValidatorUtil;
 
 import convex.core.data.ACell;
 import convex.core.data.prim.CVMBool;
+import convex.db.calcite.Cancellation;
 import convex.db.calcite.convention.ConvexConvention;
 import convex.db.calcite.convention.ConvexEnumerable;
 import convex.db.calcite.convention.ConvexRel;
@@ -246,6 +247,7 @@ public class ConvexJoin extends Join implements ConvexRel {
 	 * Evaluates the join condition against a combined row.
 	 */
 	private boolean matchesCondition(ACell[] row, RelDataType rowType, DataContext ctx) {
+		Cancellation.check(ctx);
 		if (condition.isAlwaysTrue()) {
 			return true;
 		}

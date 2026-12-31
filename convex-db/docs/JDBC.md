@@ -741,10 +741,30 @@ preserves these SQLSTATE codes:
 | Division by zero | `22012` |
 | Invalid text in a numeric cast | `22P02` |
 | Numeric value out of range | `22003` |
+| Statement cancelled or out of time | `57014` |
 
 Existing specific codes, such as constraint violations, are preserved. Batch
 errors retain their update counts. See [SQL column types](SQL-TYPES.md#errors)
 for column conversion and constraint errors.
+
+### Stopping a statement
+
+`Statement.cancel()` stops a statement that another thread is running.
+`setQueryTimeout(seconds)` limits how long one can take. It is off by default, and counts from
+the start of execution until the last row is fetched. The statement and its connection stay
+usable, and a stopped write changes nothing. Cancelling an idle statement does not affect its
+next execution.
+
+A statement notices that it should stop as it reads or compares rows. Planning, DDL and the
+final step that applies a write run to completion. A query timeout does not stop a recursive
+query that reads no table, but `cancel()` does.
+
+A server that runs statements for others can share one flag with the whole connection through
+`ConvexConnection.setCancelFlag`. It also stops planning. `PgServer` uses this for
+[cancel requests and timeouts](../README.md#running-queries).
+
+[Custom database views](#custom-database-views) are stopped by an exception from the visitor
+they pass rows to, so they must let it through.
 
 ## Query Pipeline
 

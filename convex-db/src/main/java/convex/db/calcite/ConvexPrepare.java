@@ -16,8 +16,10 @@ import org.apache.calcite.interpreter.BindableConvention;
 import org.apache.calcite.jdbc.CalcitePrepare;
 import org.apache.calcite.jdbc.CalciteSchema;
 import org.apache.calcite.jdbc.ConvexMeta;
+import org.apache.calcite.plan.Contexts;
 import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptCluster;
+import org.apache.calcite.plan.RelOptCostFactory;
 import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.prepare.CalciteCatalogReader;
 import org.apache.calcite.prepare.CalcitePrepareImpl;
@@ -39,6 +41,7 @@ import org.apache.calcite.sql.validate.SqlValidatorException;
 import org.apache.calcite.sql2rel.SqlRexConvertletTable;
 import org.apache.calcite.tools.Program;
 import org.apache.calcite.tools.Programs;
+import org.apache.calcite.util.CancelFlag;
 
 import convex.db.calcite.convention.ConvexRel;
 import convex.db.calcite.rel.ConvexExists;
@@ -70,8 +73,29 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 		return preparePlan(context, query, elementType, maxRowCount);
 	}
 
+	@Override
+	protected RelOptPlanner createPlanner(Context context, org.apache.calcite.plan.Context external, RelOptCostFactory cost) {
+		var cancel = ConvexMeta.cancelFlag(context.getDataContext());
+		if (external == null && cancel != null) external = Contexts.of(context.config(), new CancelFlag(cancel));
+		return super.createPlanner(context, external, cost);
+	}
+
+	private <T> CalciteSignature<T> plan(Context context, Query<T> query, Type elementType, long maxRowCount) {
+		var cancel = ConvexMeta.cancelFlag(context.getDataContext());
+		CalciteSignature<T> plan;
+		try {
+			plan = super.prepareSql(context, query, elementType, maxRowCount);
+		} catch (RuntimeException e) {
+			// A stopped planner fails in several ways, depending on how far it got
+			throw Cancellation.isSet(cancel) ? Cancellation.cancelled(e) : e;
+		}
+		// It can also return the best plan found so far, which must not be kept. DDL has already run.
+		if (Cancellation.isSet(cancel) && plan.statementType != Meta.StatementType.OTHER_DDL) throw Cancellation.cancelled(null);
+		return plan;
+	}
+
 	private <T> CalciteSignature<T> preparePlan(Context context, Query<T> query, Type elementType, long maxRowCount) {
-		CalciteSignature<T> plan = super.prepareSql(context, query, elementType, maxRowCount);
+		CalciteSignature<T> plan = plan(context, query, elementType, maxRowCount);
 		if (plan.statementType != Meta.StatementType.SELECT) return plan;
 		var current = new AtomicReference<>(plan);
 		var schema = List.copyOf(context.getDefaultSchemaPath());
@@ -94,7 +118,7 @@ public class ConvexPrepare extends CalcitePrepareImpl {
 						CalcitePrepare.Dummy.push(context);
 						CalciteSignature<T> replacement;
 						try {
-							replacement = super.prepareSql(context, query, elementType, maxRowCount);
+							replacement = plan(context, query, elementType, maxRowCount);
 						} finally {
 							CalcitePrepare.Dummy.pop(context);
 						}

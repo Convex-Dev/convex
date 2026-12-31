@@ -60,6 +60,7 @@ public class ConvexSchemaFactory implements SchemaFactory {
 	/** Shared by all scans in one query, even across separate enumerable branches. */
 	static final class QueryContext implements DelegatingContext {
 		private final DataContext source;
+		final Cancellation cancellation;
 		private final SchemaCatalog catalog;
 		private CatalogMetadata metadata;
 
@@ -77,11 +78,13 @@ public class ConvexSchemaFactory implements SchemaFactory {
 		QueryContext(DataContext source) { this(source, null); }
 		QueryContext(DataContext source, SchemaCatalog statement) {
 			this.source = source;
+			cancellation = new Cancellation(source);
 			var directory = ConvexMeta.catalog(source);
 			catalog = statement != null ? statement : directory != null ? directory.current().snapshot() : null;
 		}
 		@Override public DataContext source() { return source; }
 		@Override public Object get(String name) {
+			if (DataContext.Variable.CANCEL_FLAG.camelName.equals(name)) return cancellation.flag();
 			return internal.containsKey(name) ? internal.get(name) : source.get(name);
 		}
 

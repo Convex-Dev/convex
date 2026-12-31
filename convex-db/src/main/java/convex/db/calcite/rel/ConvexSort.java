@@ -112,7 +112,7 @@ public class ConvexSort extends Sort implements ConvexRel {
 		// Calcite can place a projection on either side of the sort.
 		if (projection == null) projection = columns;
 		else if (columns != null) projection = projection.stream().map(columns::get).toList();
-		return ExactScan.page(range, skip, take, projection);
+		return ExactScan.page(range, skip, take, projection, ctx);
 	}
 
 	static long limit(RexNode node, DataContext ctx, long defaultValue) {

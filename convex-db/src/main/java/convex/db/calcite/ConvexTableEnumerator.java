@@ -3,6 +3,8 @@ package convex.db.calcite;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.apache.calcite.DataContext;
+
 import convex.core.data.ACell;
 import convex.db.lattice.DatabaseView;
 import convex.db.lattice.TableView;
@@ -18,15 +20,18 @@ public class ConvexTableEnumerator extends ConvexEnumerator {
 	 */
 	public ConvexTableEnumerator(DatabaseView tables, String tableName) {
 		TableView table = tables.getTableView(tableName);
-		this.rows = table == null ? List.of() : collect(table);
+		this.rows = table == null ? List.of() : collect(table, null);
 	}
 
-	/** Materialises the logical scan for the current enumerable execution pipeline. */
-	public static List<ACell[]> collect(TableView table) {
+	/** Materialises the logical scan for the execution that a context belongs to, or null for none. */
+	public static List<ACell[]> collect(TableView table, DataContext context) {
 		// A component may have no estimate or a very large one.
 		int capacity = (int) Math.clamp(table.getRowCount(), 0, 65536);
 		List<ACell[]> result = new ArrayList<>(capacity);
-		table.forEachRow(row -> result.add(row.toCellArray()));
+		table.forEachRow(row -> {
+			Cancellation.check(context);
+			result.add(row.toCellArray());
+		});
 		return result;
 	}
 
