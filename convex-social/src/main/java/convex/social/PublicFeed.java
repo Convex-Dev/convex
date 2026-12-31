@@ -50,8 +50,13 @@ public final class PublicFeed extends ALatticeComponent<SignedData<AHashMap<Keyw
 
 	/** A new local publisher. Nothing is declared until the first publication. */
 	public static PublicFeed create(AKeyPair publisher) {
-		return new PublicFeed(new Root<>(),DID.forKey(publisher.getAccountKey()),DIDKeyAuthorizer.CONVEX,
+		return new PublicFeed(new Root<>(),DID.forKey(publisher.getAccountKey()),DIDKeyAuthorizer.HOSTED,
 			publisher::signData,System::currentTimeMillis);
+	}
+
+	/** Accept direct and hosted authors under the same policy as a local publisher. */
+	public static PublicFeed replica(AString owner) {
+		return replica(owner,DIDKeyAuthorizer.HOSTED);
 	}
 
 	/** A replica can receive and relay complete signed declarations without an owner key. */

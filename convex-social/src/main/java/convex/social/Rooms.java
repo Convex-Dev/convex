@@ -41,7 +41,7 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 	private final Supplier<DIDKeyAuthorizer> authorities;
 
 	public Rooms(AForkableCursor<Index<Blob,ACell>> cursor) {
-		this(cursor,DIDKeyAuthorizer.CONVEX);
+		this(cursor,DIDKeyAuthorizer.HOSTED);
 	}
 
 	public Rooms(AForkableCursor<Index<Blob,ACell>> cursor,DIDKeyAuthorizer creators) {
@@ -203,7 +203,8 @@ public final class Rooms extends ALatticeComponent<Index<Blob,ACell>>
 		if (remote==null || !(remote.get(Keywords.GENESIS) instanceof SignedData<?> signed)) return own;
 		// Both replicas have already admitted their authors. Verify signed evidence,
 		// including the room binding, even for historical writers since removed.
-		var rule=new RoomLattice(signed,creators,(actor,key) -> true);
+		var rule=new RoomLattice(signed,creators,(actor,key) ->
+			!actor.startsWith("did:key:") || DIDKeyAuthorizer.HOSTED.safeAuthorises(actor,key));
 		if (!id.equals(rule.roomID()) || !rule.checkForeign(remote)) return own;
 		AHashMap<Keyword,ACell> local=held==null || RoomManager.removed(held)?null:RT.ensureHashMap(held.get(RoomManager.ROOM));
 		if (local!=null && !rule.checkForeign(local)) throw new IllegalArgumentException("Room ID already in use");

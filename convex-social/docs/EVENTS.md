@@ -139,7 +139,13 @@ directly on cells.
 * `indexKey(signed)` skips verification. Use it only for trusted, previously
   admitted values. Reuse the existing key when traversing an index.
 
-Supply an authenticated `DIDKeyAuthorizer` snapshot. For repeated authors,
+The default `SocialEvent.sign(key)`, `PublicFeed.create(key)` and
+`PublicFeed.replica(owner)` use `DIDKeyAuthorizer.HOSTED`. They accept direct
+keys and [hosted authors](ROOMS.md#writers-venues-and-key-rotation) signed by
+the controlling venue key. The complete actor identity remains in `:author`.
+Use `DIDKeyAuthorizer.CONVEX` for direct keys alone.
+
+For other bindings, supply an authenticated `DIDKeyAuthorizer` snapshot. For repeated authors,
 `DIDKeyAuthorizer.cached` can bound the number of cached bindings. Replace
 the cache when the authority snapshot changes. See
 [SocialEventTest](../src/test/java/convex/social/SocialEventTest.java) for

@@ -102,7 +102,7 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 	 * immutable authority view. Must be safe for concurrent use and retries.
 	 */
 	public RoomLattice(SignedData<?> genesis,BiPredicate<AString,AccountKey> writers) {
-		this(genesis,DIDKeyAuthorizer.CONVEX,writers);
+		this(genesis,DIDKeyAuthorizer.HOSTED,writers);
 	}
 
 	/** Use an authenticated authority snapshot for an explicit creator, independently of post writers. */

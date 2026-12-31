@@ -160,9 +160,10 @@ For the [event-based room format](../ROOMS.md#room-identity), allow
 before opening them with a new adapter. Use `history`, `count` and
 `visitNewPosts` for agent prompts, mentions and chat summaries. A raw
 `entriesBefore` page also carries non-chat events such as repost references.
-Use `RoomManager.setWriter(actorDID, true)` with the venue's authenticated
-`DIDKeyAuthorizer` and a map signer for `Room.post`. Closing that grant
-leaves previously admitted posts readable.
+Use `RoomManager.setWriter(actorDID, true)` and a map signer for `Room.post`.
+The [hosted writer convention](../ROOMS.md#writers-venues-and-key-rotation)
+accepts a venue key for Tau's `:u:sample:g:scout` suffix on its `did:key`.
+Closing that actor's grant leaves previously admitted posts readable.
 
 A post ID identifies a position in history. It cannot tell an agent which
 posts have appeared since its last read. Suppose an agent reads a post from

@@ -19,11 +19,27 @@ import convex.core.data.Vectors;
 public final class DIDKey {
 
 	private static final String PREFIX="did:key:";
+	// Base58-btc Ed25519 Multikey values have a 'z' followed by 47 digits.
+	private static final int ROOT_LENGTH=PREFIX.length()+48;
 	private static final AString DID_KEY=Strings.intern(PREFIX);
 	private static final AString DID_CONTEXT=Strings.intern("https://www.w3.org/ns/did/v1.1");
 	private static final AString MULTIKEY=Strings.intern("Multikey");
 
 	private DIDKey() {}
+
+	/**
+	 * Controlling Ed25519 key for a direct did:key or a Convex hosted identity.
+	 * Each literal colon after the encoded key starts a non-empty segment.
+	 * This application convention leaves standard DID document resolution unchanged.
+	 * @return the controlling key, or null for an invalid or unsupported identity
+	 */
+	public static AccountKey controllerKey(AString did) {
+		if (did==null || did.count()<ROOT_LENGTH || !did.startsWith(DID_KEY)) return null;
+		if (did.count()==ROOT_LENGTH) return DID.keyFromDID(did);
+		String text=did.toString();
+		if (text.indexOf(':',PREFIX.length())!=ROOT_LENGTH || text.contains("::") || !DID.isCanonicalBase(did)) return null;
+		return DID.keyFromDID(did.slice(0,ROOT_LENGTH));
+	}
 
 	/**
 	 * Resolves a {@code did:key}. Only Ed25519 keys are supported; anything else gives

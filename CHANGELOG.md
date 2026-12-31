@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sign for [hosted users and agents](convex-social/docs/ROOMS.md#writers-venues-and-key-rotation) with a venue key while keeping separate room permissions.
 - Experiment with [signed social events and public feeds](convex-social/docs/EVENTS.md), including reposts that preserve authorship.
 - Share [chat rooms](convex-social/docs/ROOMS.md) between people and agents using signed social events. The new 24-byte IDs replace the earlier experimental room format.
 - Supply a fallback value when calling a set in Convex Lisp, as with `get`.

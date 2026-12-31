@@ -67,7 +67,37 @@ writer grant. Granting a venue permission to relay posts grants no writing
 rights. If a venue issues a separate attestation, the application's identity
 layer must verify it before using the resulting key binding.
 
-The default collection recognises direct keys. For indirect DIDs, supply
+The default collection recognises direct keys and the
+[Convex hosted identity convention](https://docs.convex.world/docs/cad/did#hosted-identities-in-convex-applications)
+for writers and creators. A venue can use one Ed25519 key for distinct
+subjects offline. Each user and agent needs a separate writer grant.
+
+```java
+var venue = AKeyPair.generate();
+var user = DID.forKey(venue.getAccountKey()).append(":u:sample");
+var agent = user.append(":g:scout");
+var hosted = new Rooms(new Root<>()).create(venue, "Research");
+hosted.setWriter(user, true);
+hosted.setWriter(agent, true);
+var request = hosted.room().post(user, venue::signData, "Ready?", null);
+var response = hosted.room().post(agent, venue::signData, "Yes", request);
+assert hosted.room().get(response).actor().equals(agent);
+assert hosted.room().get(response).signer().equals(venue.getAccountKey());
+```
+
+The root key can speak for every hosted identity. The full author DID is
+signed, and the receiving manager requires an exact writer grant. A grant
+to the venue or the user gives the agent no rights. The venue authenticates
+the caller before signing. Changing the root key changes these identifiers.
+
+The extension uses non-empty colon-separated segments after a direct
+`did:key`. Standard resolvers may reject it. Use `DIDKeyAuthorizer.HOSTED`
+to check these bindings outside the manager. A custom `withAuthorities`
+view must also approve hosted writers and cannot substitute another key.
+Direct key grants stay pinned. Sources, shares and metadata permissions
+continue to require ordinary peer identities.
+
+For other indirect DIDs, supply
 authenticated [CAD038](https://docs.convex.world/docs/cad/lattice_auth)
 key bindings. For example, an application with authenticated CVM state can
 keep a current view separately from the one used to verify the genesis.
@@ -260,7 +290,8 @@ collections. The application decides what to publish.
 
 The opening event carries the creator DID in `:author`. By default
 `createGenesis` writes the signer's `did:key`. An explicit creator
-must authorise the signing key. The default constructor checks `did:key`.
+must authorise the signing key. The default constructor checks direct
+and hosted `did:key` identities.
 For an indirect DID, pass an authenticated `DIDKeyAuthorizer` for the
 creation as a separate argument from the post writer rule. Retain that
 authority snapshot if the creator later rotates keys.

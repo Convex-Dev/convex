@@ -291,6 +291,70 @@ class RoomsTest {
 		assertFalse(authorised.canPost(actor,peer));
 	}
 
+	@Test void hostedWritersShareOneSignerButNeverInheritGrants() {
+		var key=alice.getAccountKey();
+		var venue=DID.forKey(key);
+		var user=venue.append(":u:sample");
+		var agent=user.append(":g:scout");
+		var manager=rooms.create(alice,"Hosted");
+		assertFalse(manager.canPost(user,key));
+		manager.setWriter(user,true);
+		assertFalse(manager.canPost(agent,key));
+		manager.setWriter(agent,true);
+		assertFalse(manager.canPost(user.append(":g:other"),key));
+		assertFalse(manager.canPost(agent,bob.getAccountKey()));
+		var permissive=rooms.withAuthorities(() -> (did,k) -> true).get(manager.roomID());
+		assertFalse(permissive.canPost(agent,bob.getAccountKey()));
+		var restricted=rooms.withAuthorities(() -> (did,k) -> user.equals(did) && key.equals(k)).get(manager.roomID());
+		assertTrue(restricted.canPost(user,key));
+		assertFalse(restricted.canPost(agent,key));
+		assertTrue(restricted.canPost(venue,key));
+		assertThrows(IllegalArgumentException.class,() -> manager.setWriter(user.append("::bad"),true));
+		assertThrows(IllegalArgumentException.class,() -> manager.setShare(agent,true));
+		assertThrows(IllegalArgumentException.class,() -> manager.setSource(agent,true));
+		assertThrows(IllegalArgumentException.class,() -> manager.setMetadataSource(agent));
+
+		var question=manager.room().post(user,alice::signData,"Ready?",null);
+		var answer=manager.room().post(agent,alice::signData,"Yes",question);
+		var subscriber=new Rooms(new Root<>()).join(manager.genesis());
+		subscriber.setWriter(agent,true);
+		subscriber.setSource(key,true);
+		assertTrue(subscriber.receive(key,manager.room().value()));
+		assertNull(subscriber.room().get(question));
+		assertEquals(agent,subscriber.room().get(answer).actor());
+		assertEquals(key,subscriber.room().get(answer).signer());
+		assertEquals(question,subscriber.room().get(answer).replyTo());
+		manager.setWriter(agent,false);
+		assertTrue(manager.canPost(user,key));
+		assertThrows(IllegalArgumentException.class,() -> manager.room().post(agent,alice::signData,"again",null));
+		var restored=new Rooms(new Root<>());
+		restored.mergeReplica(rooms.value());
+		var copy=restored.get(manager.roomID());
+		assertTrue(copy.canPost(user,key));
+		assertFalse(copy.canPost(agent,key));
+		assertEquals(manager.room().get(answer),copy.room().get(answer));
+	}
+
+	@Test void hostedCreatorAndFeedPreserveTheFullAuthor() {
+		var user=DID.forKey(alice.getAccountKey()).append(":u:sample");
+		var agent=user.append(":g:scout");
+		var genesis=RoomLattice.createGenesis(alice,"Hosted",user,null);
+		var local=rooms.join(genesis);
+		assertEquals(user,local.room().creatorDID());
+		assertThrows(IllegalArgumentException.class,() -> rooms.join(RoomLattice.createGenesis(bob,"Hosted",user,null)));
+		local.setWriter(agent,true);
+		var event=SocialEvent.draft(agent,10,"Hello");
+		event.put(RoomLattice.ROOM,local.roomID());
+		assertThrows(IllegalArgumentException.class,() -> event.sign(bob));
+		var signed=event.sign(alice);
+		assertEquals(signed.indexKey(),local.room().include(signed.value()));
+		var feed=PublicFeed.create(bob);
+		feed.events().include(signed.value());
+		var reader=PublicFeed.replica(feed.ownerDID());
+		reader.merge(feed.value());
+		assertSame(signed.value(),reader.events().get(signed.indexKey()));
+	}
+
 	@Test void grantsRejectMalformedIdentitiesAndKeepDirectKeysPinned() {
 		var managed=rooms.withAuthorities(() -> (did,key) -> true).create(alice,"Room");
 		var peer=relay.getAccountKey();

@@ -34,6 +34,16 @@ public interface DIDKeyAuthorizer {
 	};
 
 	/**
+	 * Direct keys and Convex hosted identities such as did:key:…:u:alice:g:scout.
+	 * The root key can sign for each distinct author. Permissions still apply to
+	 * the complete identifier. See {@link DIDKey#controllerKey}.
+	 */
+	DIDKeyAuthorizer HOSTED = (did,key) -> {
+		AccountKey expected=DIDKey.controllerKey(did);
+		return expected!=null && expected.equals(key);
+	};
+
+	/**
 	 * Resolves {@code did:key} plus canonical numeric {@code did:convex:N}
 	 * against one authenticated CVM state snapshot.
 	 */

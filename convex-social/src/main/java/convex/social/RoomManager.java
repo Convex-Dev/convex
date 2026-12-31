@@ -9,6 +9,7 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 import convex.auth.did.DID;
+import convex.auth.did.DIDKey;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.cvm.Keywords;
 import convex.core.data.ABlob;
@@ -113,6 +114,11 @@ public final class RoomManager {
 			&& (!did.startsWith("did:key:") || DID.keyFromDID(did)!=null);
 	}
 
+	private static boolean validWriter(ACell value) {
+		if (!(value instanceof AString did) || !validActor(did)) return false;
+		return did.startsWith("did:key:")?DIDKey.controllerKey(did)!=null:DID.isCanonicalBase(did);
+	}
+
 	private static AString requireDID(AString did) {
 		if (!validDID(did)) throw new IllegalArgumentException("Expected a canonical base DID");
 		return did;
@@ -123,7 +129,7 @@ public final class RoomManager {
 		if (removed(record)) return true;
 		if (!(record.get(WRITERS) instanceof ASet<?> writers) || !(record.get(SOURCES) instanceof ASet<?> sources)
 				|| !(record.get(SHARES) instanceof ASet<?> shares)) return false;
-		for (ACell did:writers) if (!validDID(did) || !validActor(did)) return false;
+		for (ACell did:writers) if (!validWriter(did)) return false;
 		for (ACell did:sources) if (!validDID(did)) return false;
 		for (ACell did:shares) if (!validDID(did)) return false;
 		return !record.containsKey(METADATA_FROM) || validDID(record.get(METADATA_FROM));
@@ -178,7 +184,7 @@ public final class RoomManager {
 		var peers=(ASet<?>)normalise(held).get(field);
 		if (peers.isEmpty()) return false;
 		if (peers.contains(DID.forKey(key))) return true;
-		if (view==null || view==DIDKeyAuthorizer.CONVEX) return false;
+		if (view==null || view==DIDKeyAuthorizer.CONVEX || view==DIDKeyAuthorizer.HOSTED) return false;
 		for (ACell peer:peers) {
 			var did=(AString)peer;
 			if (!did.startsWith("did:key:") && view.safeAuthorises(did,key)) return true;
@@ -207,8 +213,8 @@ public final class RoomManager {
 	public void setWriter(AccountKey key,boolean enabled) { setWriter(DID.forKey(key),enabled); }
 
 	public void setWriter(AString did,boolean enabled) {
-		if (!validActor(did)) throw new IllegalArgumentException("Invalid writer DID");
-		grant(WRITERS,requireDID(did),enabled);
+		if (!validWriter(did)) throw new IllegalArgumentException("Invalid writer DID");
+		grant(WRITERS,did,enabled);
 	}
 
 	/** The room admits the actor DID. Its identity authority supplies the signer binding. */
@@ -218,7 +224,14 @@ public final class RoomManager {
 	}
 
 	private static boolean canPost(AHashMap<Keyword,ACell> policy,AString actor,AccountKey key,DIDKeyAuthorizer view) {
-		return ((ASet<?>)policy.get(WRITERS)).contains(actor) && authorised(view,actor,key);
+		if (actor==null || !((ASet<?>)policy.get(WRITERS)).contains(actor)) return false;
+		// The key controls its hosted identities, but the grant only covers this exact actor.
+		if (actor.startsWith("did:key:")) {
+			if (!DIDKeyAuthorizer.HOSTED.safeAuthorises(actor,key)) return false;
+			// Direct grants pin their own key. A custom authority can further restrict hosted actors.
+			if (view==DIDKeyAuthorizer.HOSTED || DID.forKey(key).equals(actor)) return true;
+		}
+		return view!=null && view.safeAuthorises(actor,key);
 	}
 
 	public void setSource(AString did,boolean enabled) { grant(SOURCES,requireDID(did),enabled); }
