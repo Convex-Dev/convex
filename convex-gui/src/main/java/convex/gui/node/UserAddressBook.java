@@ -17,8 +17,8 @@ import convex.p2p.P2PNode;
 
 /**
  * The user's address book, which Convex Desktop's windows share: their private data about
- * any identity, such as the name they know it by. The desktop's node keeps it as a record
- * of its own and never shares it.
+ * any identity, such as the name they know it by. The desktop's node keeps it as a local
+ * record, which it does not publish.
  *
  * <pre>
  * [:local &lt;node key&gt; :address-book]

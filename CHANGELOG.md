@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Publish [Social profiles, feeds and follows](convex-social/docs/SOCIAL_DESIGN.md) independently for people and hosted agents. This replaces the experimental signed user index.
 - `DIDKeyAuthorizer.CONVEX` now accepts hosted identities by default. Use `DIDKeyAuthorizer.STRICT` for direct keys only.
-- Keep the desktop's DLFS drives on its P2P node, shared by its windows and private to you. Open drives made earlier with **File > Open Store File...**. ([Lattice Filesystem](convex-gui/README.md#lattice-filesystem))
+- Keep the desktop's DLFS drives on its P2P node, shared by its windows and not published. Open drives made earlier with **File > Open Store File...**. ([Lattice Filesystem](convex-gui/README.md#lattice-filesystem))
 - The desktop's DLFS browser serves its drives to other programs read-only, until you let them make changes. ([Lattice Filesystem](convex-gui/README.md#lattice-filesystem))
 - P2P nodes fetch the posts of someone you follow at once from the nodes they are connected to. ([Following](convex-social/docs/FOLLOWING.md#replication-meaning))
 
@@ -41,7 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Judge a node's first requests to a restricted lattice group by the key it proves, not as unverified. ([Connection capabilities](convex-peer/docs/LATTICE_NETWORKING.md#connection-capabilities))
 - Keep drives that other programs create through the desktop DLFS browser's WebDAV address.
 - Open drives made earlier in the desktop's DLFS browser, by picking the key that owns them. ([Lattice Filesystem](convex-gui/README.md#lattice-filesystem))
-- Serve other nodes from a store that holds only a P2P node's public data. ([Local state](convex-p2p/README.md#local-state))
 - Stop the desktop's account bar signing with the previous key after you choose an account whose key you do not hold.
 - Reject invalid key derivation paths instead of using the master key, and accept the `m/44'/864'/0'/0'/0'` form.
 - Import a BIP39 mnemonic file as the same key that `convex key generate` made.

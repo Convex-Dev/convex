@@ -25,8 +25,7 @@ import convex.p2p.P2PNode;
 
 /**
  * The user's drives, which Convex Desktop's windows share. The desktop's node keeps them
- * as a private record of its own: it neither publishes them nor lets another node request
- * them.
+ * as a local record, which it does not publish.
  *
  * <pre>
  * [:local &lt;node key&gt; :drives]

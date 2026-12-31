@@ -69,9 +69,8 @@ connect it to a node.
   itself within a few seconds. **Block** refuses it for good, whatever else you choose.
 - The list shows each node you are connected to and which side opened the connection. Your
   node also dials nodes it learns of from others, and serves those on the same connection.
-  Connected nodes share the public data they carry, such as rooms and posts. Your address
-  book and your [drives](#lattice-filesystem) stay private: your node neither sends them
-  nor lets other nodes request them.
+  Connected nodes share the public data they carry, such as rooms and posts. Your node
+  does not publish your address book or your [drives](#lattice-filesystem).
 
 The node keeps its data in `~/.convex/p2p`. Its `node.json5` holds the node's own key,
 separate from the keys in your key ring, and takes the same settings as
@@ -95,8 +94,8 @@ is experimental, and everything you do there is public, except the names you giv
   identity that one of your keys hosts, such as an agent's `did:key:…:g:scout`, is offered
   too once you add it with **Add identity...**.
 - **Names** are not unique. One that someone claims for themselves is shown in italics
-  beside the start of their key. You can give anyone a name of your own instead, which
-  only you see. It is kept in the private address book on your node.
+  beside the start of their key. You can give anyone a name of your own instead. It
+  is kept in the address book on your node, which is not published.
 - **Rooms** can be read and joined by anyone who has the room's ID. Create one, then
   copy its ID to the people you want there.
 - **Timeline** shows text posts selected by your feed and the feeds you follow.
@@ -120,8 +119,8 @@ The same rooms and follows are available from Java, as
 
 ## Lattice Filesystem
 
-**Lattice Filesystem** opens your drives, which your [P2P node](#p2p-node) keeps. They are
-private to you: other nodes cannot see them. It is experimental.
+**Lattice Filesystem** opens your drives, which your [P2P node](#p2p-node) keeps and does
+not publish. It is experimental.
 
 - **Owner:** each drive belongs to one of your keys. Pick the key to see its drives and
   change them, or use **New Key** to create one. If the key is locked, you can look at its

@@ -22,7 +22,6 @@ import convex.core.store.MemoryStore;
 import convex.lattice.LatticeHost;
 import convex.lattice.LocalLattice;
 import convex.lattice.cursor.AForkableCursor;
-import convex.node.NodeConfig;
 
 /** Services keep private records of their own beside the node's, on the same terms. */
 public class LocalRecordTest {
@@ -121,27 +120,6 @@ public class LocalRecordTest {
 		var otherHost=LatticeHost.create();
 		alice(otherHost).merge(root);
 		assertNull(slot(otherHost));
-	}
-
-	/** Another node can ask for anything in the store it is served from, by hash. */
-	@Test void aRecordIsNotInTheStoreOtherNodesAreServedFrom() throws Exception {
-		try (var service=P2PService.open(new MemoryStore(),NodeConfig.port(-1),ALICE)) {
-			var node=service.node();
-			var host=node.getNodeServer().getHost();
-			AString note=Strings.create("a note ".repeat(100));
-			var notes=node.getApplication().addLocal(NOTES);
-			text(notes).set(note);
-			notes.sync();
-			node.createRoom(BOB,"Gardening");
-			node.propagationGroup().processSnapshot(host.value());
-
-			var served=node.propagationGroup().getStore();
-			assertNotNull(served.refForHash(node.getApplication().project(host.value()).getHash()));
-			for (ACell kept:new ACell[] {note,host.value()}) {
-				assertNotNull(host.store().refForHash(kept.getHash()));
-				assertNull(served.refForHash(kept.getHash()));
-			}
-		}
 	}
 
 	@Test void servicesSyncingAtOnceKeepEachOthersRecords() {

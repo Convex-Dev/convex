@@ -1111,15 +1111,15 @@ explicitly synced.
 | Standalone multi-drive management | ✅ Working in process (GUI + WebDAV) |
 | Cursor-backed drive registry | ✅ Atomic create/rename/delete with explicit sync |
 | Hosted DLFS components | ✅ Generic root parent, arbitrary region path, owner drive maps, temporary forks |
-| DLFSBrowser on the desktop's P2P node | ✅ Private drives, not replicated |
+| DLFSBrowser on the desktop's P2P node | ✅ Shared by its windows, not published |
 | Network replication via NodeServer | ⚠️ Signed owner maps; peer selection and bootstrap orchestration remain limited |
 
 ### DLFSBrowser
 
 The DLFSBrowser shows the user's [owner-signed drives](#owner-signed-drives), which
-Convex Desktop's P2P node keeps at `[:local <node key> :drives :fs]`. That slot is private
-to the node ([Local state](../../convex-p2p/README.md#local-state)), so drives are not
-shared with other nodes. Every browser window works on the same drives. A browser can
+Convex Desktop's P2P node keeps at `[:local <node key> :drives :fs]`. The node
+does not publish that slot ([Local state](../../convex-p2p/README.md#local-state)).
+Every browser window works on the same drives. A browser can
 instead open a store file, which it saves itself. It has no key of its own.
 
 The user picks an owner from the keys in their key ring. The browser shows that

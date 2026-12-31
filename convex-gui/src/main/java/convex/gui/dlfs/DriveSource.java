@@ -74,7 +74,7 @@ record DriveSource(AForkableCursor<AHashMap<ACell,SignedData<AHashMap<AString,AV
 
 	/** Where the drives are, in words for the user. */
 	String description() {
-		return file==null?"Your P2P node, not shared with other nodes":file.getAbsolutePath();
+		return file==null?"Your P2P node, not published":file.getAbsolutePath();
 	}
 
 	@Override public void close() { release.run(); }

@@ -284,6 +284,9 @@ public class P2PNode implements Closeable {
 			return pinned;
 		});
 		this.pointOfPresence=new PointOfPresence(server,propagator,keyPair,directory,application.blocklist());
+		// The application merges incoming roots through its projection; the
+		// propagator group publishes through the same projection.
+		propagator.setPublicationFilter(application::project);
 		propagator.setApplicationMessageHandler(message -> serves(message.getConnection()) && pointOfPresence.handle(message));
 		propagator.setInboundLatticeListener(this::onAcceptedInbound);
 		this.requests=new ConnectionRequests(application.clock());
@@ -464,30 +467,7 @@ public class P2PNode implements Closeable {
 	public static P2PNode create(AStore store,NodeConfig nodeConfig,
 			LatticePropagatorConfig propagatorConfig,AKeyPair keyPair,
 			KeyedLattice root,DIDKeyAuthorizer didAuthorizer) {
-		return create(store,store,nodeConfig,propagatorConfig,keyPair,root,didAuthorizer);
-	}
-
-	/**
-	 * Creates a P2P node that serves other nodes from a store of its own. Another node
-	 * can request any cell in the serving store by hash, so with a separate one this
-	 * node's private state cannot be requested. It receives only what the node publishes
-	 * and what it acquires from others, and is filled again when the node launches, so
-	 * need not be kept.
-	 *
-	 * @param store authoritative node store
-	 * @param servingStore caller-owned store to serve other nodes from, kept open until
-	 *        the host has closed; the node store if private state may be requested
-	 * @param nodeConfig standard-listener and persistence configuration, or {@code null}
-	 * @param propagatorConfig route, queue and publication limits, or {@code null}
-	 * @param keyPair node transport and NodeInfo key, or {@code null}
-	 * @param root regions served by this node
-	 * @param didAuthorizer DID-to-signing-key authorisation policy
-	 * @return unlaunched P2P node
-	 */
-	public static P2PNode create(AStore store,AStore servingStore,NodeConfig nodeConfig,
-			LatticePropagatorConfig propagatorConfig,AKeyPair keyPair,
-			KeyedLattice root,DIDKeyAuthorizer didAuthorizer) {
-		if (store == null || servingStore == null) throw new IllegalArgumentException("Store must not be null");
+		if (store == null) throw new IllegalArgumentException("Store must not be null");
 		if (root == null) throw new IllegalArgumentException("Root lattice must not be null");
 		if (didAuthorizer == null) throw new IllegalArgumentException("DID authorizer must not be null");
 
@@ -513,9 +493,7 @@ public class P2PNode implements Closeable {
 		// The node key is the transport identity of the group created next
 		LatticeNode<Index<Keyword,ACell>> network=new LatticeNode<>(host,effectiveConfig);
 		if (keyPair!=null) network.setIdentity(DID.forKey(ownKey),keyPair);
-		// The group publishes through the projection the application merges incoming roots through
-		LatticePropagator propagator=network.createPropagator(servingStore,effectivePropagatorConfig,
-			application::project,LatticeGroupPolicy.DEFAULT);
+		LatticePropagator propagator=network.createPropagator(effectivePropagatorConfig);
 		return new P2PNode(network,application,propagator,effectiveConfig,keyPair);
 	}
 
