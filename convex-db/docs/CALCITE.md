@@ -78,6 +78,11 @@ SQL "SELECT name FROM t WHERE id = 1"
 `ConvexDriver` registers the rules through `Hook.PLANNER`. `ConvexRules` provides the query rules:
 
 - `ConvexFilterRule` — LogicalFilter → ConvexFilter
+- `ConvexSplitFilterRule` lets Calcite cost a native filter or index scan for
+  independent `AND` terms directly over a table. For example, `id = 5 AND
+  CHAR_LENGTH(label) = 3` can use the key lookup and leave the length test
+  to Calcite. An `OR` stays together. The rule skips volatile expressions,
+  windows, correlations and subqueries.
 - `ConvexProjectRule` — LogicalProject → ConvexProject
 - `ConvexSortRule` — LogicalSort → ConvexSort
 - `ConvexAggregateRule` — LogicalAggregate → ConvexAggregate
@@ -129,11 +134,15 @@ The query rules match only `ConvexTable` plans, but the removal of Calcite's rul
 - **Math**: ABS, ROUND, SQRT, POWER, EXP, SIGN
 - **String**: UPPER, LOWER, SUBSTRING, REPLACE, LIKE
 
-`ConvexExpressionEvaluator.supports` holds the exact list. The planner rules leave a filter, projection or join that uses anything else to Calcite's operators, so add a function there only when its results match Calcite's, `NULL` included. `ConvexAggregate` likewise leaves `ROLLUP`, `CUBE` and `GROUPING SETS` to Calcite.
+`ConvexExpressionEvaluator.supports` holds the exact list. Calcite evaluates unsupported filter terms, projections and joins. Add a function there only when its results match Calcite's, `NULL` included. `ConvexAggregate` likewise leaves `ROLLUP`, `CUBE` and `GROUPING SETS` to Calcite.
 
 ### PK Index Pushdown
 
-`ConvexFilter` detects `WHERE column[0] = value` patterns (including `?` params) and uses `selectByKey()` for O(log n) index lookup instead of full scan. This is signalled to the planner via `computeSelfCost()` returning O(1) cost.
+For a keyed provider with a single first-column primary key, `ConvexFilter`
+recognises an equality against a literal or parameter, including inside
+an `AND`. Calcite can cost a `ConvexIndexScan` for that probe alongside
+the full scan. Execution rechecks the native conditions on the row from
+`selectByKey()` before passing it to any remaining Calcite filter.
 
 ## File Structure
 

@@ -1,11 +1,13 @@
 package convex.db.calcite.rules;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 
 import org.apache.calcite.plan.Convention;
 import org.apache.calcite.plan.RelOptRule;
 import org.apache.calcite.plan.RelOptRuleCall;
+import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.convert.ConverterRule;
@@ -19,6 +21,9 @@ import org.apache.calcite.rel.logical.LogicalSort;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexFieldAccess;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.rex.RexOver;
+import org.apache.calcite.rex.RexUtil;
+import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.type.SqlTypeName;
 
 import convex.db.calcite.convention.ConvexConvention;
@@ -48,6 +53,34 @@ public class ConvexRules {
 
 	/** Rule to convert LogicalFilter to ConvexFilter. */
 	public static final ConvexFilterRule FILTER = ConvexFilterRule.INSTANCE;
+
+	/** Let the usual scan rules cost native conjuncts below a Calcite residual. */
+	@SuppressWarnings("deprecation")
+	private static final RelOptRule SPLIT_FILTER = new RelOptRule(
+			RelOptRule.operand(LogicalFilter.class,
+					RelOptRule.operand(ConvexTableScan.class, RelOptRule.none())), "ConvexSplitFilterRule") {
+		@Override public void onMatch(RelOptRuleCall call) {
+			LogicalFilter filter = call.rel(0);
+			var condition = filter.getCondition();
+			if (!condition.isA(SqlKind.AND) || !filter.getVariablesSet().isEmpty()) return;
+
+			var pushed = new ArrayList<RexNode>();
+			var residual = new ArrayList<RexNode>();
+			for (var term : RelOptUtil.conjunctions(condition)) {
+				(needsCalcite(term) ? residual : pushed).add(term);
+			}
+			if (pushed.isEmpty() || residual.isEmpty()) return;
+			// Keep the original input for windows, volatile calls and subqueries.
+			if (!RexUtil.isDeterministic(condition) || RexOver.containsOver(condition)
+					|| RexUtil.containsCorrelation(condition) || RexUtil.SubQueryFinder.containsSubQuery(filter)) return;
+
+			ConvexTableScan scan = call.rel(1);
+			var builder = filter.getCluster().getRexBuilder();
+			var input = new ConvexFilter(scan.getCluster(), scan.getTraitSet(), scan,
+					RexUtil.composeConjunction(builder, pushed));
+			call.transformTo(filter.copy(filter.getTraitSet(), input, RexUtil.composeConjunction(builder, residual)));
+		}
+	};
 
 	/** Offer each provider lookup alongside the existing filter and scan. */
 	@SuppressWarnings("deprecation")
@@ -168,7 +201,7 @@ public class ConvexRules {
 			indexJoin(true, false, false), indexJoin(true, true, false),
 			indexJoin(true, false, true), indexJoin(true, true, true));
 
-	private static final List<RelOptRule> RULES = Stream.concat(Stream.of(FILTER, INDEX_SCAN, PROJECT, SORT,
+	private static final List<RelOptRule> RULES = Stream.concat(Stream.of(FILTER, SPLIT_FILTER, INDEX_SCAN, PROJECT, SORT,
 			orderedScan(false, false), orderedScan(false, true), orderedScan(true, false),
 			orderedScan(true, true), AGGREGATE, JOIN, MERGE_JOIN, HASH_JOIN,
 			orderedMerge(false, false), orderedMerge(true, false), orderedMerge(false, true), orderedMerge(true, true),

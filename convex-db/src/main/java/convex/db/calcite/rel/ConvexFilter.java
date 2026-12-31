@@ -91,6 +91,10 @@ public class ConvexFilter extends Filter implements ConvexRel {
 	 */
 	private static boolean hasPrimaryKeyEquality(RexNode condition) {
 		if (!(condition instanceof RexCall call)) return false;
+		if (call.getKind() == SqlKind.AND) {
+			for (var term : call.getOperands()) if (hasPrimaryKeyEquality(term)) return true;
+			return false;
+		}
 		if (call.getKind() != SqlKind.EQUALS) return false;
 		var operands = call.getOperands();
 		if (operands.size() != 2) return false;

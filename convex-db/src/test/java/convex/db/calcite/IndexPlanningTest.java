@@ -393,6 +393,70 @@ class IndexPlanningTest {
 		}
 	}
 
+	@Test void calciteFunctionDoesNotPreventAPrimaryKeyProbe() throws Exception {
+		class Keyed implements TableView.Keyed, DatabaseView {
+			int scans, probes;
+			final AVector<ACell> row = Vectors.of(5, "red", 9);
+			@Override public String[] getTableNames() { return new String[]{"ITEMS"}; }
+			@Override public TableView getTableView(String name) { return "ITEMS".equals(name) ? this : null; }
+			@Override public Binding getBinding() { return Items.INSTANCE; }
+			@Override public long getRowCount() { return 1000; }
+			@Override public AVector<ACell> selectByKey(ACell key) {
+				probes++;
+				return row.get(0).equals(key) ? row : null;
+			}
+			@Override public void forEachRow(Consumer<AVector<ACell>> action) {
+				scans++;
+				action.accept(row);
+				action.accept(Vectors.of(6, "blue", 12));
+			}
+		}
+		var db = new Keyed();
+		try (var c = ConvexDriver.connectView("SHOP", db); var s = c.createStatement();
+				var query = c.prepareStatement("SELECT price FROM items WHERE CHAR_LENGTH(label) = ? AND id = ? AND price > 0")) {
+			prices(s.executeQuery("SELECT price FROM items WHERE id = 5 AND CHAR_LENGTH(label) = 3"), 9);
+			query.setInt(2, 5);
+			query.setInt(1, 3);
+			prices(query.executeQuery(), 9);
+			query.setInt(1, 4);
+			prices(query.executeQuery());
+			query.setNull(1, java.sql.Types.INTEGER);
+			prices(query.executeQuery());
+			assertEquals(0, db.scans);
+			assertEquals(4, db.probes);
+			prices(s.executeQuery("SELECT price FROM items WHERE id = 5 OR CHAR_LENGTH(label) = 4 ORDER BY id"), 9, 12);
+		}
+	}
+
+	@Test void calciteFiltersAnIndexedRangeBeforeLimitingThePage() throws Exception {
+		var db = new Measured();
+		for (int i = 0; i < 1000; i++) db.table.insert(Vectors.of(i, i % 2 == 0 ? "blue" : "red", i));
+		db.table.createIndex("prices", false, List.of(new BTreeTable.Order(2, false)));
+		try (var c = ConvexDriver.connectView("SHOP", db); var s = c.createStatement()) {
+			String sql = "SELECT price FROM items WHERE price >= 40 AND price < 46 "
+					+ "AND CHAR_LENGTH(label) = 3 ORDER BY price LIMIT 2";
+			prices(s.executeQuery(sql), 41, 43);
+			assertEquals(0, db.scans);
+			assertEquals(6, db.visits);
+		}
+	}
+
+	@Test void calciteResidualSurvivesSecondaryIndexWithdrawal() throws Exception {
+		var provider = new Provider();
+		try (var c = ConvexDriver.connectView("SHOP", provider);
+				var query = c.prepareStatement("SELECT price FROM items WHERE label = ? AND CHAR_LENGTH(label) = ?")) {
+			query.setString(1, "red");
+			query.setInt(2, 3);
+			prices(query.executeQuery(), 9);
+			assertEquals("label_path", provider.selected);
+			assertEquals(0, provider.scans);
+			provider.available = false;
+			query.setInt(2, 4);
+			prices(query.executeQuery());
+			assertEquals(1, provider.scans);
+		}
+	}
+
 	@Test void calciteChoosesBetweenTwoProbesAndAScan() throws Exception {
 		var provider = new Provider();
 		try (var c = ConvexDriver.connectView("SHOP", provider)) {
