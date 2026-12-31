@@ -65,7 +65,7 @@ public class MainGUI extends AbstractGUI {
 		add(new AppNodeStatus(node),"dock south");
 		
 		ActionPanel actionPanel=new ActionPanel();
-		actionPanel.setLayout(new MigLayout("center,align center,wrap 5,gap 12 8"));
+		actionPanel.setLayout(new MigLayout("center,align center,wrap 5,gap 12 8","[center,sizegroup]")); // equal columns, so rows line up whatever the labels
 		
 		JComponent wallet=createLaunchButton("Wallet",Toolkit.WALLET_ICON,this::launchWallet,"Open a Convex Wallet, connecting to any existing network");
 		actionPanel.add(wallet);
