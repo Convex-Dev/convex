@@ -452,6 +452,14 @@ public class P2PNode implements Closeable {
 	}
 
 	/**
+	 * The authoriser this node verifies signatures with: whether it accepts a key as
+	 * signing for a DID, in what it receives and from its own local users.
+	 */
+	public DIDKeyAuthorizer getDIDAuthorizer() {
+		return application.getDIDAuthorizer();
+	}
+
+	/**
 	 * Registers a local {@code did:key} social user, pulling what they have published from
 	 * connected peers, and returns the shared social component.
 	 */

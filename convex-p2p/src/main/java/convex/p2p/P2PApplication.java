@@ -80,6 +80,7 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	private final AccountKey ownKey;
 	private final BiFunction<ACell,ACell,SignedData<ACell>> signer;
 	private final Supplier<CVMLong> clock;
+	private final DIDKeyAuthorizer didAuthorizer;
 	private final ASet<Keyword> servedRegions;
 	private final NodeDirectory directory;
 	private final ContactRecords contacts;
@@ -123,6 +124,7 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		this.ownKey=ownKey;
 		this.signer=signer;
 		this.clock=java.util.Objects.requireNonNull(clock);
+		this.didAuthorizer=java.util.Objects.requireNonNull(didAuthorizer);
 		this.servedRegions=Sets.fromCollection(lattice.getKeys()).exclude(LocalLattice.KEY_LOCAL);
 		this.regions=new Regions(cursor());
 		this.directory=new NodeDirectory(this);
@@ -133,7 +135,7 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		// without that record keeps them in memory of its own
 		this.blocklist=(contacts==null)?new Blocklist(new Root<>(),clock):contacts.blocklist();
 		this.seeds=(contacts==null)?new Seeds(new Root<>(),clock):contacts.seeds();
-		this.socialPolicy=new SocialReplicationPolicy(regions,java.util.Objects.requireNonNull(didAuthorizer),clock,
+		this.socialPolicy=new SocialReplicationPolicy(regions,didAuthorizer,clock,
 			(contacts==null)?new AccessList<>(new Root<>(),clock):contacts.rooms());
 		// A node without contact records has reached no other node
 		Supplier<ToIntFunction<AccountKey>> standings=(contacts==null)
@@ -218,6 +220,9 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 
 	/** The root lattice this application was connected with, which selects the regions it merges. */
 	public KeyedLattice getLattice() { return lattice; }
+
+	/** The authoriser that decides which keys this application accepts a DID's signature from. */
+	public DIDKeyAuthorizer getDIDAuthorizer() { return didAuthorizer; }
 
 	/**
 	 * Projects a root to what this node exchanges with others: every region as

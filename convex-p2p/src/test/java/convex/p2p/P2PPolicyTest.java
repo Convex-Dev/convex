@@ -24,9 +24,11 @@ import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
+import convex.core.store.MemoryStore;
 import convex.lattice.LatticeHost;
 import convex.lattice.LocalLattice;
 import convex.lattice.generic.KeyedLattice;
+import convex.node.NodeConfig;
 import convex.social.Social;
 
 /** Policy tests need neither sockets nor temporary stores. */
@@ -184,6 +186,24 @@ public class P2PPolicyTest {
 		var before=app.value();
 		app.mergeAt(old,Social.KEY_SOCIAL,a);
 		assertSame(before,app.value());
+	}
+
+	/** Whoever asks the node which keys sign for a DID gets the answer its own writes and merges get. */
+	@Test void theNodesAuthoriserAnswersForTheSignaturesItAccepts() throws Exception {
+		AString did=Strings.create("did:convex:204");
+		DIDKeyAuthorizer authority=(owner,signer) -> did.equals(owner) && ALICE.getAccountKey().equals(signer);
+		try (var store=new MemoryStore();
+				var node=P2PNode.create(store,NodeConfig.localNetwork(),BOB,P2PLattice.NODE_ROOT,authority)) {
+			var asked=node.getDIDAuthorizer();
+			assertTrue(asked.safeAuthorises(did,ALICE.getAccountKey()));
+			node.social(did,ALICE).user(did).feed().post("Alice");
+
+			assertFalse(asked.safeAuthorises(did,BOB.getAccountKey()));
+			assertThrows(IllegalArgumentException.class,() -> node.social(did,BOB));
+			var own=DID.forKey(BOB.getAccountKey());
+			assertFalse(asked.safeAuthorises(own,BOB.getAccountKey()),"not the Convex default");
+			assertThrows(IllegalArgumentException.class,() -> node.social(BOB));
+		}
 	}
 
 	@Test void relayPreservesUnknownFieldsAndRechecksCurrentAuthority() {
