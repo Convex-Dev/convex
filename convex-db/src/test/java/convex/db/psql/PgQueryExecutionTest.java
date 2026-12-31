@@ -164,12 +164,15 @@ class PgQueryExecutionTest {
 
 	@Test void aStatementTimeoutStopsAStatement() throws Exception {
 		start(builder().statementTimeout(Duration.ofMinutes(1)));
+		// Only endless statements run here: the short timeout would apply to any other, even the one ending it
 		try (var c = connect(); var s = c.createStatement()) {
-			assertEquals("1min", show(s));
 			s.execute("SET statement_timeout = '20ms'");
 			for (String sql : new String[] {ENDLESS, "WITH RECURSIVE r(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM r) SELECT COUNT(*) FROM r"}) {
 				assertEquals("57014", assertThrows(SQLException.class, () -> s.execute(sql)).getSQLState(), sql);
 			}
+		}
+		try (var c = connect(); var s = c.createStatement()) {
+			assertEquals("1min", show(s));
 			s.execute("SET statement_timeout TO 0");
 			assertEquals("0", show(s));
 			assertEquals(1, count(c));
@@ -180,13 +183,13 @@ class PgQueryExecutionTest {
 	}
 
 	@Test void timeoutCannotCommitPartOfARecursiveInsert() throws Exception {
-		try (var c = connect(); var s = c.createStatement()) {
+		// Counts on another connection, as the short timeout applies to every statement on this one
+		try (var c = connect(); var s = c.createStatement(); var other = connect()) {
 			String insert = "INSERT INTO t WITH RECURSIVE r(n) AS "
 					+ "(VALUES (2) UNION ALL SELECT n + 1 FROM r WHERE n < 100000) SELECT n, 'generated' FROM r";
 			s.execute("SET statement_timeout = '20ms'");
 			assertEquals("57014", assertThrows(SQLException.class, () -> s.executeUpdate(insert)).getSQLState());
-			s.execute("SET statement_timeout = 0");
-			assertEquals(1, count(c));
+			assertEquals(1, count(other));
 		}
 	}
 
