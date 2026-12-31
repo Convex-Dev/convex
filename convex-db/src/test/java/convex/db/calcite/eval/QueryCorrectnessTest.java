@@ -6,8 +6,10 @@ import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import org.apache.calcite.plan.RelOptPlanner;
@@ -18,6 +20,8 @@ import convex.db.ConvexDB;
 import convex.db.calcite.ConvexColumnType;
 import convex.db.calcite.ConvexType;
 import convex.db.calcite.rules.ConvexRules;
+import convex.db.jdbc.ConvexDriver;
+import convex.db.lattice.DatabaseComponent;
 import convex.db.lattice.RowLWW;
 
 /** Exercises the same SQL values through projection, filter, grouping and Enumerable plans. */
@@ -118,6 +122,121 @@ class QueryCorrectnessTest {
 			assertEquals(List.of("[2]", "[3]"), rows(s, "SELECT id FROM t WHERE d >= DATE '2025-06-02' ORDER BY id"));
 			assertEquals(List.of("[1]", "[2]"), rows(s, "SELECT id FROM t WHERE d BETWEEN DATE '2025-06-01' AND DATE '2025-06-02' ORDER BY id"));
 		}
+	}
+
+	private interface Check { void run(Statement s) throws Exception; }
+
+	/** Runs a check on the same rows in both table formats. */
+	private static void onEachFormat(Check check) throws Exception {
+		for (boolean tree : new boolean[] {false, true}) {
+			try (Connection c = tree ? ConvexDriver.connect("functions", DatabaseComponent.create())
+						: ConvexDriver.connect(ConvexDB.create(RowLWW::merge).database("functions"));
+				 Statement s = c.createStatement()) {
+				s.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name VARCHAR, g VARCHAR, n INTEGER, d DOUBLE, flag BOOLEAN, ts TIMESTAMP, b VARBINARY)");
+				s.execute("INSERT INTO t VALUES (1, 'abc', 'x', 10, 1.55, TRUE, TIMESTAMP '2020-01-02 03:04:05', x'0102'),"
+						+ "(2, NULL, 'x', 10, 2.5, FALSE, NULL, NULL), (3, 'a+b', 'a%', 20, -1.5, NULL, NULL, x'0202'),"
+						+ "(4, '  pad ', NULL, NULL, NULL, TRUE, NULL, NULL), (5, '50%', 'y', 5, 0, TRUE, NULL, NULL),"
+						+ "(6, 'true', 'z', 7, 7, FALSE, NULL, NULL), (7, 'false', 'z', 8, 8, FALSE, NULL, NULL),"
+						+ "(8, 'a(b', 'y', 9, 1, NULL, NULL, NULL), (9, 'a\nb', 'y', -3, 1, NULL, NULL, NULL)");
+				check.run(s);
+			}
+		}
+	}
+
+	private static void checkFilter(Statement s, String predicate, Integer... ids) throws Exception {
+		var expected = Arrays.stream(ids).map(id -> "[" + id + "]").toList();
+		assertEquals(expected, rows(s, "SELECT id FROM t WHERE " + predicate + " ORDER BY id"), predicate);
+	}
+
+	@Test
+	void likeInFilters() throws Exception {
+		onEachFormat(s -> {
+			checkFilter(s, "name LIKE 'a%'", 1, 3, 8, 9);
+			checkFilter(s, "name NOT LIKE 'a%'", 4, 5, 6, 7);
+			checkFilter(s, "(name LIKE 'a%') IS NULL", 2);
+			checkFilter(s, "id < 9 AND name LIKE 'a_b'", 3, 8);
+			// Characters that mean something in a regular expression
+			checkFilter(s, "name LIKE 'a+%'", 3);
+			checkFilter(s, "name LIKE 'a(%'", 8);
+			checkFilter(s, "name LIKE '%!%' ESCAPE '!'", 5);
+			checkFilter(s, "id = 5 AND name LIKE '5%'", 5);
+		});
+	}
+
+	@Test
+	void textFunctionsInFilters() throws Exception {
+		onEachFormat(s -> {
+			checkFilter(s, "SUBSTRING(name FROM 2) = 'bc'", 1);
+			checkFilter(s, "SUBSTRING(name FROM 0 FOR 3) = 'ab'", 1);
+			checkFilter(s, "SUBSTRING(name FROM 9 FOR 2) = ''", 1, 3, 4, 5, 6, 7, 8, 9);
+			checkFilter(s, "SUBSTRING('abc' FROM n) IS NULL", 4);
+			checkFilter(s, "SUBSTRING(b FROM 2) = x'02'", 1, 3);
+			checkFilter(s, "REPLACE(name, 'a', g) = 'xbc'", 1);
+			checkFilter(s, "REPLACE(g, g, name) IS NULL", 2, 4);
+			checkFilter(s, "TRIM(name) = 'pad'", 4);
+			checkFilter(s, "name || g = 'abcx'", 1);
+			checkFilter(s, "POSITION('b' IN name) = 2", 1);
+			checkFilter(s, "CHAR_LENGTH(name) = 4", 6);
+			checkFilter(s, "INITCAP(name) = 'Abc'", 1);
+		});
+	}
+
+	@Test
+	void castsInFilters() throws Exception {
+		onEachFormat(s -> {
+			checkFilter(s, "CASE WHEN id IN (6, 7) THEN CAST(name AS BOOLEAN) END", 6);
+			checkFilter(s, "CAST(name AS VARCHAR(2)) = 'ab'", 1);
+			checkFilter(s, "CAST(name AS CHAR(5)) = 'abc  '", 1);
+			checkFilter(s, "CAST(n AS VARCHAR) = '10'", 1, 2);
+			checkFilter(s, "CAST(flag AS VARCHAR) = 'TRUE'", 1, 4, 5);
+			checkFilter(s, "CAST(ts AS VARCHAR) = '2020-01-02 03:04:05'", 1);
+			checkFilter(s, "CAST(d AS DECIMAL(5, 0)) = 2.5");
+			checkFilter(s, "CAST(n AS DECIMAL(12, 2)) = 10", 1, 2);
+		});
+	}
+
+	@Test
+	void arithmeticInFilters() throws Exception {
+		onEachFormat(s -> {
+			checkFilter(s, "n * id = 60", 3);
+			checkFilter(s, "n - id < 0", 9);
+			checkFilter(s, "(n - id) IS NULL", 4);
+			checkFilter(s, "FLOOR(d) = 1", 1, 8, 9);
+			checkFilter(s, "CEIL(d) = 2", 1);
+			checkFilter(s, "EXTRACT(YEAR FROM ts) = 2020", 1);
+			for (String division : List.of("MOD(n, id - 1)", "n / (id - 1)")) {
+				var e = assertThrows(SQLException.class, () -> rows(s, "SELECT id FROM t WHERE " + division + " = 0"), division);
+				assertEquals("22012", e.getSQLState(), division);
+			}
+		});
+	}
+
+	@Test
+	void distinctAggregates() throws Exception {
+		onEachFormat(s -> {
+			assertEquals(List.of("[35, 3, 5]"), rows(s, "SELECT SUM(DISTINCT n), COUNT(DISTINCT n), MIN(DISTINCT n) FROM t WHERE id < 6"));
+			assertEquals(List.of("[35, 56]"), rows(s, "SELECT SUM(DISTINCT n) FILTER (WHERE id < 6), SUM(DISTINCT n) FROM t"));
+			assertEquals(List.of("[a%, 20, 20]", "[x, 10, 20]", "[y, 11, 11]", "[z, 15, 15]"),
+					rows(s, "SELECT g, SUM(DISTINCT n), SUM(n) FROM t WHERE g IS NOT NULL GROUP BY g ORDER BY g"));
+			assertEquals(List.of("[7, 8]"), rows(s, "SELECT COUNT(DISTINCT g, n), COUNT(g, n) FROM t"));
+			try (ResultSet r = s.executeQuery("SELECT AVG(DISTINCT n) FROM t WHERE id < 6")) {
+				assertTrue(r.next());
+				assertEquals(35 / 3.0, r.getDouble(1), 1e-9);
+			}
+		});
+	}
+
+	@Test
+	void groupingSets() throws Exception {
+		onEachFormat(s -> {
+			String from = " FROM t WHERE id IN (1, 2, 5) GROUP BY ";
+			assertEquals(List.of("[x, 0, 20]", "[y, 0, 5]", "[null, 1, 25]"),
+					rows(s, "SELECT g, GROUPING(g), SUM(n)" + from + "ROLLUP(g) ORDER BY 2, 1"));
+			assertEquals(List.of("[null, null, 3]", "[null, 5, 1]", "[null, 10, 2]", "[x, null, 2]", "[x, 10, 2]", "[y, null, 1]", "[y, 5, 1]"),
+					rows(s, "SELECT g, n, COUNT(*)" + from + "CUBE(g, n) ORDER BY g NULLS FIRST, n NULLS FIRST"));
+			assertEquals(List.of("[null, 5, 1]", "[null, 10, 2]", "[x, null, 2]", "[y, null, 1]"),
+					rows(s, "SELECT g, n, COUNT(*)" + from + "GROUPING SETS ((g), (n)) ORDER BY g NULLS FIRST, n NULLS FIRST"));
+		});
 	}
 
 	private static List<String> rows(Statement s, String sql) throws Exception {

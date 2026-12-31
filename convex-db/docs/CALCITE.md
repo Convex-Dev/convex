@@ -125,9 +125,11 @@ The query rules match only `ConvexTable` plans, but the removal of Calcite's rul
 - **Comparison**: =, <>, <, <=, >, >=, BETWEEN, IN, IS [NOT] DISTINCT FROM
 - **Logical**: AND, OR, NOT, IS NULL, IS NOT NULL
 - **SEARCH**: Calcite's optimised range/equality operator (Sarg)
-- **CAST**, **CASE WHEN**, **COALESCE**
-- **Math**: ABS, FLOOR, CEIL, SQRT, POWER, EXP, SIGN
-- **String**: UPPER, LOWER, TRIM, LTRIM, RTRIM, SUBSTRING, LENGTH, CONCAT, POSITION, REPLACE, LIKE
+- **CASE WHEN**, **COALESCE**, and **CAST** where the value need not be rounded, shortened or padded
+- **Math**: ABS, ROUND, SQRT, POWER, EXP, SIGN
+- **String**: UPPER, LOWER, SUBSTRING, REPLACE, LIKE
+
+`ConvexExpressionEvaluator.supports` holds the exact list. The planner rules leave a filter, projection or join that uses anything else to Calcite's operators, so add a function there only when its results match Calcite's, `NULL` included. `ConvexAggregate` likewise leaves `ROLLUP`, `CUBE` and `GROUPING SETS` to Calcite.
 
 ### PK Index Pushdown
 

@@ -16,6 +16,7 @@ import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexSubQuery;
+import org.apache.calcite.runtime.SqlFunctions;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.util.Sarg;
@@ -46,6 +47,60 @@ import convex.db.calcite.ConvexColumnType;
  * CVM comparison and arithmetic operations.
  */
 public class ConvexExpressionEvaluator {
+
+	/** Functions left to this class by {@link #supports}. */
+	private static final Set<String> FUNCTIONS = Set.of("ABS", "SQRT", "EXP", "POWER", "SIGN", "ROUND",
+			"UPPER", "LOWER", "SUBSTRING", "REPLACE");
+
+	/** Calcite's own LIKE, which caches the compiled patterns. */
+	private static final SqlFunctions.LikeFunction LIKE = new SqlFunctions.LikeFunction();
+
+	/**
+	 * Whether this class evaluates a call with SQL's semantics, for operands it supports.
+	 * The planner leaves every other call to Calcite.
+	 */
+	public static boolean supports(RexCall call) {
+		// Calcite cannot run one left in a condition either: evaluateCall reports it
+		if (call instanceof RexSubQuery) return true;
+		return switch (call.getKind()) {
+			case IS_NULL, IS_NOT_NULL, CASE, COALESCE, SEARCH, IN, EQUALS, NOT_EQUALS,
+				 IS_NOT_DISTINCT_FROM, IS_DISTINCT_FROM, LESS_THAN, LESS_THAN_OR_EQUAL,
+				 GREATER_THAN, GREATER_THAN_OR_EQUAL, BETWEEN, AND, OR, NOT,
+				 IS_TRUE, IS_NOT_TRUE, IS_FALSE, IS_NOT_FALSE, LIKE -> true;
+			// Not date and interval arithmetic
+			case PLUS, MINUS, TIMES, DIVIDE, MOD, MINUS_PREFIX -> {
+				SqlTypeName type = call.getType().getSqlTypeName();
+				yield type == SqlTypeName.ANY || SqlTypeName.NUMERIC_TYPES.contains(type);
+			}
+			case CAST -> supportsCast(call.getOperands().get(0).getType(), call.getType());
+			// The text functions do not read binary strings
+			case OTHER_FUNCTION -> FUNCTIONS.contains(call.getOperator().getName()) && call.getOperands().stream()
+					.noneMatch(operand -> SqlTypeName.BINARY_TYPES.contains(operand.getType().getSqlTypeName()));
+			default -> false;
+		};
+	}
+
+	/** Casts to whole numbers and doubles, and those that need not round, shorten or pad a value. */
+	private static boolean supportsCast(RelDataType from, RelDataType to) {
+		SqlTypeName source = from.getSqlTypeName(), target = to.getSqlTypeName();
+		if (source == SqlTypeName.ANY || target == SqlTypeName.ANY) return true;
+		if (target == SqlTypeName.DECIMAL) {
+			return SqlTypeName.EXACT_TYPES.contains(source) && from.getScale() <= to.getScale()
+					&& from.getPrecision() - from.getScale() <= to.getPrecision() - to.getScale();
+		}
+		if (SqlTypeName.NUMERIC_TYPES.contains(target)) {
+			return SqlTypeName.NUMERIC_TYPES.contains(source) || SqlTypeName.CHAR_TYPES.contains(source);
+		}
+		boolean unlimited = to.getPrecision() == RelDataType.PRECISION_NOT_SPECIFIED;
+		boolean fits = unlimited || (from.getPrecision() != RelDataType.PRECISION_NOT_SPECIFIED
+				&& from.getPrecision() <= to.getPrecision());
+		return switch (target) {
+			case CHAR -> source == target && from.getPrecision() == to.getPrecision(); // otherwise padded
+			case VARCHAR -> SqlTypeName.CHAR_TYPES.contains(source) ? fits
+					: unlimited && SqlTypeName.INT_TYPES.contains(source);
+			default -> source == target && fits;
+		};
+	}
 
 	/**
 	 * Evaluates an expression against a row.
@@ -239,14 +294,14 @@ public class ConvexExpressionEvaluator {
 
 			// Arithmetic operators - use RT functions
 			case PLUS -> cellAdd(args[0], args[1]);
-			case MINUS -> RT.minus(args);
-			case TIMES -> RT.multiply(args);
+			case MINUS -> anyNull(args) ? null : RT.minus(args);
+			case TIMES -> anyNull(args) ? null : RT.multiply(args);
 			case DIVIDE -> divide(args[0], args[1], call.getType().getSqlTypeName());
 			case MOD -> cellMod(args[0], args[1]);
 			case MINUS_PREFIX -> cellNegate(args[0]);
 
 			// String operators
-			case LIKE -> cellLike(args[0], args[1]);
+			case LIKE -> cellLike(args);
 
 			// CAST - proper implementation using RT functions
 			case CAST -> evaluateCast(args[0], call.getType());
@@ -340,9 +395,7 @@ public class ConvexExpressionEvaluator {
 	/** SQL integer division truncates towards zero; DECIMAL division does not. */
 	private static ACell divide(ACell a, ACell b, SqlTypeName type) {
 		if (a == null || b == null) return null;
-		if (b instanceof ANumeric n && n.isZero()) {
-			throw new IllegalArgumentException("Division by zero", new java.sql.SQLException("Division by zero", "22012"));
-		}
+		checkDivisor(b);
 		return switch (type) {
 			case TINYINT, SMALLINT, INTEGER, BIGINT -> {
 				AInteger quotient = ((AInteger) a).quot((AInteger) b);
@@ -351,6 +404,18 @@ public class ConvexExpressionEvaluator {
 			}
 			default -> RT.divide(new ACell[] {a, b});
 		};
+	}
+
+	private static void checkDivisor(ACell b) {
+		if (b instanceof ANumeric n && n.isZero()) {
+			throw new IllegalArgumentException("Division by zero", new java.sql.SQLException("Division by zero", "22012"));
+		}
+	}
+
+	/** Whether an operand is NULL, for operators whose result is then NULL. */
+	private static boolean anyNull(ACell[] args) {
+		for (ACell arg : args) if (arg == null) return true;
+		return false;
 	}
 
 	/**
@@ -377,7 +442,7 @@ public class ConvexExpressionEvaluator {
 				if (value instanceof AString) yield value;
 				yield Strings.create(value.toString());
 			}
-			case BOOLEAN -> CVMBool.create(RT.bool(value));
+			case BOOLEAN -> CVMBool.create(value instanceof AString s ? SqlFunctions.toBoolean(s.toString()) : RT.bool(value));
 			default -> value; // Pass through
 		};
 	}
@@ -386,34 +451,22 @@ public class ConvexExpressionEvaluator {
 	 * Evaluates SQL functions using RT math functions.
 	 */
 	private static ACell evaluateFunction(RexCall call, ACell[] args) {
-		String funcName = call.getOperator().getName().toUpperCase();
+		String funcName = call.getOperator().getName();
 
 		return switch (funcName) {
 			// Math functions using RT
 			case "ABS" -> RT.abs(args[0]);
-			case "FLOOR" -> RT.floor(args[0]);
-			case "CEIL", "CEILING" -> RT.ceil(args[0]);
 			case "SQRT" -> RT.sqrt(args[0]);
 			case "EXP" -> RT.exp(args[0]);
-			case "POWER", "POW" -> RT.pow(args);
-			case "SIGN", "SIGNUM" -> RT.signum(args[0]);
+			case "POWER" -> RT.pow(args);
+			case "SIGN" -> RT.signum(args[0]);
 			case "ROUND" -> cellRound(args);
 
 			// String functions (using Java String methods since no CVM equivalents)
 			case "UPPER" -> cellUpper(args[0]);
 			case "LOWER" -> cellLower(args[0]);
-			case "TRIM" -> cellTrim(args[0]);
-			case "LTRIM" -> cellLTrim(args[0]);
-			case "RTRIM" -> cellRTrim(args[0]);
-			case "LENGTH", "CHAR_LENGTH", "CHARACTER_LENGTH" -> cellLength(args[0]);
-			case "SUBSTRING", "SUBSTR" -> cellSubstring(args);
-			case "CONCAT" -> RT.str(args);
-			case "POSITION", "LOCATE" -> cellPosition(args);
+			case "SUBSTRING" -> cellSubstring(args);
 			case "REPLACE" -> cellReplace(args);
-
-			// Aggregate-related MIN/MAX (when used as scalar)
-			case "MIN" -> RT.min(args);
-			case "MAX" -> RT.max(args);
 
 			default -> throw new UnsupportedOperationException("Function not supported: " + funcName);
 		};
@@ -445,7 +498,7 @@ public class ConvexExpressionEvaluator {
 	}
 
 	// ========== String Functions ==========
-	// Now using native AString methods for upper/lower/trim.
+	// Now using native AString methods for upper/lower.
 
 	private static ACell cellUpper(ACell a) {
 		if (a == null) return null;
@@ -461,65 +514,22 @@ public class ConvexExpressionEvaluator {
 		return s.toLowerCase();
 	}
 
-	private static ACell cellTrim(ACell a) {
-		if (a == null) return null;
-		AString s = RT.ensureString(a);
-		if (s == null) return Strings.create(a.toString().trim());
-		return s.trim();
-	}
-
-	private static ACell cellLTrim(ACell a) {
-		if (a == null) return null;
-		// AString doesn't have ltrim, use Java String
-		return Strings.create(a.toString().stripLeading());
-	}
-
-	private static ACell cellRTrim(ACell a) {
-		if (a == null) return null;
-		// AString doesn't have rtrim, use Java String
-		return Strings.create(a.toString().stripTrailing());
-	}
-
-	private static ACell cellLength(ACell a) {
-		if (a == null) return null;
-		if (a instanceof AString s) {
-			// Return character count (using Java String length, not byte count)
-			return CVMLong.create(s.toString().length());
-		}
-		return CVMLong.create(a.toString().length());
-	}
-
+	/** Positions count from 1, and those before it use up the length. */
 	private static ACell cellSubstring(ACell[] args) {
-		if (args[0] == null) return null;
+		if (anyNull(args)) return null;
 		String s = args[0].toString();
-		// SQL SUBSTRING is 1-based
-		int start = args.length > 1 && args[1] != null
-			? ((Number) RT.jvm(args[1])).intValue() - 1 : 0;
-		int length = args.length > 2 && args[2] != null
-			? ((Number) RT.jvm(args[2])).intValue() : s.length() - start;
-
-		if (start < 0) start = 0;
-		int end = Math.min(start + length, s.length());
-		if (start >= s.length()) return Strings.EMPTY;
-
-		return Strings.create(s.substring(start, end));
+		int start = intValue(args[1]);
+		return Strings.create(args.length > 2 ? SqlFunctions.substring(s, start, intValue(args[2]))
+				: SqlFunctions.substring(s, start));
 	}
 
-	private static ACell cellPosition(ACell[] args) {
-		if (args[0] == null || args[1] == null) return null;
-		String needle = args[0].toString();
-		String haystack = args[1].toString();
-		// SQL POSITION returns 1-based index, 0 if not found
-		int pos = haystack.indexOf(needle);
-		return CVMLong.create(pos >= 0 ? pos + 1 : 0);
+	private static int intValue(ACell a) {
+		return Math.clamp(((ANumeric) a).longValue(), Integer.MIN_VALUE, Integer.MAX_VALUE);
 	}
 
 	private static ACell cellReplace(ACell[] args) {
-		if (args[0] == null) return null;
-		String s = args[0].toString();
-		String from = args[1] != null ? args[1].toString() : "";
-		String to = args[2] != null ? args[2].toString() : "";
-		return Strings.create(s.replace(from, to));
+		if (anyNull(args)) return null;
+		return Strings.create(args[0].toString().replace(args[1].toString(), args[2].toString()));
 	}
 
 	// ========== Cell Operations ==========
@@ -597,6 +607,7 @@ public class ConvexExpressionEvaluator {
 	 */
 	private static ACell cellMod(ACell a, ACell b) {
 		if (a == null || b == null) return null;
+		checkDivisor(b);
 
 		// Integer mod
 		if (a instanceof AInteger ia && b instanceof AInteger ib) {
@@ -630,19 +641,12 @@ public class ConvexExpressionEvaluator {
 	}
 
 	/**
-	 * SQL LIKE pattern matching.
+	 * SQL LIKE pattern matching, with an optional ESCAPE character.
 	 */
-	private static ACell cellLike(ACell a, ACell b) {
-		if (a == null || b == null) return CVMBool.FALSE;
-		String str = a.toString();
-		String pattern = b.toString();
-		// Convert SQL LIKE pattern to regex
-		String regex = pattern
-			.replace(".", "\\.")
-			.replace("*", "\\*")
-			.replace("%", ".*")
-			.replace("_", ".");
-		return CVMBool.create(str.matches(regex));
+	private static ACell cellLike(ACell[] args) {
+		if (anyNull(args)) return null;
+		String s = args[0].toString(), pattern = args[1].toString();
+		return CVMBool.create(args.length > 2 ? LIKE.like(s, pattern, args[2].toString()) : LIKE.like(s, pattern));
 	}
 
 	// ========== Comparator Utilities ==========

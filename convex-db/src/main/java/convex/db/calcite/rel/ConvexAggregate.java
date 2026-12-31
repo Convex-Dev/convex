@@ -3,8 +3,10 @@ package convex.db.calcite.rel;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.calcite.DataContext;
 import org.apache.calcite.plan.RelOptCluster;
@@ -184,11 +186,17 @@ public class ConvexAggregate extends Aggregate implements ConvexRel {
 			rows = admitted;
 		}
 
+		// DISTINCT: one row for each combination of argument values
+		if (aggCall.isDistinct()) {
+			Set<GroupKey> seen = new HashSet<>();
+			rows = rows.stream().filter(row -> seen.add(new GroupKey(row, argList))).toList();
+		}
+
 		// Get column index (-1 for COUNT(*))
 		int colIndex = argList.isEmpty() ? -1 : argList.get(0);
 
 		return switch (kind) {
-			case COUNT -> computeCount(rows, colIndex, aggCall.isDistinct());
+			case COUNT -> computeCount(rows, argList);
 			case SUM, SUM0 -> computeSum(rows, colIndex);
 			case MIN -> computeExtremum(rows, colIndex, inputRowType, false);
 			case MAX -> computeExtremum(rows, colIndex, inputRowType, true);
@@ -215,28 +223,16 @@ public class ConvexAggregate extends Aggregate implements ConvexRel {
 	}
 
 	/**
-	 * COUNT using simple counter.
+	 * COUNT(*), or the rows in which no argument is null.
 	 */
-	private ACell computeCount(List<ACell[]> rows, int colIndex, boolean distinct) {
-		if (colIndex < 0) {
-			// COUNT(*)
-			return CVMLong.create(rows.size());
-		}
-
-		// COUNT(column) - count non-null values
-		if (distinct) {
-			// COUNT(DISTINCT column)
-			return CVMLong.create(rows.stream()
-				.map(row -> colIndex < row.length ? row[colIndex] : null)
-				.filter(v -> v != null)
-				.distinct()
-				.count());
-		}
-
-		long count = 0;
+	private ACell computeCount(List<ACell[]> rows, List<Integer> arguments) {
+		long count = rows.size();
 		for (ACell[] row : rows) {
-			if (colIndex < row.length && row[colIndex] != null) {
-				count++;
+			for (int column : arguments) {
+				if (row[column] == null) {
+					count--;
+					break;
+				}
 			}
 		}
 		return CVMLong.create(count);

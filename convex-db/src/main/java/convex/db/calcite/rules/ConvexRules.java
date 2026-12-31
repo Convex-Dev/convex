@@ -9,6 +9,7 @@ import org.apache.calcite.plan.RelOptRuleCall;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.convert.ConverterRule;
+import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.logical.LogicalAggregate;
 import org.apache.calcite.rel.logical.LogicalFilter;
 import org.apache.calcite.rel.core.JoinInfo;
@@ -21,6 +22,7 @@ import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.type.SqlTypeName;
 
 import convex.db.calcite.convention.ConvexConvention;
+import convex.db.calcite.eval.ConvexExpressionEvaluator;
 import convex.db.calcite.rel.ConvexAggregate;
 import convex.db.calcite.rel.ConvexFilter;
 import convex.db.calcite.rel.ConvexHashJoin;
@@ -178,13 +180,14 @@ public class ConvexRules {
 	}
 
 	/**
-	 * Epoch days support direct comparison. Leave calendar operations and casts to Calcite,
-	 * and values of an outer query's row, which exist only in Calcite's generated code.
+	 * Leave to Calcite the calls our evaluator does not support, and values of an outer
+	 * query's row, which exist only in Calcite's generated code. Epoch days support direct
+	 * comparison, but not calendar operations or casts.
 	 */
 	private static boolean needsCalcite(RexNode expression) {
 		if (expression instanceof RexFieldAccess) return true;
 		if (!(expression instanceof RexCall call)) return false;
-		if (call.getOperator() == convex.db.calcite.CurrentSchema.OPERATOR) return true;
+		if (!ConvexExpressionEvaluator.supports(call)) return true;
 		if (call.getType().getSqlTypeName() == SqlTypeName.DATE) return true;
 		for (RexNode operand : call.getOperands()) {
 			if (needsCalcite(operand)) return true;
@@ -302,6 +305,8 @@ public class ConvexRules {
 		@Override
 		public RelNode convert(RelNode rel) {
 			LogicalAggregate agg = (LogicalAggregate) rel;
+			// ConvexAggregate has one grouping: Calcite does ROLLUP, CUBE and GROUPING SETS
+			if (!Aggregate.isSimple(agg)) return null;
 			RelTraitSet traitSet = agg.getTraitSet().replace(ConvexConvention.INSTANCE);
 			RelNode input = convert(agg.getInput(),
 				agg.getInput().getTraitSet().replace(ConvexConvention.INSTANCE));
