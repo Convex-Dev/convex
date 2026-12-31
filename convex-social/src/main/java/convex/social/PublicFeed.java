@@ -7,7 +7,6 @@ import java.util.function.LongSupplier;
 import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
-import convex.core.cvm.Keywords;
 import convex.core.data.ABlobLike;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
@@ -15,21 +14,15 @@ import convex.core.data.AString;
 import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
-import convex.core.data.Maps;
 import convex.core.data.SignedData;
-import convex.core.data.Strings;
-import convex.core.data.prim.AInteger;
 import convex.core.lang.RT;
 import convex.core.util.Utils;
 import convex.lattice.ALatticeComponent;
 import convex.lattice.MergeConflictException;
-import convex.lattice.TimestampOrder;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.Watcher;
 import convex.lattice.cursor.AForkableCursor;
-import convex.lattice.cursor.ProjectionCursor;
 import convex.lattice.cursor.Root;
-import convex.lattice.generic.SignedLattice;
 
 /**
  * Experimental complete public selection of one DID. The outer signature
@@ -37,15 +30,11 @@ import convex.lattice.generic.SignedLattice;
  * signature. Only a newer complete declaration replaces a replica's selection.
  */
 public final class PublicFeed extends ALatticeComponent<SignedData<AHashMap<Keyword,ACell>>> {
-	private static final AString TYPE=Strings.intern("convex-social-public-feed-v1");
-	private static final Keyword TS=Keyword.intern("ts");
-	private static final Keyword EVENTS=Keyword.intern("events");
-
 	private final AString owner;
 	private final DIDKeyAuthorizer authority;
 	private final Function<AHashMap<Keyword,ACell>,SignedData<AHashMap<Keyword,ACell>>> signer;
 	private final LongSupplier clock;
-	private final SignedLattice<AHashMap<Keyword,ACell>> rule;
+	private final Declaration rule;
 	private final Selection events;
 
 	/** A new local publisher. Nothing is declared until the first publication. */
@@ -69,17 +58,13 @@ public final class PublicFeed extends ALatticeComponent<SignedData<AHashMap<Keyw
 			DIDKeyAuthorizer authority,Function<AHashMap<Keyword,ACell>,SignedData<AHashMap<Keyword,ACell>>> signer,
 			LongSupplier clock) {
 		super(cursor);
-		if (!DID.isCanonicalBase(owner)) throw new IllegalArgumentException("Invalid feed owner DID");
+		if (!Social.isOwnerDID(owner)) throw new IllegalArgumentException("Invalid feed owner DID");
 		this.owner=owner;
 		this.authority=Objects.requireNonNull(authority);
 		this.signer=signer;
 		this.clock=Objects.requireNonNull(clock);
-		var declarations=new TimestampOrder<AHashMap<Keyword,ACell>>(m -> validHeader(m)?m.get(TS):null);
-		rule=SignedLattice.create(declarations).withOwner(owner,authority::verifiesOwner);
-		var held=cursor.getOrDefault(null);
-		if (held!=null && !validHeader(held.getValue())) throw new IllegalArgumentException("Mismatched feed declaration");
-		var view=ProjectionCursor.create(cursor,PublicFeed::selection,this::publish);
-		events=new Selection(signer==null?view.readOnly():view,authority);
+		rule=new Declaration(Declaration.Kind.FEED,owner,authority);
+		events=new Selection(rule.edit(cursor,signer,clock),authority);
 	}
 
 	public AString ownerDID() { return owner; }
@@ -90,41 +75,42 @@ public final class PublicFeed extends ALatticeComponent<SignedData<AHashMap<Keyw
 	/** Publication time in epoch milliseconds, or -1 before any declaration. */
 	public long timestamp() {
 		var held=storage.getOrDefault(null);
-		return held==null?-1:time(held.getValue());
+		return held==null?-1:Declaration.time(held.getValue());
 	}
 
-	private static long time(AHashMap<?,?> header) {
-		var ts=header.get(TS);
-		return AInteger.isLong(ts)?((AInteger)ts).longValue():-1;
+	/** Author a fresh event, then include it in this owner's declaration. */
+	public Blob post(String text) { return publish(text,null,null); }
+
+	public Blob reply(String text,Blob parent,AString author) {
+		if (!SignedSocialEvent.validID(parent) || !Social.isOwnerDID(author)) throw new IllegalArgumentException("Invalid reply");
+		return publish(text,parent,author);
 	}
 
-	private boolean validHeader(AHashMap<Keyword,ACell> header) {
-		return header!=null && header.count()==4 && TYPE.equals(header.get(Keywords.TYPE))
-			&& owner.equals(header.get(Keywords.OWNER)) && time(header)>=0 && header.get(EVENTS) instanceof Index<?,?>;
+	private Blob publish(String text,Blob parent,AString author) {
+		if (signer==null) throw new IllegalStateException("No social signer");
+		AHashMap<Keyword,ACell> fields=RT.ensureHashMap(SocialEvent.post(owner,clock.getAsLong(),text));
+		fields=fields.assoc(SocialEvent.NONCE,SocialEvent.nonce());
+		if (parent!=null) fields=fields.assoc(SocialEvent.REPLY_TO,parent).assoc(SocialEvent.REPLY_DID,author);
+		if (!SocialEvent.valid(fields)) throw new IllegalArgumentException("Invalid post");
+		var signed=signer.apply(fields);
+		if (signed==null) throw new IllegalStateException("No authorised event signer");
+		if (!fields.equals(signed.getValue())) throw new IllegalArgumentException("Signer changed the requested event");
+		return events.include(signed);
 	}
 
-	private static Index<Blob,SignedData<?>> selection(SignedData<AHashMap<Keyword,ACell>> declaration) {
-		return declaration==null?null:RT.ensureIndex(declaration.getValue().get(EVENTS));
-	}
-
-	private SignedData<AHashMap<Keyword,ACell>> publish(SignedData<AHashMap<Keyword,ACell>> held,
-			Index<Blob,SignedData<?>> next) {
-		long previous=held==null?-1:time(held.getValue());
-		long ts=Math.max(clock.getAsLong(),Math.incrementExact(previous));
-		AHashMap<Keyword,ACell> header=Maps.of(Keywords.TYPE,TYPE,Keywords.OWNER,owner,TS,ts,EVENTS,next);
-		var signed=rule.sign(header,signer);
-		if (signed==null) throw new IllegalStateException("No authorised feed signer");
-		return signed;
+	public long count() { return events.count(); }
+	public AHashMap<Keyword,ACell> getPost(Blob id) {
+		var event=events.get(id);
+		return event==null?null:RT.ensureHashMap(event.getValue());
 	}
 
 	/** Install the original envelope intact. Rejecting one bad event rejects the whole declaration. */
 	@Override @SuppressWarnings("unchecked")
 	public SignedData<AHashMap<Keyword,ACell>> merge(ACell incoming) {
 		var held=storage.getOrDefault(null);
-		if (!(incoming instanceof SignedData<?> envelope) || !(envelope.getValue() instanceof AHashMap<?,?> header)
-				|| (held!=null && time(header)<=time(held.getValue()))) return held;
-		var next=(SignedData<AHashMap<Keyword,ACell>>)envelope;
-		if (!rule.checkForeign(next) || !validChanges(held,next)) return held;
+		var accepted=rule.merge(held,incoming);
+		if (accepted==held) return held;
+		var next=(SignedData<AHashMap<Keyword,ACell>>)accepted;
 		// Validated independently of the final selection. A concurrent publication
 		// can make this declaration stale while we check its incoming events.
 		return storage.updateAndGet(current -> newer(current,next));
@@ -137,7 +123,7 @@ public final class PublicFeed extends ALatticeComponent<SignedData<AHashMap<Keyw
 
 	private static SignedData<AHashMap<Keyword,ACell>> newer(SignedData<AHashMap<Keyword,ACell>> held,
 			SignedData<AHashMap<Keyword,ACell>> candidate) {
-		return held==null || (candidate!=null && time(candidate.getValue())>time(held.getValue()))?candidate:held;
+		return held==null || (candidate!=null && Declaration.time(candidate.getValue())>Declaration.time(held.getValue()))?candidate:held;
 	}
 
 	/** Concurrent complete declarations are indivisible. Only unsigned selections can combine edits. */
@@ -146,9 +132,9 @@ public final class PublicFeed extends ALatticeComponent<SignedData<AHashMap<Keyw
 		return newer(other,own);
 	}
 
-	private boolean validChanges(SignedData<AHashMap<Keyword,ACell>> held,SignedData<AHashMap<Keyword,ACell>> next) {
-		Index<ABlobLike<?>,ACell> before=held==null?Index.none():RT.ensureIndex(held.getValue().get(EVENTS));
-		Index<ABlobLike<?>,ACell> after=RT.ensureIndex(next.getValue().get(EVENTS));
+	static boolean validChanges(ACell held,ACell next,DIDKeyAuthorizer authority) {
+		Index<ABlobLike<?>,ACell> before=held==null?Index.none():RT.ensureIndex(held);
+		Index<ABlobLike<?>,ACell> after=RT.ensureIndex(next);
 		// Previously admitted branches already carry verified evidence. Removals
 		// need only the owner's signature, even after an author rotates keys.
 		try {
@@ -196,7 +182,7 @@ public final class PublicFeed extends ALatticeComponent<SignedData<AHashMap<Keyw
 
 		/** Latest entries before an exclusive key, in ascending event order. Null starts at the end. */
 		public Index<Blob,SignedData<?>> entriesBefore(Blob before,int limit) {
-			if (limit<0 || (before!=null && before.count()!=SignedSocialEvent.ID_BYTES)) {
+			if (limit<0 || (before!=null && !SignedSocialEvent.validID(before))) {
 				throw new IllegalArgumentException("Invalid feed page");
 			}
 			var all=index();

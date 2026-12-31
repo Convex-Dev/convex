@@ -16,7 +16,6 @@ import convex.core.data.AHashMap;
 import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
-import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
@@ -32,7 +31,8 @@ import convex.node.NodeConfig;
 import convex.p2p.P2PApplication;
 import convex.p2p.P2PLattice;
 import convex.p2p.P2PUser;
-import convex.social.Feed;
+import convex.social.PublicFeed;
+import convex.social.SignedSocialEvent;
 import convex.social.Social;
 
 /**
@@ -69,18 +69,18 @@ public final class SharedApplicationsExample {
 			published=Social.connect(LazyCursor.create(host.cursor(),Social.KEY_SOCIAL));
 			// The region is the host index's entry, created by its first publication. This
 			// application makes it over a fork, so its sync publishes it.
-			createRegion(Social.KEY_SOCIAL,(AForkableCursor<AHashMap<ACell,SignedData<Index<Keyword,ACell>>>> region) ->
+			createRegion(Social.KEY_SOCIAL,(AForkableCursor<AHashMap<ACell,Index<Keyword,ACell>>> region) ->
 				Social.connect(region,DIDKeyAuthorizer.CONVEX,(owner,value) -> user.signData(value),clock).fork());
 		}
 
 		/** A user's feed in the staged region; edits stay private until {@link #sync()}. */
-		public Feed feed(AKeyPair user) {
+		public PublicFeed feed(AKeyPair user) {
 			Social social=registered(Social.KEY_SOCIAL);
 			return social.user(user.getAccountKey()).feed();
 		}
 
 		/** The same user's feed as the host currently holds it. */
-		public Feed publishedFeed(AKeyPair user) {
+		public PublicFeed publishedFeed(AKeyPair user) {
 			return published.user(user.getAccountKey()).feed();
 		}
 	}
@@ -202,8 +202,11 @@ public final class SharedApplicationsExample {
 			source.publish();
 			out.println("After publish it holds: "+source.root().keySet());
 
-			Blob pending=target.social.feed(ALICE).post("Pending on the target");
+			// Keep selection edits in a local draft while receiving complete declarations.
+			var selection=target.social.feed(ALICE).events().fork();
+			Blob pending=selection.include(SignedSocialEvent.post(ALICE,200,"Pending on the target").value());
 			target.pullFrom(source);
+			selection.sync();
 			out.println("Target has Alice's post: "+(target.social.feed(ALICE).getPost(post)!=null));
 			out.println("Target's pending post is still private: "+(target.social.publishedFeed(ALICE).getPost(pending)==null));
 			out.println("Target has Bob's file: "+Files.readString(target.files.drives(BOB.getAccountKey())

@@ -43,8 +43,8 @@ public class SocialOwnershipTest {
 		for (var did:List.of(A,B)) social.user(did).feed().post("concurrent");
 		fork.sync();
 		for (var did:List.of(A,B)) {
-			assertEquals(3,social.user(did).feed().count());
-			var envelope=social.value().get(did);
+			assertEquals(2,social.user(did).feed().count());
+			var envelope=social.user(did).feed().value();
 			assertEquals(keys.get(did).getAccountKey(),envelope.getAccountKey());
 			assertTrue(envelope.checkSignature());
 		}
@@ -52,15 +52,15 @@ public class SocialOwnershipTest {
 		// Rotation changes the resolver, not the existing component tree.
 		keys.put(A,BOB);
 		aView.feed().post("rotated");
-		assertEquals(BOB.getAccountKey(),social.value().get(A).getAccountKey());
+		assertEquals(BOB.getAccountKey(),aView.feed().value().getAccountKey());
 		// A transaction view retains the same owner-aware signer and clock.
 		time.set(CVMLong.create(400));
 		social.execute(draft -> {
 			var post=draft.user(B).feed().post("transaction view");
-			assertEquals(time.get(),draft.user(B).feed().getPost(post).get(SocialPost.TIMESTAMP));
-			assertEquals(3,social.user(B).feed().count());
+			assertEquals(time.get(),draft.user(B).feed().getPost(post).get(SocialEvent.TS));
+			assertEquals(2,social.user(B).feed().count());
 		});
-		assertEquals(4,social.user(B).feed().count());
+		assertEquals(3,social.user(B).feed().count());
 		keys.remove(A);
 		var before=social.value();
 		assertThrows(IllegalStateException.class,() -> aView.feed().post("unavailable"));
@@ -77,30 +77,26 @@ public class SocialOwnershipTest {
 		relay.merge(left.value());
 		var before=relay.value();
 		relay.merge(right.value());
-		assertSame(before,relay.value());
+		assertEquals(right.value(),relay.value());
 		assertThrows(IllegalStateException.class,() -> relay.user(A).feed().post("no authority"));
 		var wrong=Social.create(authority,(owner,value) -> BOB.signData(value),() -> CVMLong.ZERO);
 		wrong.merge(before);
 		wrong.merge(right.value());
-		assertEquals(before,wrong.value());
-		assertThrows(IllegalStateException.class,() -> wrong.user(A).feed().post("wrong key"));
-		left.merge(right.value());
-		relay.mergeAt(left.value().get(A),A);
-		assertEquals(2,relay.user(A).feed().count());
-		assertSame(left.value().get(A),relay.value().get(A));
+		assertEquals(right.value(),wrong.value());
+		assertThrows(IllegalArgumentException.class,() -> wrong.user(A).feed().post("wrong key"));
+		assertSame(right.user(A).feed().value(),relay.user(A).feed().value());
 	}
 
 	@Test void failedSigningDuringReconciliationIsAtomic() {
 		var fail=new AtomicBoolean();
-		var time=new AtomicReference<>(CVMLong.create(100));
 		var social=Social.create((owner,value) -> {
 			if (fail.get()) throw new IllegalStateException("Unavailable key service");
 			return ALICE.signData(value);
-		},time::get);
-		var fork=social.fork();
-		social.user(ALICE.getAccountKey()).feed().post("live");
-		time.set(CVMLong.create(200));
-		fork.user(ALICE.getAccountKey()).feed().post("draft");
+		},() -> CVMLong.ONE);
+		var feed=social.user(ALICE.getAccountKey()).feed();
+		feed.post("live");
+		var fork=feed.events().fork();
+		fork.include(SignedSocialEvent.post(BOB,20,"draft").value());
 		var live=social.value();
 		var draft=fork.value();
 		fail.set(true);
@@ -109,6 +105,6 @@ public class SocialOwnershipTest {
 		assertSame(draft,fork.value());
 		fail.set(false);
 		fork.sync();
-		assertEquals(2,social.user(ALICE.getAccountKey()).feed().count());
+		assertEquals(2,feed.count());
 	}
 }

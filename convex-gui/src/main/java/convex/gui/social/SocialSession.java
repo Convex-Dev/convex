@@ -13,9 +13,6 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
@@ -28,6 +25,7 @@ import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
+import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBool;
@@ -44,13 +42,12 @@ import convex.node.NodeConfig;
 import convex.p2p.P2PNode;
 import convex.p2p.P2PService;
 import convex.social.Room;
+import convex.social.SignedSocialEvent;
 import convex.social.Social;
 import convex.social.SocialEvent;
 import convex.social.SocialHelpers;
-import convex.social.SocialPost;
 import convex.social.SocialUser;
 import convex.social.TimelineEntry;
-import convex.social.TimelinePosition;
 
 /**
  * One person's use of a P2P node: what they see of its public rooms and social users,
@@ -62,7 +59,6 @@ import convex.social.TimelinePosition;
  * EDT. An action shares its result with connected peers before it returns.</p>
  */
 public final class SocialSession implements AutoCloseable {
-	private static final Logger log=LoggerFactory.getLogger(SocialSession.class);
 
 	/** Default folder of the node's settings and store */
 	static final String DEFAULT_FOLDER="~/.convex/social";
@@ -77,8 +73,8 @@ public final class SocialSession implements AutoCloseable {
 	/** The name of a room or person, or nil if this node has none */
 	static final Keyword NAME=Keywords.NAME;
 	static final Keyword AUTHOR=SocialEvent.AUTHOR;
-	static final Keyword TEXT=SocialPost.TEXT;
-	static final Keyword TIMESTAMP=SocialPost.TIMESTAMP;
+	static final Keyword TEXT=SocialEvent.TEXT;
+	static final Keyword TIMESTAMP=Keywords.TIMESTAMP;
 	/** The row of the post replied to, if this node holds it */
 	static final Keyword PARENT=Keyword.intern("parent");
 	static final Keyword COUNT=Keyword.intern("count");
@@ -169,27 +165,26 @@ public final class SocialSession implements AutoCloseable {
 		Set<AString> authors=new HashSet<>(following(me));
 		authors.add(me);
 		authors.removeIf(did -> !Social.isOwnerDID(did));
-		Map<AString,Index<Blob,ACell>> feeds=new HashMap<>();
-		List<TimelineEntry> entries=new ArrayList<>();
+		Map<AString,Index<Blob,SignedData<?>>> feeds=new HashMap<>();
+		var graph=node().social().snapshot();
 		for (AString author:authors) {
-			var feed=node().social().user(author).feed();
-			if (!feed.exists()) continue;
-			feeds.put(author,feed.value());
-			try {
-				entries.addAll(SocialHelpers.buildTimeline(Map.of(author,feed.value()),(TimelinePosition)null,MAX_POSTS));
-			} catch (RuntimeException e) {
-				// A feed is its owner's alone, so a malformed one hides only itself
-				log.debug("Ignoring malformed feed of {}",author,e);
-			}
+			var events=graph.user(author).feed().events();
+			if (events.exists()) feeds.put(author,events.value());
 		}
-		entries.sort(Comparator.naturalOrder());
-		return rows(entries.subList(Math.max(0,entries.size()-MAX_POSTS),entries.size()),entry -> {
-			var parentFeed=feeds.get(RT.ensureString(entry.post().get(SocialPost.REPLY_DID)));
+		var entries=SocialHelpers.buildPostTimeline(feeds,null,MAX_POSTS);
+		// A visible repost may be the only copy we have of its author's event.
+		Map<Blob,TimelineEntry> visible=new HashMap<>();
+		for (var entry:entries) visible.put(entry.postKey(),entry);
+		return rows(entries.reversed(),entry -> {
+			var parentFeed=feeds.get(RT.ensureString(entry.post().get(SocialEvent.REPLY_DID)));
 			AHashMap<Keyword,ACell> parent=null;
-			if (parentFeed!=null && entry.post().get(SocialPost.REPLY_TO) instanceof Blob id && id.count()>=8) {
-				AHashMap<Keyword,ACell> post=RT.ensureHashMap(parentFeed.get(id));
-				if (post!=null && !SocialPost.isDeleted(post)) {
-					parent=post(id,(AString)entry.post().get(SocialPost.REPLY_DID),SocialPost.extractTimestamp(id),post.get(TEXT));
+			if (entry.post().get(SocialEvent.REPLY_TO) instanceof Blob id && SignedSocialEvent.validID(id)) {
+				var row=visible.get(id);
+				var signed=parentFeed==null?null:parentFeed.get(id);
+				if (row!=null) {
+					parent=post(id,row.author(),row.timestamp(),row.post().get(TEXT));
+				} else if (signed!=null && signed.getValue() instanceof AHashMap<?,?> post && SocialEvent.POST.equals(post.get(Keywords.TYPE))) {
+					parent=post(id,(AString)post.get(AUTHOR),RT.ensureLong(post.get(SocialEvent.TS)).longValue(),post.get(TEXT));
 				}
 			}
 			return post(entry.postKey(),entry.author(),entry.timestamp(),entry.post().get(TEXT)).assoc(PARENT,parent);
@@ -219,7 +214,6 @@ public final class SocialSession implements AutoCloseable {
 	}
 
 	private AHashMap<Keyword,ACell> post(Blob id,AString author,long timestamp,ACell content) {
-		// Feeds do not limit their posts, so show no more than a room would accept
 		AString text=RT.ensureString(content);
 		if (text!=null && text.count()>SocialEvent.MAX_TEXT_BYTES) text=text.slice(0,SocialEvent.MAX_TEXT_BYTES);
 		return Maps.of(ID,id,AUTHOR,author,NAME,person(author).get(NAME),TIMESTAMP,CVMLong.create(timestamp),
@@ -294,9 +288,6 @@ public final class SocialSession implements AutoCloseable {
 
 	void follow(AString did,boolean following) {
 		var follows=self().follows();
-		if (following && !Social.isOwnerDID(did)) {
-			throw new IllegalArgumentException("A hosted identity has no posts to follow: "+did);
-		}
 		if (following) follows.follow(did);
 		else follows.unfollow(did);
 		share();

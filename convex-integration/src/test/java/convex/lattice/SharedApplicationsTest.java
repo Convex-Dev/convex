@@ -63,7 +63,8 @@ public class SharedApplicationsTest {
 
 			// Local edits on the target, not yet published.
 			var feed=target.social.feed(ALICE);
-			Blob localPost=feed.post("Not published yet");
+			var draft=feed.events().fork();
+			Blob localPost=draft.include(convex.social.SignedSocialEvent.post(ALICE,200,"Not published yet").value());
 			var localDrive=target.files.drives(BOB.getAccountKey()).createDrive("home");
 			Files.writeString(localDrive.fileSystem().getPath("/local.txt"),"A pending local file");
 
@@ -72,6 +73,7 @@ public class SharedApplicationsTest {
 			assertNull(published.getPost(remotePost),"incoming data has not been published");
 			assertNull(published.getPost(localPost),"the pending post is not");
 			assertNotNull(feed.getPost(remotePost),"incoming data reconciles in the working region");
+			draft.sync();
 			assertTrue(Files.exists(localDrive.fileSystem().getPath("/hello.txt")),"the working drive reconciles too");
 
 			// Each owner reconciles at its own boundary. Publishing one region leaves the other alone.
@@ -86,7 +88,7 @@ public class SharedApplicationsTest {
 			assertEquals("A pending local file",Files.readString(localDrive.fileSystem().getPath("/local.txt")));
 
 			// The reconciled regions are signed by their owners, not by the host or node.
-			SignedData<?> signedSocial=RT.getIn(target.root(),Social.KEY_SOCIAL,DID.forKey(ALICE.getAccountKey()));
+			SignedData<?> signedSocial=RT.getIn(target.root(),Social.KEY_SOCIAL,DID.forKey(ALICE.getAccountKey()),convex.social.SocialLattice.KEY_FEED);
 			SignedData<?> signedFiles=RT.getIn(target.root(),Keywords.FS,BOB.getAccountKey());
 			assertTrue(signedSocial.checkSignature());
 			assertTrue(signedFiles.checkSignature());

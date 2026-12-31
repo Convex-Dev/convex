@@ -31,7 +31,6 @@ import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
-import convex.core.data.SignedData;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
@@ -44,8 +43,6 @@ import convex.node.LatticePropagator;
 import convex.node.LatticePropagatorConfig;
 import convex.node.NodeConfig;
 import convex.social.Social;
-import convex.social.SocialLattice;
-import convex.social.SocialPost;
 import convex.social.SocialUser;
 
 /**
@@ -255,14 +252,10 @@ public class P2PSocialSyncTest {
 		// completes: the application takes nothing from it, and that is not an
 		// error the transport reports.
 		AKeyPair attackerKey=AKeyPair.generate();
-		Blob forgedPost=SocialPost.createKey(Long.MAX_VALUE-1);
-		Index<Blob,ACell> forgedFeed=Index.<Blob,ACell>none().assoc(forgedPost,
-			SocialPost.createPost("forged",Long.MAX_VALUE-1));
-		Index<Keyword,ACell> forgedState=Index.<Keyword,ACell>none().assoc(
-			SocialLattice.KEY_FEED,forgedFeed);
-		SignedData<Index<Keyword,ACell>> forgedSigned=attackerKey.signData(forgedState);
-		AHashMap<ACell,SignedData<Index<Keyword,ACell>>> forgedOwners=Maps.of(
-			aliceDid,forgedSigned);
+		var forged=Social.create((owner,key) -> true,(owner,value) -> attackerKey.signData(value),
+			() -> convex.core.data.prim.CVMLong.create(0xffffffffffffL));
+		var forgedPost=forged.user(aliceDid).feed().post("forged");
+		var forgedOwners=forged.value();
 		Message forgedUpdate=Message.create(MessageType.LATTICE_VALUE,Vectors.create(
 			MessageTag.LATTICE_VALUE,null,Vectors.of(Social.KEY_SOCIAL),forgedOwners));
 		try (Convex attacker=Convex.connect(aliceNode.getHostAddress(),

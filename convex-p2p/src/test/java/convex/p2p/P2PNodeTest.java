@@ -268,7 +268,7 @@ public class P2PNodeTest {
 		for (var user:List.of(alice,bob)) {
 			var did=DID.forKey(user.getAccountKey());
 			social.user(did).feed().post("hello");
-			var signed=social.value().get(did);
+			var signed=social.user(did).feed().value();
 			assertEquals(user.getAccountKey(),signed.getAccountKey());
 			assertTrue(signed.checkSignature());
 			assertNull(node.p2p(user.getAccountKey()).getIdentity());
@@ -276,7 +276,9 @@ public class P2PNodeTest {
 		// Neither local signer may edit a third owner's retained data.
 		var third=AKeyPair.generate();
 		var did=DID.forKey(third.getAccountKey());
-		var retained=third.signData(Index.<Keyword,ACell>none());
+		var publisher=Social.create(third);
+		publisher.user(did).profile().setName("Retained");
+		var retained=publisher.value().get(did);
 		node.pinSocial(did);
 		node.getApplication().mergeAt(retained,Social.KEY_SOCIAL,did);
 		assertEquals(retained,social.value().get(did));

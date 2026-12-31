@@ -20,7 +20,6 @@ import convex.core.data.Blob;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
-import convex.core.data.SignedData;
 import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
@@ -67,7 +66,7 @@ final class SocialReplicationPolicy {
 		Regions apps=regions.create(Keywords.APP,(AForkableCursor<Index<Keyword,ACell>> region) -> new Regions(region));
 		rooms=apps.create(PublicRooms.KEY,(AForkableCursor<Index<Blob,AHashMap<Keyword,ACell>>> region) ->
 			new PublicRooms(region,authorizer,clock));
-		social=regions.create(Social.KEY_SOCIAL,(AForkableCursor<AHashMap<ACell,SignedData<Index<Keyword,ACell>>>> region) ->
+		social=regions.create(Social.KEY_SOCIAL,(AForkableCursor<AHashMap<ACell,Index<Keyword,ACell>>> region) ->
 			Social.connect(region,authorizer,
 				(owner,value) -> {
 					AKeyPair key=localSigners.get(owner);
@@ -130,7 +129,6 @@ final class SocialReplicationPolicy {
 			if (room==null) continue;
 			for (Room.Post post:room.history(null,RECENT_POSTS)) desired.add(post.actor());
 		}
-		// Hosted identities can post and be followed, but have no social slot of their own
 		desired.removeIf(did -> !Social.isOwnerDID(did));
 		return Set.copyOf(desired);
 	}
@@ -178,8 +176,8 @@ final class SocialReplicationPolicy {
 		AHashMap<ACell,ACell> owners=(AHashMap<ACell,ACell>)raw;
 		AHashMap<ACell,ACell> filtered=Maps.empty();
 		for (AString did:desired) {
-			ACell slot=owners.get(did);
-			if (slot!=null && validOwnerSlot(did,slot)) {
+			ACell slot=social.getLattice().project(did,owners.get(did));
+			if (slot!=null) {
 				filtered=filtered.assoc(did,slot);
 			}
 		}
@@ -187,17 +185,9 @@ final class SocialReplicationPolicy {
 		return filtered;
 	}
 
-	private boolean validOwnerSlot(AString did,ACell value) {
-		if (!(value instanceof SignedData<?> signed) || !signed.checkSignature()) return false;
-		// Relaying an owner's envelope does not require understanding all its fields.
-		if (!(signed.getValue() instanceof Index<?,?>)) return false;
-		AccountKey signer=signed.getAccountKey();
-		return authorizer.safeAuthorises(did,signer);
-	}
-
 	private static void requireDID(AString did) {
 		if (!Social.isOwnerDID(did)) {
-			throw new IllegalArgumentException("Unsupported social aggregate owner DID");
+			throw new IllegalArgumentException("Unsupported social owner DID");
 		}
 	}
 }

@@ -10,7 +10,6 @@ import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
 import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
-import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.Strings;
@@ -45,11 +44,11 @@ class ProfileTest {
 		var bio=Keyword.intern("bio");
 		var user=social.user(alice.getAccountKey());
 		var post=user.feed().post("hello");
-		social.merge(Maps.of(DID.forKey(alice.getAccountKey()),alice.signData(Index.<Keyword,ACell>of(
-			SocialLattice.KEY_PROFILE,Maps.of(bio,Strings.create("Gardener"),Keywords.TIMESTAMP,1)))));
+		user.profile().put(bio,Strings.create("Gardener"));
 		user.profile().setName("Alice");
 		assertEquals(Strings.create("Gardener"),user.profile().value().get(bio));
-		assertEquals(CVMLong.create(10),user.profile().value().get(Keywords.TIMESTAMP));
+		var header=(convex.core.data.SignedData<?>)user.value().get(SocialLattice.KEY_PROFILE);
+		assertEquals(CVMLong.create(11),convex.core.lang.RT.getIn(header.getValue(),SocialEvent.TS));
 		assertNotNull(user.feed().getPost(post));
 	}
 
@@ -65,8 +64,10 @@ class ProfileTest {
 		for (ACell profile:new ACell[] {CVMLong.ONE,Maps.empty(),Maps.of(Keywords.NAME,CVMLong.ONE),
 				Maps.of(Keywords.NAME,Strings.create(longest+"n"))}) {
 			var remote=author();
-			remote.merge(Maps.of(DID.forKey(alice.getAccountKey()),alice.signData(
-				Index.<Keyword,ACell>of(SocialLattice.KEY_PROFILE,profile))));
+			var header=((convex.core.data.SignedData<?>)user.value().get(SocialLattice.KEY_PROFILE)).getValue();
+			var fields=convex.core.lang.RT.ensureHashMap(header);
+			remote.mergeAt(alice.signData(fields.assoc(SocialLattice.KEY_PROFILE,profile)),
+				DID.forKey(alice.getAccountKey()),SocialLattice.KEY_PROFILE);
 			assertNull(remote.user(alice.getAccountKey()).profile().name());
 		}
 	}

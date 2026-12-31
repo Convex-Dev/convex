@@ -1,5 +1,6 @@
 package convex.social;
 
+import java.security.SecureRandom;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -10,6 +11,7 @@ import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
+import convex.core.data.Blob;
 import convex.core.data.Keyword;
 import convex.core.data.Maps;
 import convex.core.data.SignedData;
@@ -39,7 +41,14 @@ public final class SocialEvent extends MapComponent<ACell,ACell>
 	public static final Keyword TS=Keyword.intern("ts");
 	public static final Keyword REPOST=Keyword.intern("repost");
 	public static final Keyword POST=Keyword.intern("post");
-	public static final Keyword TEXT=SocialPost.TEXT;
+	public static final Keyword TEXT=Keyword.intern("text");
+	public static final Keyword REPLY_TO=Keyword.intern("reply-to");
+	public static final Keyword REPLY_DID=Keyword.intern("reply-did");
+	public static final Keyword NONCE=Keyword.intern("nonce");
+	static final int NONCE_BYTES=16;
+	private static final SecureRandom RANDOM=new SecureRandom();
+
+	static Blob nonce() { return Blob.createRandom(RANDOM,NONCE_BYTES); }
 
 	public SocialEvent(AForkableCursor<AHashMap<ACell,ACell>> cursor) {
 		super(cursor);

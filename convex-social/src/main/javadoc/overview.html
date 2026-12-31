@@ -9,15 +9,14 @@
 <h1>Convex Social</h1>
 
 <p>Social networking primitives built on Convex lattice data structures —
-users, posts, feeds, follows, and timelines with convergent merge semantics
-so replicas reconcile deterministically.</p>
+profiles, signed events, feeds, follows, rooms and timelines for people and agents.</p>
 
 <h2>Key Types</h2>
 
 <ul>
   <li><code>convex.social.SocialUser</code> — user identity</li>
-  <li><code>convex.social.SocialPost</code> — a single post</li>
-  <li><code>convex.social.Feed</code>, <code>Follows</code>,
+  <li><code>convex.social.SignedSocialEvent</code> — one signed event</li>
+  <li><code>convex.social.PublicFeed</code>, <code>Follows</code>,
       <code>TimelineEntry</code> — aggregation primitives</li>
   <li><code>convex.social.SocialLattice</code> — top-level lattice composition</li>
 </ul>

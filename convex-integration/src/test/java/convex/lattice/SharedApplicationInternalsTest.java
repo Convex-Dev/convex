@@ -67,7 +67,7 @@ import convex.p2p.P2PRegion;
 import convex.p2p.P2PUser;
 import convex.social.Social;
 import convex.social.SocialLattice;
-import convex.social.SocialPost;
+import convex.social.SocialEvent;
 import convex.social.SocialUser;
 
 /**
@@ -138,7 +138,6 @@ public class SharedApplicationInternalsTest {
 	/** Applications choose working-state policy; ordinary domain views need no fork. */
 	private static final class WorkingApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		CVMLong timestamp=CVMLong.create(100);
-		final SignedComponent<Index<Keyword,ACell>> socialState;
 		final SignedComponent<AHashMap<AString,AVector<ACell>>> fileState;
 		final SignedComponent<ACell> nodeState;
 		final SocialUser social;
@@ -149,16 +148,14 @@ public class SharedApplicationInternalsTest {
 			super(host.cursor().fork());
 			if (socialApp) {
 				var policy=context(SOCIAL_KEY,signing);
-				socialState=owned(host,policy,SocialLattice.INSTANCE::merge,Social.KEY_SOCIAL,DID.forKey(SOCIAL_KEY.getAccountKey()));
-				social=Social.connect(new IndexComponent<>(cursor()).entry(Social.KEY_SOCIAL),convex.auth.did.DIDKeyAuthorizer.CONVEX,
-					(owner,value) -> policy.signAs(owner,value),() -> timestamp).user(SOCIAL_KEY.getAccountKey()).rebind(socialState.cursor());
+				social=Social.connect(hostEntry(host.cursor(),Social.KEY_SOCIAL),convex.auth.did.DIDKeyAuthorizer.CONVEX,
+					(owner,value) -> policy.signAs(owner,value),() -> timestamp).user(SOCIAL_KEY.getAccountKey()).fork();
 				files=null;
 				fileState=null;
 			} else {
 				fileState=owned(host,context(FILES_KEY,signing),null,Keywords.FS,FILES_KEY.getAccountKey());
 				files=convex.dlfs.DLFSDrives.wrap(fileState.cursor(),() -> CVMLong.create(100));
 				social=null;
-				socialState=null;
 			}
 			AccountKey nodeOwner=(socialApp?COMMON_KEY:FILES_KEY).getAccountKey();
 			nodeState=owned(host,context(socialApp?SOCIAL_KEY:FILES_KEY,signing),null,Keywords.P2P,Keywords.NODES,nodeOwner);
@@ -195,14 +192,14 @@ public class SharedApplicationInternalsTest {
 		}
 
 		@Override protected void syncChildren() {
-			if (socialState!=null) socialState.sync();
+			if (social!=null) social.sync();
 			if (fileState!=null) fileState.sync();
 			nodeState.sync();
 		}
 	}
 
 	@Test
-	public void testIndependentSocialApplicationsPublishBothOwnersPosts() {
+	public void testIndependentSocialApplicationsSelectLatestCompleteFeed() {
 		var host=LatticeHost.create(HOST_ROOT.zero(),new MemoryStore());
 		AtomicInteger signatures=new AtomicInteger();
 		var first=new WorkingApplication(host,true,signatures::incrementAndGet);
@@ -216,10 +213,10 @@ public class SharedApplicationInternalsTest {
 		first.sync();
 		second.sync();
 		var published=Social.connect(hostEntry(host.cursor(),Social.KEY_SOCIAL)).user(SOCIAL_KEY.getAccountKey()).feed();
-		assertNotNull(published.getPost(a));
+		assertNull(published.getPost(a),"A second declaration can omit the first post");
 		assertNotNull(published.getPost(b));
-		assertEquals(2,published.count());
-		assertEquals(2,signatures.get(),"The first envelope, then one combined signature");
+		assertEquals(1,published.count());
+		assertEquals(4,signatures.get(),"Two signed events and two feed declarations");
 	}
 
 	@Test
@@ -239,12 +236,12 @@ public class SharedApplicationInternalsTest {
 		socialApp.node.setNodeInfo(info);
 		filesApp.node.setNodeInfo(info);
 		assertEquals(HOST_ROOT.zero(),host.cursor().get());
-		assertNotNull(socialApp.social.rebind(socialApp.socialState.cursor()).feed().getPost(post),
-			"Lightweight views share the owner's unsigned working state");
-		assertEquals(0,signatures.get(),"Domain edits must not sign before application sync");
+		assertNotNull(socialApp.social.snapshot().feed().getPost(post),
+			"Lightweight views share the owner's staged declarations");
+		assertEquals(3,signatures.get(),"A signed event, feed and following declaration");
 		assertEquals(HOST_ROOT.zero(),socialApp.cursor().get());
 		socialApp.sync();
-		assertEquals(2,signatures.get(),"One signature per changed owner subtree");
+		assertEquals(4,signatures.get(),"Only the P2P record still needs signing");
 		assertNull(host.cursor().get().get(Keywords.FS));
 		filesApp.sync();
 		assertNotNull(Social.connect(hostEntry(host.cursor(),Social.KEY_SOCIAL)).user(SOCIAL_KEY.getAccountKey()).feed().getPost(post));
@@ -253,10 +250,10 @@ public class SharedApplicationInternalsTest {
 		var published=new P2PRegion(hostEntry(host.cursor(),Keywords.P2P));
 		assertEquals(info,published.node(COMMON_KEY.getAccountKey(),null).getNodeInfo());
 		assertEquals(info,published.node(FILES_KEY.getAccountKey(),null).getNodeInfo());
-		assertEquals(4,signatures.get(),"Root publication needs no additional signatures");
+		assertEquals(6,signatures.get(),"Root publication needs no additional signatures");
 		socialApp.sync();
 		filesApp.sync();
-		assertEquals(4,signatures.get(),"Unchanged checkpoints do not sign");
+		assertEquals(6,signatures.get(),"Unchanged checkpoints do not sign");
 		assertNull(store.getRootData());
 		host.sync();
 		assertEquals(host.cursor().get(),store.getRootData());
@@ -498,14 +495,14 @@ public class SharedApplicationInternalsTest {
 				assertTrue(signatures.get()>=2,"The post must retry and sign the feed containing the concurrent post");
 				assertNotEquals(first,second);
 				assertEquals(2,otherFeed.count());
-				assertEquals(Strings.create("First post, delayed before installation"),otherFeed.getPost(first).get(SocialPost.TEXT));
-				assertEquals(Strings.create("Second post, installed first"),otherFeed.getPost(second).get(SocialPost.TEXT));
+				assertEquals(Strings.create("First post, delayed before installation"),otherFeed.getPost(first).get(SocialEvent.TEXT));
+				assertEquals(Strings.create("Second post, installed first"),otherFeed.getPost(second).get(SocialEvent.TEXT));
 			}
 			assertNotNull(observer.p2p(COMMON_KEY.getAccountKey()).node().getNodeInfo());
 			assertEquals("complete file",Files.readString(drive.fileSystem().getPath("/atomic.txt")));
 			assertEquals("concurrent file",Files.readString(drive.fileSystem().getPath("/sibling.txt")));
-			assertSigned(f,SOCIAL_KEY.getAccountKey(),f.social.social.user(SOCIAL_KEY.getAccountKey()).cursor().get(),
-				Social.KEY_SOCIAL,DID.forKey(SOCIAL_KEY.getAccountKey()));
+			assertSigned(f,SOCIAL_KEY.getAccountKey(),f.social.social.user(SOCIAL_KEY.getAccountKey()).feed().value().getValue(),
+				Social.KEY_SOCIAL,DID.forKey(SOCIAL_KEY.getAccountKey()),SocialLattice.KEY_FEED);
 			assertSigned(f,FILES_KEY.getAccountKey(),f.files.drives(FILES_KEY.getAccountKey()).cursor().get(),
 				Keywords.FS,FILES_KEY.getAccountKey());
 			f.files.sync();
@@ -595,7 +592,7 @@ public class SharedApplicationInternalsTest {
 			var user=f.social.social.user(SOCIAL_KEY.getAccountKey());
 			var batch=user.fork();
 			var before=f.node.getCursor().get();
-			Blob post=batch.feed().post("Post and follow in one signed update");
+			Blob post=batch.feed().post("Post and follow in one transaction");
 			batch.follows().follow(FILES_KEY.getAccountKey());
 			assertSame(before,f.node.getCursor().get());
 			assertNull(user.feed().getPost(post));
@@ -608,8 +605,8 @@ public class SharedApplicationInternalsTest {
 			assertNotNull(user.feed().getPost(post));
 			assertTrue(user.follows().isFollowing(FILES_KEY.getAccountKey()));
 			assertSame(filesBefore,f.node.getCursor().get().get(Keywords.FS));
-			assertSigned(f,SOCIAL_KEY.getAccountKey(),user.cursor().get(),
-				Social.KEY_SOCIAL,DID.forKey(SOCIAL_KEY.getAccountKey()));
+			assertSigned(f,SOCIAL_KEY.getAccountKey(),user.feed().value().getValue(),
+				Social.KEY_SOCIAL,DID.forKey(SOCIAL_KEY.getAccountKey()),SocialLattice.KEY_FEED);
 
 			var beforeAbandon=f.node.getCursor().get();
 			try (DLFSDrive abandoned=drive.fork()) {

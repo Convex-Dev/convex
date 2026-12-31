@@ -148,13 +148,15 @@ public class P2PPolicyTest {
 		assertTrue(DIDKeyAuthorizer.CONVEX.safeAuthorises(agent,ALICE.getAccountKey()));
 		var social=app.social(direct,ALICE);
 		social.user(direct).feed().post("owner");
-		assertThrows(IllegalArgumentException.class,() -> app.social(agent,ALICE));
-		assertThrows(IllegalArgumentException.class,() -> app.pinSocial(agent));
-		assertThrows(IllegalArgumentException.class,() -> social.user(agent));
+		assertSame(social,app.social(agent,ALICE));
+		app.pinSocial(agent);
 		var signed=social.value().get(direct);
 		social.merge(social.value().assoc(agent,signed));
 		assertFalse(social.value().containsKey(agent));
 		assertSame(signed,social.value().get(direct));
+		social.user(agent).profile().setName("Scout");
+		assertEquals(Strings.create("Scout"),social.user(agent).profile().name());
+		assertNull(social.user(direct).profile().name());
 	}
 
 	@Test void registeredDIDsShareAnOwnerAwareSocialViewAndOneVerifier() {
@@ -172,13 +174,13 @@ public class P2PPolicyTest {
 		var aView=social.user(a);
 		aView.feed().post("Alice");
 		social.user(b).feed().post("Bob");
-		assertEquals(ALICE.getAccountKey(),social.value().get(a).getAccountKey());
-		assertEquals(BOB.getAccountKey(),social.value().get(b).getAccountKey());
+		assertEquals(ALICE.getAccountKey(),social.user(a).feed().value().getAccountKey());
+		assertEquals(BOB.getAccountKey(),social.user(b).feed().value().getAccountKey());
 		var old=social.value().get(a);
 		keys.put(a,BOB);
 		app.social(a,BOB);
 		aView.feed().post("rotated");
-		assertEquals(BOB.getAccountKey(),social.value().get(a).getAccountKey());
+		assertEquals(BOB.getAccountKey(),social.user(a).feed().value().getAccountKey());
 		var before=app.value();
 		app.mergeAt(old,Social.KEY_SOCIAL,a);
 		assertSame(before,app.value());
@@ -192,10 +194,11 @@ public class P2PPolicyTest {
 		var app=host.addApplication(P2PApplication.connect(P2PLattice.NODE_ROOT,host,null,null,
 			() -> CVMLong.ZERO,authority));
 		app.pinSocial(did);
-		var value=convex.core.data.Index.of(convex.core.data.Keyword.intern("future-field"),CVMLong.ONE);
-		var signed=ALICE.signData(value);
+		var publisher=Social.create(authority,(owner,value) -> ALICE.signData(value),() -> CVMLong.ONE);
+		publisher.user(did).profile().put(convex.core.data.Keyword.intern("future-field"),CVMLong.ONE);
+		var signed=publisher.value().get(did);
 		app.mergeAt(signed,Social.KEY_SOCIAL,did);
-		assertSame(signed,RT.getIn(app.value(),Social.KEY_SOCIAL,did));
+		assertEquals(signed,RT.getIn(app.value(),Social.KEY_SOCIAL,did));
 		var root=app.value();
 		assertEquals(Maps.of(did,signed),app.policy().projectRoot(root).get(Social.KEY_SOCIAL));
 		key.set(BOB.getAccountKey());

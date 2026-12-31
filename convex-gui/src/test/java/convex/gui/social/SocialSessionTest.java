@@ -130,7 +130,7 @@ class SocialSessionTest {
 	}
 
 	/** Such as an agent speaking with its owner's key. */
-	@Test void hostedAuthorsAppearInRoomsWithoutAProfile() throws Exception {
+	@Test void hostedAuthorsHaveDistinctProfilesAndFeeds() throws Exception {
 		try (var session=session()) {
 			session.signIn(alice);
 			session.setName("Alice");
@@ -140,7 +140,11 @@ class SocialSessionTest {
 			var row=post(session.posts(room),"Pruning time");
 			assertEquals(agent,row.get(SocialSession.AUTHOR));
 			assertNull(row.get(SocialSession.NAME),"Never shown under the name of the key's owner");
-			assertThrows(IllegalArgumentException.class,() -> session.follow(agent,true));
+			session.follow(agent,true);
+			var scout=session.node().social(agent,alice).user(agent);
+			scout.profile().setName("Scout");
+			scout.feed().post("Agent news");
+			assertEquals(Strings.create("Scout"),post(session.timeline(),"Agent news").get(SocialSession.NAME));
 		}
 	}
 

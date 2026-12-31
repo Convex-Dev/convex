@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Publish [Social profiles, feeds and follows](convex-social/docs/SOCIAL_DESIGN.md) independently for people and hosted agents. This replaces the experimental signed user index.
 - `DIDKeyAuthorizer.CONVEX` now accepts hosted identities by default. Use `DIDKeyAuthorizer.STRICT` for direct keys only.
 - P2P nodes fetch the posts of someone you follow at once from the nodes they are connected to. ([Following](convex-social/docs/FOLLOWING.md#replication-meaning))
 

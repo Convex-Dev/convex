@@ -10,19 +10,21 @@ import convex.core.data.Keyword;
  * A single entry in a merged timeline view.
  *
  * @param author The canonical DID of the post author
- * @param postKey The timestamp-prefixed key in the author's feed
+ * @param owner The DID that selected this event
+ * @param postKey The event ID
  * @param timestamp The extracted timestamp (millis since epoch)
  * @param post The post content
  */
 public record TimelineEntry(
 	AString author,
+	AString owner,
 	Blob postKey,
 	long timestamp,
 	AHashMap<Keyword, ACell> post
 ) implements Comparable<TimelineEntry> {
 
 	/** Full continuation position, independent of mutable post content. */
-	public TimelinePosition position() { return new TimelinePosition(postKey,author); }
+	public TimelinePosition position() { return new TimelinePosition(postKey,owner); }
 
 	@Override
 	public int compareTo(TimelineEntry other) {

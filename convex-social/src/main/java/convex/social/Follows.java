@@ -1,119 +1,83 @@
 package convex.social;
 
+import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
-import java.util.function.Supplier;
 
 import convex.auth.did.DID;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AString;
 import convex.core.data.AccountKey;
-import convex.core.data.Keyword;
 import convex.core.data.Maps;
-import convex.core.data.prim.CVMBool;
-import convex.core.data.prim.CVMLong;
+import convex.core.lang.RT;
 import convex.lattice.MapComponent;
+import convex.lattice.MergeConflictException;
 import convex.lattice.TransactionalComponent;
 import convex.lattice.cursor.AForkableCursor;
 
-/**
- * Map component for a user's follow list.
- *
- * <p>A {@code Follows} wraps a lattice cursor at the {@code :following :follows}
- * level ({@code AHashMap<ACell, ACell>} with LWW per DID). The {@code :active}
- * flag enables follow/unfollow toggling — the latest timestamped record
- * for each target DID wins.</p>
- *
- * <pre>{@code
- * Follows follows = social.user(myDid).follows();
- * follows.follow(bobDid);
- * follows.unfollow(bobDid);
- * Set<AString> active = follows.getActive();
- * }</pre>
- */
-public class Follows extends MapComponent<ACell, ACell> implements TransactionalComponent<AHashMap<ACell, ACell>,Follows> {
-	private final Supplier<CVMLong> clock;
+/** Active public relationships. Each target maps to its owner's relationship metadata. */
+public final class Follows extends MapComponent<AString,AHashMap<ACell,ACell>>
+		implements TransactionalComponent<AHashMap<AString,AHashMap<ACell,ACell>>,Follows> {
 
-	Follows(AForkableCursor<AHashMap<ACell, ACell>> cursor, Supplier<CVMLong> clock) {
-		super(cursor);
-		this.clock=clock;
-	}
+	Follows(AForkableCursor<AHashMap<AString,AHashMap<ACell,ACell>>> cursor) { super(cursor); }
 
-	/**
-	 * Follows a user.
-	 *
-	 * @param target canonical base DID of the user to follow
-	 */
+	/** Idempotent. Following an existing target preserves its metadata. */
 	public void follow(AString target) {
 		requireDID(target);
-		writeField(target,SocialPost.ACTIVE,CVMBool.TRUE);
+		entry(target).update(existing -> existing==null?Maps.empty():existing);
 	}
 
-	/**
-	 * Unfollows a user.
-	 *
-	 * @param target canonical base DID of the user to unfollow
-	 */
 	public void unfollow(AString target) {
 		requireDID(target);
-		writeField(target,SocialPost.ACTIVE,CVMBool.FALSE);
+		remove(target);
 	}
 
-	/**
-	 * Checks if a user is actively followed.
-	 *
-	 * @param target canonical base DID to check
-	 * @return True if actively followed; false if the record is absent
-	 */
-	public boolean isFollowing(AString target) {
-		return SocialPost.isActiveFollow(getRecord(target));
-	}
+	public boolean isFollowing(AString target) { return containsKey(target); }
 
-	/**
-	 * Gets the set of actively followed DIDs.
-	 *
-	 * @return Set of canonical base DIDs, or null if the follows map is absent
-	 */
+	/** Null until the first public declaration, then the current set (possibly empty). */
 	public Set<AString> getActive() {
-		return SocialHelpers.getActiveFollows(get());
+		var follows=get();
+		if (follows==null) return null;
+		Set<AString> result=new HashSet<>();
+		follows.forEach((target,metadata) -> result.add(target));
+		return result;
 	}
 
-	/** Convenience migration overload mapping an Ed25519 key to {@code did:key}. */
+	/** Publish an empty list even when no relationship has been declared. */
+	@Override public void clear() { storage.set(Maps.empty()); }
+
 	public void follow(AccountKey target) { follow(DID.forKey(target)); }
 	public void unfollow(AccountKey target) { unfollow(DID.forKey(target)); }
 	public boolean isFollowing(AccountKey target) { return isFollowing(DID.forKey(target)); }
 
 	private static void requireDID(AString target) {
-		if (!DID.isCanonicalBase(target)) {
-			throw new IllegalArgumentException("Follow target must be a canonical base DID");
-		}
+		if (!Social.isOwnerDID(target)) throw new IllegalArgumentException("Invalid follow target");
 	}
 
-	/** Returns the stored follow record, or null if absent. Incompatible values throw. */
-	@SuppressWarnings("unchecked")
-	public AHashMap<Keyword,ACell> getRecord(AString target) {
-		return (AHashMap<Keyword,ACell>)get(target);
+	static boolean validChanges(ACell previous,ACell next) {
+		AHashMap<ACell,ACell> before=previous==null?Maps.empty():RT.ensureHashMap(previous);
+		AHashMap<ACell,ACell> after=RT.ensureHashMap(next);
+		if (after==null) return false;
+		boolean[] valid={true};
+		before.visitDifferences(after,(old,entry) -> {
+			if (entry!=null && (!(entry.getKey() instanceof AString target) || !Social.isOwnerDID(target)
+					|| !(entry.getValue() instanceof AHashMap<?,?>))) valid[0]=false;
+		});
+		return valid[0];
 	}
 
-	@SuppressWarnings("unchecked")
-	private void writeField(AString target,Keyword key,ACell value) {
-		CVMLong timestamp=clock.get();
-		entry(target).update(existing -> {
-			AHashMap<Keyword,ACell> record=(AHashMap<Keyword,ACell>)existing;
-			if (record==null) record=Maps.empty();
-			return record.assoc(key,value).assoc(SocialPost.TIMESTAMP,timestamp);
+	@Override public Follows rebind(AForkableCursor<AHashMap<AString,AHashMap<ACell,ACell>>> cursor) {
+		return new Follows(cursor);
+	}
+	@Override public Follows fork() { return rebind(storage.fork()); }
+	@Override public Follows snapshot() { return rebind(storage.snapshot()); }
+
+	@Override protected AHashMap<AString,AHashMap<ACell,ACell>> reconcile(AHashMap<AString,AHashMap<ACell,ACell>> base,
+			AHashMap<AString,AHashMap<ACell,ACell>> own,AHashMap<AString,AHashMap<ACell,ACell>> other) {
+		return reconcileEntries(base,own,other,(was,mine,theirs) -> {
+			if (!Objects.equals(mine,theirs)) throw new MergeConflictException("Conflicting relationship edits");
+			return theirs;
 		});
 	}
-
-	@Override
-	public Follows rebind(AForkableCursor<AHashMap<ACell, ACell>> cursor) {
-		return new Follows(cursor,clock);
-	}
-
-	/** Reconciles this component's draft using its domain merge rule. */
-	@Override
-	protected AHashMap<ACell, ACell> reconcile(AHashMap<ACell, ACell> own,AHashMap<ACell, ACell> other) {
-		return SocialLattice.FOLLOWS_LATTICE.merge(own,other);
-	}
-
 }

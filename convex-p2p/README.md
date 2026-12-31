@@ -120,9 +120,10 @@ application's configured signer.
 The application binds the same DID authoriser to social delivery and local social
 views. Registering multiple local DIDs returns one shared `Social` component whose
 signer looks up each DID's key. Key replacement is observed by existing views.
-Cached follow keys are metadata; they cannot bypass current authority after
-rotation or revocation. A relay accepts signed social indexes without requiring
-every field to match this client's schema.
+Each [profile, feed and following list](../convex-social/docs/SOCIAL_DESIGN.md)
+is signed independently and binds the full owner DID, including any hosted
+identity suffix. A relay can retain a subset. Relationship metadata never
+grants signing authority.
 
 P2P incoming merges use the supplied lattice's own rules. Timestamp admission
 belongs to each application or component: for example, a DLFS lattice can bind
@@ -552,7 +553,7 @@ identity region whole, the node registry by its own rule
 ([retention](../convex-peer/docs/P2P_DESIGN.md#retention)) and, from the social
 region and the public rooms, only what it wants
 ([default replication policy](../convex-social/docs/SOCIAL_DESIGN.md#default-replication-policy)).
-The same policy bounds what the node publishes. Every social slot must have a valid signature
+The same policy bounds what the node publishes. Every social declaration must have a valid signature
 from a key authorised for its DID. The node's `maxConnections` bounds inbound
 sockets, its `maxNodeRecords` the node records it keeps (default 1024), and the
 group's `maxDesiredPeers` discovered candidates. Discovery

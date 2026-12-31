@@ -45,7 +45,7 @@ class SocialReplicationPolicyTest {
 		Index<Keyword,ACell> incoming=Index.of(Social.KEY_SOCIAL,Maps.of(bobDid,envelope));
 		for (int delivery=0;delivery<2;delivery++) {
 			application.merge(incoming);
-			assertSame(envelope,local.value().get(bobDid));
+			assertSame(remote.user(bobDid).feed().value(),local.user(bobDid).feed().value());
 			// Receiving another owner's data must not re-sign or re-stamp our intent.
 			assertSame(original,local.value().get(aliceDid));
 			assertEquals(0,publications.get(),"Merge must not publish a local bookkeeping edit");
@@ -82,8 +82,7 @@ class SocialReplicationPolicyTest {
 		assertThrows(IllegalArgumentException.class,() -> target.policy().join(Blob.EMPTY));
 	}
 
-	/** The key that signs for a hosted author owns only its own social slot. */
-	@Test void hostedAuthorsHaveNoSocialSlot() {
+	@Test void hostedAuthorsHaveIndependentProfiles() {
 		var alice=AKeyPair.createSeeded(7817);
 		var aliceDid=DID.forKey(alice.getAccountKey());
 		var agent=aliceDid.append(":g:scout");
@@ -92,7 +91,7 @@ class SocialReplicationPolicyTest {
 		var room=source.rooms().create(AKeyPair.createSeeded(7818),"Gardening");
 		var post=room.post(agent,alice::signData,"Pruning time",null);
 		source.policy().join(room.roomID());
-		assertFalse(source.policy().desiredOwners().contains(agent));
+		assertTrue(source.policy().desiredOwners().contains(agent));
 
 		var target=application();
 		target.policy().join(room.roomID());
@@ -101,6 +100,10 @@ class SocialReplicationPolicyTest {
 		target.merge(renamed);
 		assertEquals(agent,target.rooms().room(room.roomID()).get(post).actor());
 		assertTrue(target.policy().social().value().isEmpty());
+		source.social(agent,alice).user(agent).profile().setName("Scout");
+		target.merge(source.value());
+		assertEquals(Strings.create("Scout"),target.social().user(agent).profile().name());
+		assertNull(target.social().user(aliceDid).profile().name());
 	}
 
 	/** One delivery can bring a room and the people in it, because the room's posts are judged first. */

@@ -9,143 +9,64 @@ provides DID-owned feeds, follows and timelines, plus independent
 direct-follow replication for public social state. Applications choose
 where to store each room and how to share it.
 
-> **Identity model:** canonical DIDs identify owners, follows, replies and timelines;
-> signing keys are authorised separately through standard Convex auth. The social value
-> remains structurally mergeable beneath its owner signature.
-> Follows use a stamped LWP collection containing a DID-keyed map of LWW records, so
-> separate devices can update different targets without losing either edit. Unfollow is
-> represented by the winning inactive record for its target.
-> `DIDKeyAuthorizer` checks `did:key` directly. For `did:convex` or `did:web`,
-> supply an authenticated view of the authorised keys. See
-> [Social Lattice Design](docs/SOCIAL_DESIGN.md).
-> A `did:key` user is stable and non-recoverable: losing its private key means creating
-> a new social user rather than replacing the key behind the existing DID.
+## Public social graph
 
-## Overview
+A DID publishes three independent declarations. Its profile describes the
+person or agent, its [following list](docs/FOLLOWING.md) maps active DIDs
+to relationship metadata, and its [feed](docs/EVENTS.md#a-complete-public-feed)
+selects signed events. Each declaration signs the complete owner DID, its
+type, publication time and contents. A relay can carry any subset.
 
-The social lattice composes standard Convex lattice primitives into a two-level
-structure:
+**Experimental format change.** The previous single signed user index is
+incompatible. Use a new social region for this version. Keep any earlier
+store separately if you need its contents. The examples below target the
+current development build of `world.convex:convex-social`.
 
-```
-SocialLattice (per-user, signed by an authorised DID key):
-  :feed      → IndexLattice<Blob, ACell>    last-writer-wins per entry
-  :profile   → LWWLattice                   display name, bio, avatar, etc.
-  :following → LWPLattice
-    :follows → MapLattice<DID, LWW record>  active intent and timestamp
-```
-
-Each user's complete data is wrapped in `SignedData` via an `OwnerLattice`. DID ownership
-retains the concrete signer in `SignedData` while resolving its authority independently
-of the durable social identifier. Authorised owner devices can merge and re-sign structural
-changes; a relay cannot forge a synthesised owner value. The base layer is intentionally
-minimal and extensible — easy to layer applications and UI on top.
-
-## Features
-
-Data getters return `null` for absence and throw on incompatible stored values.
-Empty collections are returned only when present in storage or produced by an
-explicit aggregation. Counts and predicates use zero/false for missing data.
-See [Reading domain state](docs/SOCIAL_DESIGN.md#reading-domain-state).
-
-- Owner-signed feeds — only a key authorised for the owner can post
-- Shared rooms with signed posts and replies, offline merge and local watches
-- A [private room collection](docs/ROOMS.md#managing-multiple-rooms) with independent writer, relay, sharing and metadata permissions
-- [Public rooms](docs/ROOMS.md#public-rooms) that anyone can join by ID and post to
-- Public profiles with a display name
-- Signed follow/unfollow records with per-target LWW merge
-- Timeline helper for merging selected feeds by timestamp
-- Owner-scoped pull primitives through the P2P node substrate
-- Lattice merge semantics for independently updated replicas
-- Cursor-based Java API with `fork()` / `sync()` for batched operations
-
-## Installation
-
-### Maven
-
-```xml
-<dependency>
-    <groupId>world.convex</groupId>
-    <artifactId>convex-social</artifactId>
-    <version>0.8.21</version>
-</dependency>
-```
-
-### Gradle
-
-```groovy
-implementation 'world.convex:convex-social:0.8.21'
-```
-
-## Usage
+## Try two identities on one venue
 
 ```java
-import convex.social.Social;
-import convex.social.SocialUser;
 import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
-import convex.core.data.AString;
+import convex.social.Social;
 
-AKeyPair keyPair = AKeyPair.generate();
-AString myDid = DID.forKey(keyPair.getAccountKey());
-
-// Standalone instance with its own cursor
-Social social = Social.create(keyPair);
-social.user(myDid).feed().post("Hello!");
-
-// Fork inside one owner's signing boundary, then publish one signed user value
-SocialUser work = social.user(myDid).fork();
-work.feed().post("Post 1");
-work.feed().post("Post 2");
-work.sync();
+var venue = AKeyPair.generate();
+var alice = DID.forKey(venue.getAccountKey()).append(":u:alice");
+var scout = alice.append(":g:scout");
+var social = Social.create(venue);
+social.user(alice).profile().setName("Alice");
+social.user(alice).follows().follow(scout);
+var news = social.user(scout).feed();
+var id = news.post("First observations");
+social.user(alice).feed().events().include(news.events().get(id));
+assert social.user(alice).feed().events().get(id).equals(news.events().get(id));
 ```
 
-One component can author several DIDs. Supply an owner-aware signer and a clock;
-keep key resolution separate from the rule which authorises those keys:
+Scout authored the event. Alice selected it for her feed. Each identity can
+withdraw it independently. A [room](docs/ROOMS.md) uses the same event
+IDs and adds its own admission rules.
 
-```java
-var keys = new ConcurrentHashMap<ACell, AKeyPair>();
-keys.put(aliceDid, aliceKeyPair);
-keys.put(bobDid, bobKeyPair);
+## Signing and embedding
 
-Social social = Social.create(authoriser, (did, value) -> {
-    AKeyPair key = keys.get(did);
-    return key == null ? null : key.signData(value);
-}, Utils::getCurrentTimestampCell);
+`DIDKeyAuthorizer.CONVEX` accepts direct and
+[hosted identities](https://docs.convex.world/docs/cad/did#hosted-identities-in-convex-applications).
+Use `STRICT` for direct keys alone. For other DID methods supply an authenticated
+resolver. A multi-owner application can supply a `Social.Signer` that selects
+a key by the full DID and returns null for owners it cannot serve.
 
-social.user(aliceDid).feed().post("Alice's post");
-social.user(bobDid).feed().post("Bob's post");
-```
-
-`authoriser` is a `DIDKeyAuthorizer` using an authenticated authority view.
-`DIDKeyAuthorizer.CONVEX` handles direct and hosted `did:key` identities.
-The original `:social` aggregate requires direct `did:key` owners because its
-signature omits the owner DID. [Public feeds and rooms](docs/EVENTS.md)
-sign the full subject and support hosted authors. Other DID methods
-require an explicit resolver. The signer may use a wallet, keystore or signing
-service instead of a map. Returning null means it cannot author that owner.
 Every signature must cover the requested value and pass the same DID rule as
 incoming delivery. A signing exception aborts the atomic edit or fork sync.
 
 Forks, user views and transaction views retain these functions, so existing views
 can observe key rotation through the supplied resolver. Callbacks must support
-concurrent use and retries; refresh external authority outside atomic updates.
-A null signer creates a relay, which reuses existing envelopes and keeps its own
-value when synthesis would need a new signature. No component inherits signing
+concurrent use and retries. Refresh external authority outside atomic updates.
+A null signer creates a relay. No component inherits signing
 authority or timestamps from `LatticeContext`.
 
 An application that holds a `:social` region binds it by passing the region's
 cursor to `Social.connect(cursor, authoriser, signer, clock)`. The no-policy
 `Social.connect(cursor)` overload is a relay view.
 
-### Experimental social events
-
-Try the [draft social event model](docs/EVENTS.md) shared by rooms and
-public feeds. Edit an unsigned map in a transaction, sign a snapshot and
-use its 24-byte ID as a chronological index key. Sign a
-[complete public feed](docs/EVENTS.md#a-complete-public-feed) of your own
-posts and reposts, each with its original author's signature.
-
-### Node integration
+## Node integration
 
 The public social graph uses the `:social` region, and
 [public rooms](docs/ROOMS.md#public-rooms-on-a-node) sit under `:app`. Other rooms have

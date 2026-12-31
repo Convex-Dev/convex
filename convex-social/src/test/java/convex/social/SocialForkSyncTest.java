@@ -8,103 +8,56 @@ import org.junit.jupiter.api.Test;
 
 import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
-import convex.core.data.ACell;
-import convex.core.data.AHashMap;
 import convex.core.data.AString;
-import convex.core.data.Blob;
-import convex.core.data.Index;
 import convex.core.data.Keyword;
-import convex.core.data.Maps;
 import convex.core.data.Strings;
-import convex.core.data.prim.CVMLong;
-import convex.lattice.cursor.Root;
-import convex.test.lattice.ComponentChecks;
+import convex.lattice.MergeConflictException;
 
-/** Forks of feeds and follows, where both sides changed. */
 class SocialForkSyncTest {
+	private final AKeyPair key=AKeyPair.createSeeded(298);
+	private final AString owner=DID.forKey(key.getAccountKey());
+	private final AString agent=owner.append(":g:scout");
+	private final Social social=Social.create(key);
+	private final SocialUser user=social.user(owner);
 
-	private static final AString AUTHOR=Strings.intern("did:web:alice.example");
-	private static final AString BOB=DID.forKey(AKeyPair.createSeeded(611).getAccountKey());
-	private static final AString CAROL=DID.forKey(AKeyPair.createSeeded(612).getAccountKey());
-
-	private static Feed feed(Root<Index<Blob,ACell>> root) {
-		return new Feed(root,AUTHOR,() -> CVMLong.ONE);
-	}
-
-	@Test void postsOnBothSidesOfAForkAreAllPublished() {
-		var root=new Root<Index<Blob,ACell>>(Index.none());
-		var live=feed(root);
-		var fork=live.rebind(root.fork());
-		var local=fork.post("local");
-		var remote=live.post("remote");
+	@Test void independentOwnersAndSectionsSurvivePublication() {
+		var fork=social.fork();
+		var batch=fork.user(owner).fork();
+		batch.profile().setName("Alice");
+		var id=batch.feed().post("news");
+		fork.user(owner).follows().follow(agent);
+		batch.sync();
+		assertFalse(user.exists());
+		social.user(agent).profile().setName("Scout");
 		fork.sync();
-		assertNotNull(live.getPost(local));
-		assertNotNull(live.getPost(remote));
+		assertEquals(Strings.create("Alice"),user.profile().name());
+		assertEquals(Strings.create("Scout"),social.user(agent).profile().name());
+		assertNotNull(user.feed().getPost(id));
+		assertEquals(Set.of(agent),user.follows().getActive());
 	}
 
-	private static ACell publishedPost(ACell own,ACell other) {
-		var key=SocialPost.createKey(1,1);
-		Index<Blob,ACell> base=Index.of(key,SocialPost.createPost("original",1));
-		var root=new Root<Index<Blob,ACell>>(base);
-		var forked=root.fork();
-		var fork=feed(root).rebind(forked);
-		forked.set(base.assoc(key,own));
-		root.set(base.assoc(key,other));
-		fork.sync();
-		return root.get().get(key);
+	@Test void unsignedDraftsCombineDisjointEditsBeforeSigning() {
+		user.follows().follow(owner);
+		var follows=user.follows().fork();
+		follows.follow(agent);
+		user.follows().unfollow(owner);
+		follows.sync();
+		assertEquals(Set.of(agent),user.follows().getActive());
+		user.profile().setName("Before");
+		var profile=user.profile().fork();
+		profile.put(Keyword.intern("bio"),Strings.create("Hello"));
+		user.profile().setName("After");
+		profile.sync();
+		assertEquals(Strings.create("After"),user.profile().name());
+		assertEquals(Strings.create("Hello"),user.profile().get(Keyword.intern("bio")));
 	}
 
-	@Test void aPostEditedOnBothSidesResolvesByTimestamp() {
-		ACell earlier=SocialPost.createPost("earlier",100);
-		ACell later=SocialPost.createPost("later",200);
-		assertEquals(later,publishedPost(later,earlier));
-		assertEquals(later,publishedPost(earlier,later));
-	}
-
-	@Test void followsOfDifferentPeopleAreAllPublished() {
-		var root=new Root<AHashMap<ACell,ACell>>(Maps.empty());
-		var live=new Follows(root,() -> CVMLong.ONE);
-		var fork=new Follows(root.fork(),() -> CVMLong.TWO);
-		fork.follow(BOB);
-		live.follow(CAROL);
-		fork.sync();
-		assertEquals(Set.of(BOB,CAROL),live.getActive());
-	}
-
-	@Test void aFollowChangedOnBothSidesResolvesByTimestamp() {
-		var root=new Root<AHashMap<ACell,ACell>>(Maps.empty());
-		var live=new Follows(root,() -> CVMLong.ONE);
-		var later=new Follows(root.fork(),() -> CVMLong.TWO);
-		later.follow(BOB);
-		live.unfollow(BOB);
-		later.sync();
-		assertEquals(Set.of(BOB),live.getActive(),"The fork's later follow wins");
-
-		var other=new Root<AHashMap<ACell,ACell>>(Maps.empty());
-		var laterLive=new Follows(other,() -> CVMLong.TWO);
-		var earlier=new Follows(other.fork(),() -> CVMLong.ONE);
-		earlier.follow(BOB);
-		laterLive.unfollow(BOB);
-		earlier.sync();
-		assertEquals(Set.of(),laterLive.getActive(),"The destination's later unfollow wins");
-	}
-
-	@Test void feedKeepsTheComponentReconcileRules() {
-		// Posts put under fixed keys, since a new post's key has a random salt
-		assertNull(ComponentChecks.checkConcurrentEdits(feed(new Root<>()),Index.<Blob,ACell>none(),
-			f -> f.put(SocialPost.createKey(1,1),SocialPost.createPost("one",1)),
-			f -> f.put(SocialPost.createKey(2,1),SocialPost.createPost("two",2))));
-	}
-
-	@Test void followsKeepsTheComponentReconcileRules() {
-		AHashMap<ACell,ACell> none=Maps.empty();
-		assertNull(ComponentChecks.checkConcurrentEdits(new Follows(new Root<>(),() -> CVMLong.ONE),none,
-			f -> f.follow(BOB),f -> f.follow(CAROL)));
-	}
-
-	@Test void socialUserKeepsTheComponentReconcileRules() {
-		assertNull(ComponentChecks.checkConcurrentEdits(new SocialUser(new Root<>(),AUTHOR,() -> CVMLong.ONE),Index.<Keyword,ACell>none(),
-			u -> u.feed().put(SocialPost.createKey(1,1),SocialPost.createPost("one",1)),
-			u -> u.follows().follow(BOB)));
+	@Test void divergentFieldEditsConflictWithoutPublishing() {
+		user.profile().setName("Before");
+		var profile=user.profile().fork();
+		profile.setName("Draft");
+		user.profile().setName("After");
+		assertThrows(MergeConflictException.class,profile::sync);
+		assertEquals(Strings.create("After"),user.profile().name());
 	}
 }

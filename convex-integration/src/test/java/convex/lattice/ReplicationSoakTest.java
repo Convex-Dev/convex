@@ -42,10 +42,16 @@ class ReplicationSoakTest {
 	/** The posts and the latest edit of each file a node must have, an edit being its number. */
 	private static final class Known {
 		final Set<Blob> posts=new TreeSet<>();
+		int publication=-1;
 		final TreeMap<Integer,Integer> files=new TreeMap<>();
 
 		void learn(Known other) {
-			posts.addAll(other.posts);
+			// The latest complete declaration determines membership, including omissions.
+			if (other.publication>publication) {
+				publication=other.publication;
+				posts.clear();
+				posts.addAll(other.posts);
+			}
 			other.files.forEach((file,edit) -> files.merge(file,edit,Math::max));
 		}
 
@@ -98,6 +104,7 @@ class ReplicationSoakTest {
 				int choice=random.nextInt(100);
 				if (choice<20) {
 					member.working.posts.add(member.node.social.feed(ALICE).post("post "+step));
+					member.working.publication=step;
 				} else if (choice<60) {
 					edit(member,random.nextInt(FILES),step,random);
 				} else if (choice<70) {

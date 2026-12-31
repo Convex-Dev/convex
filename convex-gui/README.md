@@ -57,7 +57,8 @@ nodes share with each other. It is experimental, and everything you do there is 
   Names are not unique, so the end of the DID is always shown beside them.
 - **Rooms** can be read and joined by anyone who has the room's ID. Create one, then
   copy its ID to the people you want there.
-- **Timeline** shows your own posts and those of the people you follow.
+- **Timeline** shows text posts selected by your feed and the feeds you follow.
+  Reposts keep their original author and time.
 - **People** lists everyone your node knows of from your rooms and follows.
 - **Network** shows your node and its connections. Connect to a node that others can
   reach and that carries your rooms, such as one run with `convex p2p start --room <id>`.
@@ -66,6 +67,11 @@ nodes share with each other. It is experimental, and everything you do there is 
 The node keeps its data in `~/.convex/social`. Its `node.json5` holds the node's own key
 and takes the same settings as [`convex p2p start`](../convex-p2p/README.md#running-a-node).
 The node only makes outbound connections unless you set a `port`.
+
+The [new Social graph](../convex-social/docs/SOCIAL_DESIGN.md) replaces the
+experimental signed user index. If you used the previous format, keep a
+backup of the old store and start with a fresh Social store. There is no
+automatic migration.
 
 The same rooms and follows are available from Java, as
 [Public rooms](../convex-social/docs/ROOMS.md#public-rooms) describes.

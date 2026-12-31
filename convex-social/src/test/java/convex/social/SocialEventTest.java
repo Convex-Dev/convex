@@ -35,7 +35,7 @@ class SocialEventTest {
 
 	private AHashMap<Keyword,ACell> fields() {
 		return Maps.of(Keywords.TYPE,SocialEvent.POST,SocialEvent.AUTHOR,DID.forKey(alice.getAccountKey()),
-			SocialEvent.TS,0x010203040506L,SocialPost.TEXT,"Hello");
+			SocialEvent.TS,0x010203040506L,SocialEvent.TEXT,"Hello");
 	}
 
 	@Test void draftTransactionsAndForksPreserveEarlierPublications() {

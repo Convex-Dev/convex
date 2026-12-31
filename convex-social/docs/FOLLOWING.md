@@ -1,64 +1,22 @@
-# Following
+# Public following lists
 
-The social follow graph stores durable user intent as DID-to-record mappings. A
-follow target is a canonical base DID, never an authentication key. This keeps the
-graph stable when a `did:web` or `did:convex` user rotates keys.
+A user's `:following` declaration signs the full owner DID, publication
+timestamp, declaration type and a `:follows` map. Each key is the canonical
+DID of an active target. The value is a public relationship metadata map,
+initially empty. A target's presence means the owner follows that target.
+It gives neither party permission to sign for the other.
 
-## Encoding
+`follow(did)` preserves metadata on an existing edge. Use
+`follows.put(did, metadata)` to set it explicitly. Only publish fields
+that everyone receiving the graph may see. `unfollow(did)` removes the
+entry. `clear()` publishes an empty map. Replaying a previous declaration
+cannot restore the edge.
 
-The following section lives at top-level key `:following`; its arbitrary child map
-is named `:follows`:
-
-```text
-:following
-  :timestamp <collection timestamp>
-  :follows
-    <target-did>
-      :active      true | false
-      :timestamp   <record timestamp>
-```
-
-## Lattice composition
-
-```text
-LWPLattice(
-  KeyedLattice(
-    :timestamp -> MaxLattice
-    :follows   -> MapLattice(LWWLattice(JSONLattice, record timestamp))))
-```
-
-The outer LWP chooses the newer following value as the preferred operand and then
-delegates to the keyed structure. It does not replace the whole set. Therefore:
-
-- edits to different target DIDs merge independently;
-- a later complete record wins when replicas edit the same target;
-- feed and profile edits do not compete with following edits;
-- missing `:following`, `:follows`, or target entries retain additive map
-  semantics.
-
-No custom follow-set lattice is needed. Generic `LWPLattice` validates and sanitises
-the foreign operand before either its null-adoption or timestamp-reordering paths,
-so malformed values cannot bypass child validation.
-
-Social guards the examined section fields before invoking this typed merge and
-retains opaque extension fields around it. Local record edits supply their own
-timestamps; the enclosing section is stamped through `StampedCursor`. Incoming
-values are never stamped with the receiver's clock.
-
-Exact timestamp ties retain the receiver's current value as specified by CAD024.
-Writers obtain timestamps from the component's `Supplier<CVMLong>`. The default
-supplier reads wall-clock time; applications may supply a deterministic clock.
-The supplier is retained by child views, forks and transaction drafts.
-
-## Follow, unfollow and tombstones
-
-`follow(targetDid)` writes a complete record with `:active true`.
-`unfollow(targetDid)` writes a later complete record with `:active false`.
-
-The inactive record is the required per-target tombstone. Deleting the map entry
-would allow an older active record, present on another replica, to reappear during a
-later structural merge. This retains one winning record per target rather than an
-unbounded action log.
+Use a fork of `user.follows()` for local edits to different edges and
+`sync()` to reconcile them before signing. An existing list also supports
+`execute(...)` for a batch with one signature. Replicas select the latest
+complete [declaration](SOCIAL_DESIGN.md#publication-and-replication).
+Two devices publishing independently can replace each other's changes.
 
 ## Local resolution caching
 
@@ -67,11 +25,10 @@ Incoming signed values must pass signature verification and the current
 user's follow records.
 
 Key resolution is local bookkeeping. `DIDKeyAuthorizer.cached(...)` provides a
-bounded in-memory cache for an immutable authenticated resolver snapshot; replace
+bounded in-memory cache for an immutable authenticated resolver snapshot. Replace
 it when that snapshot changes. A persistent materialised cache may instead use
 local-only, non-replicated storage. Neither cache belongs in the social follow
-graph or advances its timestamps. Existing `:account-key` fields are opaque
-extensions and do not grant authority.
+graph or advances its timestamps. A key placed in relationship metadata grants no authority.
 
 ## Replication meaning
 

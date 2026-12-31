@@ -3,7 +3,7 @@
 [CAD057](https://docs.convex.world/docs/cad/social_events) is an early draft.
 The fields, classification and ID layout below are provisional.
 [Rooms](ROOMS.md#which-events-belong-in-a-room) and public feeds can index
-the same signed event. The original `SocialUser.feed()` format is unchanged.
+the same signed event. `SocialUser.feed()` now exposes the signed public feed.
 
 ## Try a post
 
@@ -105,8 +105,8 @@ feed. Other collections can retain the event.
   bound for the previous page. Use a snapshot for stable paging. An
   individual page carries no proof of completeness.
 
-This prototype is independent of `SocialUser.feed()` and the existing P2P
-`:social` region. See [PublicFeedTest](../src/test/java/convex/social/PublicFeedTest.java)
+The [public graph](SOCIAL_DESIGN.md) carries this declaration at
+`[:social owner-did :feed]`. See [PublicFeedTest](../src/test/java/convex/social/PublicFeedTest.java)
 for examples with a custom DID authority and concurrent edits.
 
 ## Editing and publication

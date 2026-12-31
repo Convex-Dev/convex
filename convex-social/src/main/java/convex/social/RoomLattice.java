@@ -1,6 +1,5 @@
 package convex.social;
 
-import java.security.SecureRandom;
 import java.util.Objects;
 import java.util.function.BiPredicate;
 
@@ -30,10 +29,8 @@ import convex.lattice.generic.AValueLattice;
 public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 	public static final Keyword EVENTS=Keyword.intern("events");
 	public static final Keyword ROOM=Keyword.intern("room");
-	public static final Keyword REPLY_TO=Keyword.intern("reply-to");
-	public static final Keyword NONCE=Keyword.intern("nonce");
-	private static final int NONCE_BYTES=16;
-	private static final SecureRandom RANDOM=new SecureRandom();
+	public static final Keyword REPLY_TO=SocialEvent.REPLY_TO;
+	public static final Keyword NONCE=SocialEvent.NONCE;
 
 	private final SignedData<?> genesis;
 	private final AString initialName;
@@ -78,7 +75,7 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 		return signer.signData(creation);
 	}
 
-	static Blob nonce() { return Blob.createRandom(RANDOM,NONCE_BYTES); }
+	static Blob nonce() { return SocialEvent.nonce(); }
 
 	static boolean validName(ACell value) {
 		return value instanceof AString name && !name.isBlank();
@@ -87,7 +84,7 @@ public final class RoomLattice extends ALattice<AHashMap<Keyword,ACell>> {
 	private static void validateCreation(AHashMap<?,?> creation) {
 		if (SocialEvent.time(creation)<0 || !ROOM.equals(creation.get(Keywords.TYPE)) || creation.containsKey(ROOM)
 				|| !(creation.get(SocialEvent.AUTHOR) instanceof AString author) || !DID.isCanonicalBase(author)
-				|| !(creation.get(NONCE) instanceof Blob nonce) || nonce.count()!=NONCE_BYTES
+				|| !(creation.get(NONCE) instanceof Blob nonce) || nonce.count()!=SocialEvent.NONCE_BYTES
 				|| (creation.containsKey(Keywords.NAME) && !validName(creation.get(Keywords.NAME)))
 				|| (creation.containsKey(SocialEvent.TEXT) && !SocialEvent.validText(creation.get(SocialEvent.TEXT)))
 				|| (creation.containsKey(Keywords.SOURCE) && (!(creation.get(Keywords.SOURCE) instanceof AString did)
