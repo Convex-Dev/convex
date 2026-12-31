@@ -293,6 +293,159 @@ public class PgExtendedQueryTest {
 		assertEquals(0, openStatements.get());
 	}
 
+	// ========== Row limits ==========
+
+	/** An Execute that reaches its limit suspends the portal, and the next one goes on from there. */
+	@Test
+	public void testRowLimitSuspendsAndResumes() {
+		insertItems(5);
+		assertEquals("CZ", simple("BEGIN"));
+		parse("s1", "SELECT id FROM items WHERE id > $1 ORDER BY id", PgType.INT8);
+		bindPortal("c1", "s1", "0");
+		assertEquals("2D[1]D[2]sZ", fetch("c1", 2));
+		assertEquals("D[3]D[4]sZ", fetch("c1", 2));
+		assertEquals("D[5]CZ", fetch("c1", 2));
+
+		// PostgreSQL does not look past the limit, so a last row that reaches it ends no result
+		bindPortal("c1", "s1", "3");
+		assertEquals("2D[4]D[5]sZ", fetch("c1", 2));
+		assertEquals("CZ", fetch("c1", 0));
+		assertEquals(1, prepares.get());
+	}
+
+	/** Suspended portals of one statement are independent, and see no later change to the table. */
+	@Test
+	public void testSuspendedPortalsAreIndependent() {
+		insertItems(4);
+		assertEquals("CZ", simple("BEGIN"));
+		parse("s1", "SELECT id FROM items WHERE id > $1 ORDER BY id", PgType.INT8);
+		bindPortal("c1", "s1", "0");
+		assertEquals("2D[1]sZ", fetch("c1", 1));
+		bindPortal("c2", "s1", "2");
+		assertEquals("2D[3]sZ", fetch("c2", 1));
+		assertEquals("CZ", simple("INSERT INTO items VALUES (9, 9, TRUE)"));
+		assertEquals("2D[4]D[9]CZ", run("s1", "3"));
+		channel.writeInbound(new PgMessageDecoder.Close((byte) 'S', "s1"));
+		assertEquals("3D[4]CZ", fetch("c2", 0));
+		assertEquals("D[2]D[3]D[4]CZ", fetch("c1", 0));
+		assertEquals(0, openStatements.get(), "the statement is closed, so its JDBC statements go with the portals");
+	}
+
+	/** The rest of a result is dropped when its transaction ends, and its JDBC statement is used again. */
+	@Test
+	public void testSuspendedPortalEndsWithItsTransaction() {
+		insertItems(3);
+		parse("s1", "SELECT id FROM items WHERE id > $1 ORDER BY id", PgType.INT8);
+		bindPortal("c1", "s1", "0");
+		channel.writeInbound(new PgMessageDecoder.Execute("c1", 1));
+		channel.writeInbound(PgMessageDecoder.Flush.INSTANCE);
+		assertEquals("2D[1]s", responses());
+		assertEquals("D[2]sZ", fetch("c1", 1), "outside a block, Sync ends the transaction");
+		assertEquals("E(34000)Z", fetch("c1", 1));
+
+		for (String end : List.of("COMMIT", "ROLLBACK")) {
+			assertEquals("CZ", simple("BEGIN"));
+			bindPortal("c1", "s1", "0");
+			assertEquals("2D[1]sZ", fetch("c1", 1));
+			assertEquals("CZ", simple(end));
+			assertEquals("E(34000)Z", fetch("c1", 1), end);
+		}
+		assertEquals("2D[1]D[2]D[3]CZ", run("s1", "0"));
+		assertEquals(1, prepares.get());
+	}
+
+	@Test
+	public void testClosingSuspendedPortals() {
+		insertItems(3);
+		assertEquals("CZ", simple("BEGIN"));
+		parse("s1", "SELECT id FROM items WHERE id > $1 ORDER BY id", PgType.INT8);
+		bindPortal("c1", "s1", "0");
+		assertEquals("2D[1]sZ", fetch("c1", 1));
+		channel.writeInbound(new PgMessageDecoder.Close((byte) 'P', "c1"));
+		assertEquals("3E(34000)Z", fetch("c1", 1));
+		assertEquals("CZ", simple("ROLLBACK"));
+
+		assertEquals("CZ", simple("BEGIN"));
+		for (String portal : List.of("c1", "c2")) {
+			bindPortal(portal, "s1", "0");
+			assertEquals("2D[1]sZ", fetch(portal, 1));
+		}
+		assertEquals(2, openStatements.get());
+		channel.close();
+		assertEquals(0, openStatements.get());
+	}
+
+	/** The limit applies to rows only, with or without parameters or a Describe. */
+	@Test
+	public void testRowLimitWithoutParameters() {
+		insertItems(3);
+		channel.writeInbound(new PgMessageDecoder.Parse("", "SELECT id FROM items ORDER BY id", new int[0]));
+		bind("");
+		assertEquals("12D[1]D[2]sZ", fetch("", 2));
+		channel.writeInbound(new PgMessageDecoder.Parse("", "DELETE FROM items", new int[0]));
+		bind("");
+		assertEquals("12CZ", fetch("", 1));
+		assertEquals("TCZ", simple("SELECT id FROM items"));
+	}
+
+	// ========== Session statements ==========
+
+	/** Settings with no meaning here are accepted alike in both protocols, and return no rows. */
+	@Test
+	public void testSessionStatementsReturnNoRows() {
+		parse("d1", "SELECT id FROM users");
+		for (String sql : List.of("SET extra_float_digits = 3", "set application_name TO 'x'", " SET\nTIME ZONE 'UTC'", "DEALLOCATE d1")) {
+			channel.writeInbound(new PgMessageDecoder.Parse("", sql, new int[0]));
+			bind("");
+			channel.writeInbound(new PgMessageDecoder.Describe((byte) 'P', ""));
+			assertEquals("12nCZ", fetch("", 0), sql);
+		}
+		assertEquals("CZ", simple("SET extra_float_digits = 3"));
+		String serializable = "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE";
+		assertEquals("12E(0A000)Z", execute(serializable, new int[0]));
+		assertEquals("E(0A000)Z", simple(serializable));
+	}
+
+	// ========== Connections ==========
+
+	@Test
+	public void testCancelRequestClosesItsConnection() {
+		var cancel = new EmbeddedChannel(new PgProtocolHandler(() -> fail("a cancel request needs no database connection"), null));
+		cancel.writeInbound(new PgMessageDecoder.CancelRequest(1, 2));
+		assertFalse(cancel.isOpen());
+		assertNull(cancel.readOutbound(), "PostgreSQL sends no answer to a cancel request");
+		cancel.finishAndReleaseAll();
+	}
+
+	@Test
+	public void testFailedDatabaseConnectionIsReported() {
+		channel.finishAndReleaseAll();
+		channel = new EmbeddedChannel(new PgProtocolHandler(() -> { throw new IllegalStateException("no database"); }, null));
+		channel.writeInbound(new PgMessageDecoder.StartupMessage(3, 0, Map.of("user", "testuser", "database", dbName)));
+		assertEquals("E(XX000)", responses());
+		assertFalse(channel.isOpen());
+	}
+
+	/** Messages out of turn end the connection with the reason, and never open a second one. */
+	@Test
+	public void testMessagesOutOfTurn() {
+		var connections = new AtomicInteger();
+		for (boolean login : new boolean[] {false, true}) {
+			channel.finishAndReleaseAll();
+			channel = new EmbeddedChannel(new PgProtocolHandler(() -> {
+				connections.incrementAndGet();
+				return null;
+			}, "secret"));
+			channel.writeInbound(new PgMessageDecoder.StartupMessage(3, 0, Map.of("user", "testuser", "database", dbName)));
+			if (login) channel.writeInbound(new PgMessageDecoder.PasswordMessage("secret"));
+			responses();
+			channel.writeInbound(login ? new PgMessageDecoder.PasswordMessage("secret") : new PgMessageDecoder.Query("SELECT 1"));
+			assertEquals(login ? "E(08P01)" : "E(28000)", responses());
+			assertFalse(channel.isOpen());
+		}
+		assertEquals(1, connections.get());
+	}
+
 	// ========== A table changed under a kept statement ==========
 
 	@Test
@@ -439,6 +592,18 @@ public class PgExtendedQueryTest {
 		assertEquals("1Z", responses());
 	}
 
+	/** Inserts items with ids from 1 to the given count. */
+	private void insertItems(int count) {
+		for (long i = 1; i <= count; i++) db.tables().insert("items", i, 1.0, true);
+	}
+
+	/** Executes a portal with a row limit, then syncs. */
+	private String fetch(String portal, int maxRows) {
+		channel.writeInbound(new PgMessageDecoder.Execute(portal, maxRows));
+		channel.writeInbound(PgMessageDecoder.Sync.INSTANCE);
+		return responses();
+	}
+
 	/** Binds and executes a parsed statement with text parameters, then syncs. */
 	private String run(String statement, String... values) {
 		bind(statement, values);
@@ -462,11 +627,15 @@ public class PgExtendedQueryTest {
 	}
 
 	private void bind(String statement, String... values) {
+		bindPortal("", statement, values);
+	}
+
+	private void bindPortal(String portal, String statement, String... values) {
 		byte[][] bytes = new byte[values.length][];
 		for (int i = 0; i < values.length; i++) {
 			bytes[i] = values[i].getBytes(StandardCharsets.UTF_8);
 		}
-		channel.writeInbound(new PgMessageDecoder.Bind("", statement, new short[] {0}, bytes, new short[0]));
+		channel.writeInbound(new PgMessageDecoder.Bind(portal, statement, new short[] {0}, bytes, new short[0]));
 	}
 
 	/** The value a text parameter of the given type binds to JDBC. */

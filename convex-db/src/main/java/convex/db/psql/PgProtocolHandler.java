@@ -161,6 +161,9 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 			handleClose(ctx, close);
 		} else if (msg instanceof PgMessageDecoder.Flush) {
 			ctx.flush();
+		} else if (msg instanceof PgMessageDecoder.CancelRequest) {
+			// The server cannot cancel a query. The client waits for this connection to close
+			ctx.close();
 		} else {
 			log.warn("Unhandled message: {}", msg.getClass().getSimpleName());
 		}
@@ -223,6 +226,10 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	}
 
 	private void handlePassword(ChannelHandlerContext ctx, PgMessageDecoder.PasswordMessage pwd) {
+		if (authenticated) {
+			sendErrorAndClose(ctx, "08P01", "unexpected password message");
+			return;
+		}
 		boolean passwordMatches = constantTimeEquals(requiredPassword, pwd.password());
 		boolean userMatches = (requiredUser == null) || constantTimeEquals(requiredUser, this.user);
 		if (passwordMatches && userMatches) {
@@ -261,6 +268,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		} catch (Exception e) {
 			log.error("Failed to get connection", e);
 			write(ctx, ErrorResponse.fromException(e));
+			ctx.flush();
 			ctx.close();
 			return;
 		}
@@ -287,12 +295,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	private void handleQuery(ChannelHandlerContext ctx, PgMessageDecoder.Query query) {
 		if (!authenticated) {
-			write(ctx, ErrorResponse.builder()
-				.severity("FATAL")
-				.code("28000")
-				.message("not authenticated")
-				.build());
-			ctx.close();
+			sendErrorAndClose(ctx, "28000", "not authenticated");
 			return;
 		}
 
@@ -301,26 +304,13 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 		if (fullSql.isEmpty()) {
 			write(ctx, new EmptyQueryResponse());
-			write(ctx, readyForQuery());
-			ctx.flush();
+			sendReadyForQuery(ctx);
 			return;
 		}
 
 		for (String sql : PgSqlScanner.split(fullSql)) {
 			try {
-				if (transactionControl(ctx, sql)) continue;
-				requireTransactionNotFailed();
-				if (deallocate(ctx, sql)) continue;
-
-				if (pathCommand(ctx, sql, true)) continue;
-				// Handle special commands
-				if (sql.toUpperCase().startsWith("SET ")) {
-					// Other session settings remain compatibility no-ops.
-					write(ctx, CommandComplete.set());
-					continue;
-				}
-
-				executeQuery(ctx, sql);
+				if (!sessionCommand(ctx, sql, true)) executeQuery(ctx, sql);
 			} catch (SQLException e) {
 				reportQueryFailure(e);
 				writeError(ctx, ErrorResponse.fromException(e));
@@ -338,9 +328,27 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 			}
 		}
 
-		write(ctx, readyForQuery());
-		ctx.flush();
+		sendReadyForQuery(ctx);
 	}
+
+	/**
+	 * Runs a statement that the server answers itself, without the database: transaction
+	 * control, DEALLOCATE or a session setting.
+	 *
+	 * @param describe Whether rows are preceded by their RowDescription
+	 * @return true if the statement was one of these and has completed
+	 */
+	private boolean sessionCommand(ChannelHandlerContext ctx, String sql, boolean describe) throws SQLException {
+		if (transactionControl(ctx, sql)) return true;
+		requireTransactionNotFailed();
+		if (deallocate(ctx, sql) || pathCommand(ctx, sql, describe)) return true;
+		if (!SET.matcher(sql).lookingAt()) return false;
+		// Settings other than the search path are accepted for compatibility, and do nothing
+		write(ctx, CommandComplete.set());
+		return true;
+	}
+
+	private static final Pattern SET = Pattern.compile("\\s*SET\\s", Pattern.CASE_INSENSITIVE);
 
 	private static final RowDescription PATH_DESCRIPTION = new RowDescription(new RowDescription.Column[]{
 			new RowDescription.Column("search_path", 0, 0, PgType.TEXT, (short) -1, -1, 0)});
@@ -399,6 +407,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private void endTransaction(boolean commit) throws SQLException {
 		if (transactionStatus == ReadyForQuery.IDLE) return;
 		transactionStatus = ReadyForQuery.IDLE;
+		closeSuspended();
 		boolean committed = false;
 		try {
 			if (commit) {
@@ -427,8 +436,12 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		if (transactionStatus == ReadyForQuery.IN_TRANSACTION) transactionStatus = ReadyForQuery.FAILED_TRANSACTION;
 	}
 
-	private ReadyForQuery readyForQuery() {
-		return (transactionStatus == ReadyForQuery.IDLE) ? ReadyForQuery.IDLE_INSTANCE : new ReadyForQuery(transactionStatus);
+	/** Ends a simple query or a Sync, and with it the transaction of statements outside a block. */
+	private void sendReadyForQuery(ChannelHandlerContext ctx) {
+		boolean idle = transactionStatus == ReadyForQuery.IDLE;
+		if (idle) closeSuspended();
+		write(ctx, idle ? ReadyForQuery.IDLE_INSTANCE : new ReadyForQuery(transactionStatus));
+		ctx.flush();
 	}
 
 	private void executeQuery(ChannelHandlerContext ctx, String sql) throws SQLException {
@@ -456,7 +469,8 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 			if (hasResultSet) {
 				try (ResultSet rs = stmt.getResultSet()) {
-					sendResultSet(ctx, rs, describeRows, resultFormats);
+					if (describeRows) write(ctx, RowDescription.fromMetaData(rs.getMetaData()));
+					sendRows(ctx, rs, resultFormats, 0);
 				}
 			} else {
 				int updateCount = stmt.getUpdateCount();
@@ -502,29 +516,28 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	}
 
 	/**
-	 * Sends the rows of a result, each value in the format the client asked for in Bind:
-	 * text, or binary encoded as the type the RowDescription announces for the column.
+	 * Sends the next rows of a result, each value in the format the client asked for in Bind:
+	 * text, or binary encoded as the type the RowDescription announces for the column. Then
+	 * reports the end of the result, or that the limit came first. As in PostgreSQL, a limit
+	 * reached with the last row comes first.
 	 *
-	 * @param describeRows Whether to send the RowDescription first
 	 * @param resultFormats Bind's result format codes, or null for text
+	 * @param maxRows The most rows to send, or 0 for all
+	 * @return true if the result has ended
 	 */
-	private void sendResultSet(ChannelHandlerContext ctx, ResultSet rs, boolean describeRows, short[] resultFormats) throws SQLException {
+	private boolean sendRows(ChannelHandlerContext ctx, ResultSet rs, short[] resultFormats, int maxRows) throws SQLException {
 		ResultSetMetaData meta = rs.getMetaData();
-
-		// Send row description
-		if (describeRows) {
-			write(ctx, RowDescription.fromMetaData(meta));
-		}
-
-		// Send data rows
 		long rowCount = 0;
-		while (rs.next()) {
+		while (maxRows <= 0 || rowCount < maxRows) {
+			if (!rs.next()) {
+				write(ctx, CommandComplete.select(rowCount));
+				return true;
+			}
 			write(ctx, DataRow.fromResultSet(rs, meta, resultFormats));
 			rowCount++;
 		}
-
-		// Send command complete
-		write(ctx, CommandComplete.select(rowCount));
+		write(ctx, PortalSuspended.INSTANCE);
+		return false;
 	}
 
 	// ========== Extended Query Protocol ==========
@@ -548,6 +561,42 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	// planning. By identity: a statement parsed again under the same name is a new one.
 	private record Kept(PreparedStatement statement, List<String> path) {}
 	private final Map<PreparedStmt, Kept> jdbcStatements = new java.util.IdentityHashMap<>();
+
+	/**
+	 * The rest of a portal's rows, after an Execute that reached its limit. It owns the JDBC
+	 * statement, which can have only one open result: meanwhile another portal of the same
+	 * client statement prepares its own.
+	 */
+	private record Suspended(ResultSet rows, PreparedStmt stmt, Kept kept) {}
+
+	// By portal name. As in PostgreSQL, these portals last until their transaction ends.
+	private final Map<String, Suspended> suspended = new java.util.HashMap<>();
+
+	/** Closes a portal's remaining rows, if it has any, and keeps their JDBC statement if it can be reused. */
+	private void closeRows(String portalName) {
+		Suspended rest = suspended.remove(portalName);
+		if (rest == null) return;
+		PreparedStmt stmt = rest.stmt();
+		boolean reusable = statements.get(stmt.name()) == stmt && !jdbcStatements.containsKey(stmt);
+		try {
+			if (reusable) {
+				jdbcStatements.put(stmt, rest.kept()); // first, so it is closed with the rest if this fails
+				rest.rows().close();
+			} else {
+				rest.kept().statement().close(); // closes its rows
+			}
+		} catch (SQLException e) {
+			log.warn("Error closing the rows of a portal", e);
+		}
+	}
+
+	/** Drops every portal with rows left, at the end of their transaction. */
+	private void closeSuspended() {
+		for (String name : List.copyOf(suspended.keySet())) {
+			portals.remove(name);
+			closeRows(name);
+		}
+	}
 
 	private List<String> currentPath() { return searchPath == null ? null : searchPath.current(); }
 
@@ -596,6 +645,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 			// Close existing portal with same name (PostgreSQL behavior)
 			portals.remove(portalName);
+			closeRows(portalName);
 
 			// Create the portal with bound parameters
 			portals.put(portalName, new Portal(stmt, bind.paramValues(), bind.paramFormats(), bind.resultFormats()));
@@ -680,7 +730,13 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 				return;
 			}
 
-			executeWithParameters(ctx, portal.stmt(), portal.paramValues(), portal.paramFormats(), portal.resultFormats());
+			Suspended rest = suspended.get(portalName);
+			if (rest == null) {
+				executePortal(ctx, portalName, portal, execute.maxRows());
+			} else {
+				requireTransactionNotFailed();
+				if (sendRows(ctx, rest.rows(), portal.resultFormats(), execute.maxRows())) closeRows(portalName);
+			}
 		} catch (ResultTypeChanged e) {
 			log.debug("Execute error: {}", e.getMessage());
 			// PostgreSQL's routine for this error, by which clients such as pgjdbc know to
@@ -714,26 +770,29 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	}
 
 	/**
-	 * Execute a prepared statement with bound parameters.
+	 * Executes a portal's statement with its bound parameters, sending at most the given
+	 * number of rows, or all for 0. If rows may remain, the portal is left suspended.
 	 */
-	private void executeWithParameters(ChannelHandlerContext ctx, PreparedStmt stmt, byte[][] paramValues,
-			short[] paramFormats, short[] resultFormats) throws SQLException {
-		// pgjdbc sends COMMIT and ROLLBACK through the extended protocol
-		if (transactionControl(ctx, stmt.query().trim())) return;
-		requireTransactionNotFailed();
-		if (deallocate(ctx, stmt.query())) return;
-		if (pathCommand(ctx, stmt.query(), false)) return;
+	private void executePortal(ChannelHandlerContext ctx, String portalName, Portal portal, int maxRows) throws SQLException {
+		PreparedStmt stmt = portal.stmt();
+		// pgjdbc sends COMMIT, ROLLBACK and SET through the extended protocol
+		if (sessionCommand(ctx, stmt.query(), false)) return;
 
-		// A described portal must keep its result type even if it has no parameters.
-		if ((paramValues == null || paramValues.length == 0) && !jdbcStatements.containsKey(stmt)) {
+		byte[][] paramValues = portal.paramValues();
+		short[] paramFormats = portal.paramFormats();
+		short[] resultFormats = portal.resultFormats();
+		String sql = rewriteQuery(stmt.query());
+		String jdbcSql = jdbcSql(sql);
+
+		// A described portal must keep its result type even if it has no parameters, and one
+		// with a row limit needs a statement that can stay open.
+		if ((paramValues == null || paramValues.length == 0) && !jdbcStatements.containsKey(stmt)
+				&& (maxRows <= 0 || !returnsRows(jdbcSql))) {
 			executeQuery(ctx, stmt.query(), false, resultFormats);
 			return;
 		}
 
-		String sql = rewriteQuery(stmt.query());
 		int[] paramTypes = stmt.paramTypes();
-
-		String jdbcSql = jdbcSql(sql);
 		boolean kept = jdbcStatements.containsKey(stmt);
 		PreparedStatement pstmt = keptStatement(stmt, jdbcSql);
 		boolean hasResultSet;
@@ -746,8 +805,13 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 			hasResultSet = bindAndExecute(pstmt, paramValues, paramFormats, paramTypes);
 		}
 		if (hasResultSet) {
-			try (ResultSet rs = pstmt.getResultSet()) {
-				sendResultSet(ctx, rs, false, resultFormats);
+			ResultSet rs = pstmt.getResultSet();
+			boolean open = false;
+			try {
+				open = !sendRows(ctx, rs, resultFormats, maxRows);
+				if (open) suspended.put(portalName, new Suspended(rs, stmt, jdbcStatements.remove(stmt)));
+			} finally {
+				if (!open) rs.close();
 			}
 		} else {
 			int updateCount = pstmt.getUpdateCount();
@@ -838,11 +902,12 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	 * returns no rows.
 	 */
 	private RowDescription describeRows(PreparedStmt stmt) throws SQLException {
-		if (PgTransactionControl.classify(stmt.query()) != null) return null;
+		if (PgTransactionControl.classify(stmt.query()) != null || deallocateTarget(stmt.query()) != null) return null;
 		if (searchPath != null) {
 			var command = searchPath.parse(stmt.query());
 			if (command != null) return command.tag().equals("SHOW") ? PATH_DESCRIPTION : null;
 		}
+		if (SET.matcher(stmt.query()).lookingAt()) return null;
 		String sql = rewriteQuery(stmt.query());
 		String jdbcSql = jdbcSql(sql);
 		if (!returnsRows(jdbcSql)) return null;
@@ -1048,6 +1113,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 			closeJdbcStatement(statements.remove(close.name()));
 		} else {
 			portals.remove(close.name());
+			closeRows(close.name());
 		}
 
 		write(ctx, CloseComplete.INSTANCE);
@@ -1086,8 +1152,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	private void handleSync(ChannelHandlerContext ctx) {
 		discardUntilSync = false;
-		write(ctx, readyForQuery());
-		ctx.flush();
+		sendReadyForQuery(ctx);
 	}
 
 	/** Reports an error from an extended query message, discarding messages until Sync. */
@@ -1137,6 +1202,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private void closeConnection() {
 		// A statement that fails to close, by any exception, leaves the rest and the connection to close
 		Cleanup cleanup = new Cleanup();
+		for (String portal : List.copyOf(suspended.keySet())) cleanup.run(() -> closeRows(portal));
 		for (PreparedStmt stmt : new java.util.ArrayList<>(jdbcStatements.keySet())) {
 			cleanup.run(() -> closeJdbcStatement(stmt));
 		}

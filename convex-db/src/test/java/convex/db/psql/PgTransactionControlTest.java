@@ -33,7 +33,8 @@ public class PgTransactionControlTest {
 	@Test
 	public void testOtherStatements() throws SQLException {
 		for (String sql : new String[] {"SELECT 1", "", "  ", "START", "BEGINNING", "COMMITTED",
-				"PREPARE stmt AS SELECT 1", "ENDING", "INSERT INTO t VALUES (1)"}) {
+				"PREPARE stmt AS SELECT 1", "ENDING", "INSERT INTO t VALUES (1)", "SET application_name = 'READ ONLY'",
+				"SET TRANSACTION ISOLATION LEVEL READ COMMITTED", "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE"}) {
 			assertNull(PgTransactionControl.classify(sql), sql);
 		}
 	}
@@ -43,7 +44,8 @@ public class PgTransactionControlTest {
 		for (String sql : new String[] {"SAVEPOINT a", "RELEASE SAVEPOINT a", "RELEASE a", "ROLLBACK TO a",
 				"ROLLBACK WORK TO SAVEPOINT a", "COMMIT AND CHAIN", "BEGIN ISOLATION LEVEL SERIALIZABLE", "ROLLBACK AND CHAIN", "BEGIN READ ONLY",
 				"START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY", "PREPARE TRANSACTION 'x'",
-				"COMMIT PREPARED 'x'", "ROLLBACK PREPARED 'x'"}) {
+				"COMMIT PREPARED 'x'", "ROLLBACK PREPARED 'x'", "SET TRANSACTION READ ONLY",
+				"SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE"}) {
 			assertEquals("0A000", assertThrows(SQLException.class, () -> PgTransactionControl.classify(sql), sql).getSQLState(), sql);
 		}
 	}

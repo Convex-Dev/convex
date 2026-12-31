@@ -11,6 +11,8 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterAll;
@@ -965,6 +967,58 @@ public class PgServerTest {
 			e = assertThrows(java.sql.SQLException.class,
 				() -> stmt.executeUpdate("UPDATE " + users + " SET id = 2 WHERE id = 1"));
 			assertEquals("23505", e.getSQLState());
+		}
+	}
+
+	/** setMaxRows limits the rows sent, and in a transaction setFetchSize gets them all in batches. */
+	@Test
+	public void testRowLimitAndFetchSize() throws Exception {
+		String users = usersTable();
+		for (long id = 3; id <= 7; id++) db.tables().insert(users, id, "User" + id, "x@example.com");
+		String sql = "SELECT id FROM " + users + " WHERE id > ? ORDER BY id";
+		try (Connection conn = DriverManager.getConnection(pgUrl()); var stmt = conn.prepareStatement(sql)) {
+			stmt.setInt(1, 0);
+			stmt.setMaxRows(2);
+			// Past pgjdbc's threshold for a named statement
+			for (int i = 0; i < 7; i++) assertEquals(List.of(1, 2), ids(stmt.executeQuery()));
+
+			stmt.setMaxRows(0);
+			stmt.setFetchSize(3);
+			conn.setAutoCommit(false);
+			for (int i = 0; i < 2; i++) assertEquals(List.of(1, 2, 3, 4, 5, 6, 7), ids(stmt.executeQuery()));
+			stmt.setMaxRows(5);
+			assertEquals(List.of(1, 2, 3, 4, 5), ids(stmt.executeQuery()));
+			conn.commit();
+		}
+	}
+
+	private static List<Integer> ids(ResultSet rows) throws Exception {
+		try (rows) {
+			var ids = new ArrayList<Integer>();
+			while (rows.next()) ids.add(rows.getInt(1));
+			return ids;
+		}
+	}
+
+	@Test
+	public void testSessionSettingsThroughPgJdbc() throws Exception {
+		try (Connection conn = DriverManager.getConnection(pgUrl()); Statement stmt = conn.createStatement()) {
+			stmt.execute("SET extra_float_digits = 3");
+			conn.setClientInfo("ApplicationName", "test");
+			conn.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+			assertThrows(java.sql.SQLException.class, () -> conn.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE));
+		}
+	}
+
+	/** A client that sent a cancel request waits for the server to close the connection. */
+	@Test
+	public void testCancelRequestEndsTheConnection() throws IOException {
+		try (Socket socket = new Socket("localhost", server.getPort())) {
+			socket.setSoTimeout(5000);
+			DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+			for (int i : new int[] {16, 80877102, 1, 2}) out.writeInt(i);
+			out.flush();
+			assertEquals(-1, socket.getInputStream().read());
 		}
 	}
 

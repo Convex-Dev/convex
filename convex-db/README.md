@@ -252,6 +252,9 @@ Results go to each client in the format it asks for: text, or binary for the typ
 decodes itself, as pgjdbc requests for numbers, timestamps and byte strings once a
 statement is prepared server-side.
 
+A client can limit the rows it receives, or fetch a large result in batches within a
+transaction (`setMaxRows` and `setFetchSize` in pgjdbc).
+
 ### Client discovery
 
 The server installs [PostgreSQL catalogue views](docs/JDBC.md#postgresql-catalogue-compatibility)
@@ -273,6 +276,9 @@ Some PostgreSQL-specific features are not yet supported:
   and `ROLLBACK` (and their `START TRANSACTION`, `END` and `ABORT` forms) run such a
   transaction; `ISOLATION LEVEL SERIALIZABLE`, `READ ONLY`, savepoints, chained and
   two-phase transactions are refused with SQLSTATE `0A000`
+- Session settings other than `search_path`: `SET` accepts them and does nothing
+- Cancelling a query: the server closes the connection of a cancel request, but the query
+  runs on
 
 ## Lattice Tables API
 

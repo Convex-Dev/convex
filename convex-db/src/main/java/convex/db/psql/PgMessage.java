@@ -97,6 +97,9 @@ public abstract class PgMessage {
 	/** Close complete */
 	public static final byte CLOSE_COMPLETE = '3';
 
+	/** Portal suspended */
+	public static final byte PORTAL_SUSPENDED = 's';
+
 	/** No data */
 	public static final byte NO_DATA = 'n';
 

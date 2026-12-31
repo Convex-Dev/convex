@@ -17,7 +17,8 @@ import java.util.Locale;
  * fork of the database, reading a snapshot and committed by the database's merge policy.
  * Forms the server cannot honour are refused with SQLSTATE 0A000 rather than ignored:
  * {@code SERIALIZABLE}, {@code READ ONLY}, savepoints, chained transactions and two-phase
- * commit.
+ * commit. {@code SET TRANSACTION} and {@code SET SESSION CHARACTERISTICS} are refused those
+ * modes too, and are otherwise session settings.
  */
 public final class PgTransactionControl {
 
@@ -68,6 +69,13 @@ public final class PgTransactionControl {
 				if (words.size() > 1 && words.get(1).equals("TRANSACTION")) throw unsupported("Two-phase commit");
 				yield null;
 			}
+			case "SET" -> {
+				int modes = words.indexOf("TRANSACTION");
+				if (modes == 1 || (modes == 4 && words.subList(1, modes).equals(List.of("SESSION", "CHARACTERISTICS", "AS")))) {
+					checkModes(words.subList(modes + 1, words.size()));
+				}
+				yield null;
+			}
 			default -> null;
 		};
 	}
@@ -77,6 +85,12 @@ public final class PgTransactionControl {
 		if (!modes.isEmpty() && (modes.get(0).equals("WORK") || modes.get(0).equals("TRANSACTION"))) {
 			modes = modes.subList(1, modes.size());
 		}
+		checkModes(modes);
+		return Kind.BEGIN;
+	}
+
+	/** Refuses the transaction modes the server cannot honour. */
+	private static void checkModes(List<String> modes) throws SQLException {
 		for (int i = 0; i + 1 < modes.size(); i++) {
 			if (modes.get(i).equals("READ") && modes.get(i + 1).equals("ONLY")) {
 				throw unsupported("Read-only transactions are");
@@ -86,7 +100,6 @@ public final class PgTransactionControl {
 				throw unsupported("Serializable isolation is");
 			}
 		}
-		return Kind.BEGIN;
 	}
 
 	private static void end(List<String> words) throws SQLException {

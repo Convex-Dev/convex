@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Support SQL `NOT IN` and other membership tests on any subquery column, and follow the SQL rules for `NULL` when testing several columns at once.
 - Compare whole-number SQL columns with decimals and doubles by value in every filter and join. ([SQL types](convex-db/docs/SQL-TYPES.md#calcite-type-system))
 - Give SQL text functions, `LIKE` and casts the same result in a `WHERE` clause as in a `SELECT` list, and support `TRIM`, `||`, `POSITION`, `CHAR_LENGTH`, `FLOOR`, `CEIL` and `EXTRACT` there.
+- Honour the row limits and batched fetches of PostgreSQL clients, accept their `SET` commands, and close the connection of a cancel request. ([Limitations](convex-db/README.md#limitations))
 - Count each value once in SQL `SUM(DISTINCT)` and `AVG(DISTINCT)`, and return the subtotals of `ROLLUP`, `CUBE` and `GROUPING SETS`.
 
 ## [0.8.21] - 2026-12-28
