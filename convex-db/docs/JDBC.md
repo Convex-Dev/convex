@@ -291,6 +291,11 @@ custom provider does not expose its secondary indexes for discovery.
 
 ### Table DDL and catalogue transactions
 
+When connections share a standard `SQLDatabase`, concurrent `CREATE TABLE`
+statements for the same name have one winner. Other creators receive a
+duplicate table error or, with `IF NOT EXISTS`, succeed without changing
+the existing definition or rows.
+
 Use `ConvexDriver.connect(name, db)` for full access to a writable
 [`DatabaseComponent`](LATTICE-DB-ARCHITECTURE.md#pluggable-table-catalogue).
 This example publishes the table, index and first row together.

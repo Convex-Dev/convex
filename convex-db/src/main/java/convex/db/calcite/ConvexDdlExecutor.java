@@ -200,9 +200,14 @@ public class ConvexDdlExecutor extends DdlExecutorImpl {
 
 		// Find the ConvexSchema and create the table in the lattice
 		if (mount != null) {
-			mount.getTables().createTable(tableName,
+			boolean created = mount.getTables().createTable(tableName,
 					columns.stream().map(TableDdl.Column::name).toArray(String[]::new),
 					columns.stream().map(TableDdl.Column::type).toArray(ConvexColumnType[]::new));
+			if (!created && !create.getReplace()) {
+				if (create.ifNotExists) return;
+				throw SqlUtil.newContextException(create.name.getParserPosition(),
+						RESOURCE.tableExists(tableName));
+			}
 			// Add to Calcite's schema so it's immediately visible
 			schema.plus().add(tableName, mount.getConvexTable(tableName));
 		} else {

@@ -286,14 +286,14 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 		return createTable(name, columns, columnTypes);
 	}
 
-	@SuppressWarnings({"unchecked", "rawtypes"})
+	/** Atomically creates an absent or dropped table. Returns false if a live table won the name. */
 	public boolean createTable(AString name, String[] columns, ConvexColumnType[] types) {
 		if (columns.length != types.length) {
 			throw new IllegalArgumentException("Columns and types must have same length");
 		}
 
 		// Build schema: [[name, typeName, precision, scale], ...]
-		AVector schema = Vectors.empty();
+		AVector<AVector<ACell>> schema = Vectors.empty();
 		for (int i = 0; i < columns.length; i++) {
 			ConvexColumnType ct = types[i];
 			AString typeName = ct.getBaseType().storedName();
@@ -303,8 +303,17 @@ public class SQLSchema extends AMapComponent<AString, AVector<ACell>, Index<AStr
 		}
 
 		// Validate the requested storage types even for CREATE OR REPLACE.
-		if (getLiveTable(name) != null) return false;
-		entry(name).set(SQLTable.createState((AVector<AVector<ACell>>) schema, clock.get()));
+		var target = entry(name);
+		if (isLive(name, target.getOrDefault(null))) return false;
+		var fresh = SQLTable.createState(schema, clock.get());
+		// Recheck on every cursor retry. A concurrent creator may already have inserted rows.
+		var previous = target.getAndUpdate(current -> isLive(name, current) ? current : fresh);
+		return !SQLTable.isLiveState(previous);
+	}
+
+	private static boolean isLive(AString name, AVector<ACell> state) {
+		if (!SQLTable.isLiveState(state)) return false;
+		checkVersion(name, SQLTable.getVersion(state));
 		return true;
 	}
 
