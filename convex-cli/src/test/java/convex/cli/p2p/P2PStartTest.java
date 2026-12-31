@@ -42,6 +42,14 @@ public class P2PStartTest {
 	}
 
 	@Test
+	public void testRoomOptionIsARoomID() {
+		String id="01".repeat(22)+"0000";
+		assertEquals(List.of(P2PNode.roomID(id)),
+			P2PNode.rooms(NodeConfig.create(Maps.of(P2PNode.ROOMS,Vectors.of(P2PStart.roomEntry("0x"+id))))));
+		assertEquals(ExitCodes.USAGE,CLTester.run("p2p","start","--room","gardening").getResult());
+	}
+
+	@Test
 	public void testPersistentStoreRequiresStableKey() {
 		assertEquals(ExitCodes.CONFIG,CLTester.run("p2p","start","--etch","unused.etch").getResult());
 	}

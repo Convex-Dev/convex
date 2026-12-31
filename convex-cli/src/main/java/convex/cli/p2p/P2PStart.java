@@ -2,6 +2,7 @@ package convex.cli.p2p;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.function.Function;
 
 import convex.cli.ACommand;
 import convex.cli.CLIError;
@@ -56,7 +57,7 @@ public class P2PStart extends ACommand {
 	protected KeyMixin keyMixin;
 
 	@Option(names={"--config"},
-		description="JSON5 node configuration file: port, url, seeds, maxNodeRecords, store and keypair.")
+		description="JSON5 node configuration file: port, url, seeds, rooms, maxNodeRecords, store and keypair.")
 	private String configFile;
 
 	@Option(names={"--port"},
@@ -72,6 +73,11 @@ public class P2PStart extends ACommand {
 			+"optionally as <key>@<peer> to require that key, e.g. 0x1234...@tcp://peer.example.com:18888. "
 			+"A missing port is 18888. Repeatable, and added to the configured seeds.")
 	private String[] seeds;
+
+	@Option(names={"--room"},
+		description="Public room to join and carry for its members, by room ID in hex. "
+			+"Repeatable, and added to the configured rooms.")
+	private String[] rooms;
 
 	@Option(names={"--etch"},
 		description="Etch store file for persistence; needs a stable key. If omitted, uses a temporary store.")
@@ -95,6 +101,7 @@ public class P2PStart extends ACommand {
 		NodeConfig config=NodeConfig.create(settings.dissoc(P2PNode.STORE).dissoc(P2PNode.KEYPAIR));
 		try {
 			P2PNode.seeds(config);
+			P2PNode.rooms(config);
 		} catch (IllegalArgumentException e) {
 			throw new CLIError(ExitCodes.CONFIG,e.getMessage(),e);
 		}
@@ -129,14 +136,28 @@ public class P2PStart extends ACommand {
 		}
 		if (port!=null) settings=settings.assoc(NodeConfig.PORT,CVMLong.create(port));
 		if (publicUrl!=null && !publicUrl.isBlank()) settings=settings.assoc(NodeConfig.URL,Strings.create(publicUrl));
-		if (seeds!=null) {
-			ACell configured=settings.get(P2PNode.SEEDS);
-			AVector<ACell> list=(configured==null)?Vectors.empty():RT.ensureVector(configured);
-			if (list==null) throw new CLIError(ExitCodes.CONFIG,P2PNode.SEEDS+" in the configuration must be a list");
-			for (String seed:seeds) list=list.conj(seedEntry(seed));
-			settings=settings.assoc(P2PNode.SEEDS,list);
+		settings=addAll(settings,P2PNode.SEEDS,seeds,P2PStart::seedEntry);
+		return addAll(settings,P2PNode.ROOMS,rooms,P2PStart::roomEntry);
+	}
+
+	/** Adds a repeatable option's values to the list the configuration holds under a key. */
+	private static AMap<AString,ACell> addAll(AMap<AString,ACell> settings,AString key,String[] values,
+			Function<String,ACell> entry) {
+		if (values==null) return settings;
+		ACell configured=settings.get(key);
+		AVector<ACell> list=(configured==null)?Vectors.empty():RT.ensureVector(configured);
+		if (list==null) throw new CLIError(ExitCodes.CONFIG,key+" in the configuration must be a list");
+		for (String value:values) list=list.conj(entry.apply(value));
+		return settings.assoc(key,list);
+	}
+
+	/** A {@code --room} option as a configured room ID. */
+	static AString roomEntry(String room) {
+		try {
+			return Strings.create(P2PNode.roomID(room).toHexString());
+		} catch (IllegalArgumentException e) {
+			throw new CLIError(ExitCodes.USAGE,"Invalid --room: "+e.getMessage(),e);
 		}
-		return settings;
 	}
 
 	/** A {@code --seed} option, a peer name as {@code [<key>@]<peer>}, as a configured seed entry. */
