@@ -278,8 +278,11 @@ node has pulled and merged the bootstrap node's infrastructure regions, joined r
 current desired social-owner slots. It never bootstraps from an unrestricted full root.
 A node joining an established network therefore obtains its follow-filtered view
 without waiting for another publication or periodic root announcement. A node that
-later follows someone, pins an owner or joins a room pulls that data at once from every
-node it has connected to.
+later follows someone, pins an owner or joins a room requests that data from connected
+peers in the background. This includes peers that already have authenticated inbound
+routes and whose pushes the group accepts. The node uses the
+existing connection, preferring a dialled route if it has both. Each peer asked sees
+the requested room ID or owner DID and applies its own read policy.
 
 #### Convex DID peers
 

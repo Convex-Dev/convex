@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 import convex.api.Convex;
 import convex.core.Result;
 import convex.core.data.ACell;
+import convex.core.data.AccountKey;
 import convex.core.exceptions.StoreException;
 import convex.core.lang.RT;
 import convex.core.store.AStore;
@@ -239,7 +240,27 @@ public class NodeServer<V extends ACell> implements Closeable {
 	public CompletableFuture<ACell> pullPath(LatticePropagator source,Convex peer,
 			boolean background,ACell... path) {
 		requireAttached(source);
-		return source.pullPath(peer,background,path).thenApply(acquired -> {
+		return deliverPath(source,source.pullPath(peer,background,path),path);
+	}
+
+	/**
+	 * Pulls a path over a currently upgraded inbound route without opening a connection.
+	 * For background replication only from peers whose updates this group accepts.
+	 * A lost or refused route fails the pull. Delivery uses the same application
+	 * merge and host sync as a pull over a dialled connection.
+	 *
+	 * @param source attached propagation group that owns the inbound connection
+	 * @param key authenticated node key of the peer
+	 * @param path path to query, held unchanged until completion
+	 * @return future of the local value at the path after delivery
+	 */
+	public CompletableFuture<ACell> pullInboundPath(LatticePropagator source,AccountKey key,ACell... path) {
+		requireAttached(source);
+		return deliverPath(source,source.pullInboundPath(key,path),path);
+	}
+
+	private CompletableFuture<ACell> deliverPath(LatticePropagator source,CompletableFuture<ACell> pull,ACell[] path) {
+		return pull.thenApply(acquired -> {
 			requireAttached(source);
 			if (acquired!=null) mergeIncoming(acquired,path);
 			host.sync();

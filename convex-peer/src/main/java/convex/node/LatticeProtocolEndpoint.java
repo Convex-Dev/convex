@@ -47,6 +47,7 @@ import convex.core.util.ThreadUtils;
 import convex.core.util.Utils;
 import convex.core.util.FutureUtils;
 import convex.lattice.cursor.Root;
+import convex.net.PeerConnectionException;
 import convex.net.RequestFailures;
 import convex.peer.Config;
 
@@ -759,6 +760,39 @@ final class LatticeProtocolEndpoint implements Closeable {
 			return CompletableFuture.failedFuture(new IOException("Propagator group is stopping"));
 		}
 		return acquiror.getFuture();
+	}
+
+	/** Use the same authenticated socket for the query and any missing branches. */
+	CompletableFuture<ACell> pullInboundPath(AccountKey key,ACell[] path) {
+		AConnection route=propagator.getConnectionManager().getUpgradedInboundConnection(key);
+		if (!acceptsRoute(key,route)) return refusedRoute();
+		return route.request(LatticeTransfer.query(path),Config.DEFAULT_INTERNAL_TIMEOUT)
+			.thenComposeAsync(reply -> {
+				if (!acceptsRoute(key,route)) return refusedRoute();
+				try {
+					reply.getPayload(store);
+				} catch (BadFormatException e) {
+					return CompletableFuture.<ACell>failedFuture(e);
+				}
+				return LatticeTransfer.acquireReply(store,reply.toResult(),hash -> acquireHash(route,hash));
+			},ThreadUtils.getVirtualExecutor())
+			.thenCompose(value -> acceptsRoute(key,route)?CompletableFuture.completedFuture(value):refusedRoute());
+	}
+
+	/** Automatic pulls must stop if this group loses the route or stops accepting its updates. */
+	private boolean acceptsRoute(AccountKey key,AConnection route) {
+		if (!ownsInbound(route) || propagator.getConnectionManager().getUpgradedInboundConnection(key)!=route) return false;
+		try {
+			return propagator.getPolicy().allowsPush(key);
+		} catch (Throwable e) {
+			Utils.checkRequestFailure(e);
+			propagator.recordFailure("push policy",e);
+			return false;
+		}
+	}
+
+	private static CompletableFuture<ACell> refusedRoute() {
+		return CompletableFuture.failedFuture(new PeerConnectionException("No permitted authenticated inbound route"));
 	}
 
 	/** Correlated liveness probe on an authenticated, listener-owned return route. */

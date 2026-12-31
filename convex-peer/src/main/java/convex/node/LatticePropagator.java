@@ -1566,6 +1566,10 @@ public class LatticePropagator implements Closeable {
 			() -> LatticeTransfer.pullPath(peer,store,path));
 	}
 
+	CompletableFuture<ACell> pullInboundPath(AccountKey key,ACell[] path) {
+		return requireEndpoint().pullInboundPath(key,path);
+	}
+
 	/**
 	 * Pulls the latest lattice value from all admitted manager-owned peer clients.
 	 *

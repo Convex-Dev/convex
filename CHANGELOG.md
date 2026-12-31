@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fetch [public room](convex-social/docs/ROOMS.md#public-rooms-on-a-node) history over inbound connections without waiting for another post.
 - Complete a P2P node's `connect` to a node that is already connected to it.
 - Restart a P2P node from its store after it has connected to another node.
 - Judge a node's first requests to a restricted lattice group by the key it proves, not as unverified. ([Connection capabilities](convex-peer/docs/LATTICE_NETWORKING.md#connection-capabilities))

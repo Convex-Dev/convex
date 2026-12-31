@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -610,6 +611,7 @@ public class P2PNode implements Closeable {
 	 * with others and wants the public state of the people who have posted there
 	 * recently. The joined rooms are synced into this node's {@code :local} record, which
 	 * the host keeps; a node without a key forgets them when it closes.
+	 * Fetching is asynchronous. Watch the local rooms for the history to arrive.
 	 *
 	 * @param room room ID
 	 * @return whether it was not joined before
@@ -1754,15 +1756,17 @@ public class P2PNode implements Closeable {
 
 	/** Pulls the application's bootstrap paths from a new peer, refreshing discovery after each. */
 	private CompletableFuture<Void> pullBootstrap(Convex peer) {
-		return pullPaths(peer,application.bootstrapPaths(),this::refreshDiscovery);
+		return pullPaths(application.bootstrapPaths(),keys -> server.pullPath(propagator,peer,true,keys),
+			this::refreshDiscovery);
 	}
 
 	/** Pulls paths from a peer in order, calling the task after each. */
-	private CompletableFuture<Void> pullPaths(Convex peer,Iterable<AVector<ACell>> paths,Runnable merged) {
+	private CompletableFuture<Void> pullPaths(Iterable<AVector<ACell>> paths,
+			Function<ACell[],CompletableFuture<ACell>> pull,Runnable merged) {
 		CompletableFuture<Void> chain=CompletableFuture.completedFuture(null);
 		for (AVector<ACell> path:paths) {
 			ACell[] keys=path.toCellArray();
-			chain=chain.thenCompose(ignored -> server.pullPath(propagator,peer,true,keys)).thenRun(merged);
+			chain=chain.thenCompose(ignored -> pull.apply(keys)).thenRun(merged);
 		}
 		return chain;
 	}
@@ -1787,7 +1791,7 @@ public class P2PNode implements Closeable {
 
 	/**
 	 * Pulls what this node has come to want since it last asked, from every peer it is
-	 * connected to. A peer admitted later is asked for everything wanted by then.
+	 * connected to. Dialled peers also receive the current interests at bootstrap.
 	 */
 	private void pullNewInterests() {
 		if (!server.isRunning() || !interestsDue.compareAndSet(false,true)) return;
@@ -1799,15 +1803,24 @@ public class P2PNode implements Closeable {
 			Set<AVector<ACell>> before=interests.getAndSet(wanted);
 			List<AVector<ACell>> added=wanted.stream().filter(path -> !before.contains(path)).toList();
 			if (added.isEmpty()) return;
-			// Each peer here began its bootstrap, which read the interests of the time
+			// Prefer the dialled client if a node has both routes. An outbound-only
+			// publisher can still answer on the authenticated connection it opened.
 			for (Convex peer:initialisations.keySet()) {
 				if (!peer.isConnected()) continue;
-				pullPaths(peer,added,() -> {}).exceptionally(error -> {
-					// The peer's next announcement or bootstrap offers the same data again
-					log.debug("Could not pull new interests from node {}",peer.getVerifiedPeer(),error);
-					return null;
-				});
+				pullInterests(peer.getVerifiedPeer(),added,keys -> server.pullPath(propagator,peer,true,keys));
 			}
+			for (AccountKey key:propagator.getConnectionManager().getAuthenticatedRouteKeys()) {
+				if (dialled(key) || isBlocked(key)) continue;
+				pullInterests(key,added,keys -> server.pullInboundPath(propagator,key,keys));
+			}
+		});
+	}
+
+	private void pullInterests(AccountKey key,List<AVector<ACell>> added,Function<ACell[],CompletableFuture<ACell>> pull) {
+		pullPaths(added,pull,() -> {}).exceptionally(error -> {
+			// The peer's next announcement or bootstrap offers the same data again
+			log.debug("Could not pull new interests from node {}",key,error);
+			return null;
 		});
 	}
 

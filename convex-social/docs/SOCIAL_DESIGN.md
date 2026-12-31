@@ -109,12 +109,12 @@ their names and lets a node that carries the room carry its people too.
 Each requested owner index can carry a profile, a complete public feed
 and a following list.
 
-`P2PNode` applies this policy at both publication and inbound admission. On
-peer admission it requests `:p2p`, `:id`, each joined room at
+`P2PNode` applies this policy at both publication and inbound admission. When
+bootstrapping from a peer it dialled, it requests `:p2p`, `:id`, each joined room at
 `[:app :social-rooms <room-id>]` and the available declarations under
 `[:social <desired-did>]`. When the node comes to want something new,
-it requests that from every
-peer it has connected to. An unsolicited owner or room outside the policy is excluded from
+it asks connected peers for it, including peers on authenticated inbound routes
+whose pushes it accepts. An unsolicited owner or room outside the policy is excluded from
 incoming merges and from the next projected publication. Projection leaves
 previously acquired owners in the working root, and leaving a room drops it. See the
 [P2P guide](../../convex-p2p/docs/DISCOVERY.md#fetching-a-publishers-data)

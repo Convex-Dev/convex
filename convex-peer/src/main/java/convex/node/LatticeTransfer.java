@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import convex.api.Convex;
 import convex.core.Result;
@@ -93,10 +94,6 @@ public final class LatticeTransfer {
 		if (!peer.isConnected()) {
 			return CompletableFuture.failedFuture(new PeerConnectionException("Peer is not connected"));
 		}
-		AVector<?> queryPayload = Vectors.create(
-				MessageTag.LATTICE_QUERY, null, Vectors.create(path));
-		Message queryMessage = Message.create(MessageType.LATTICE_QUERY, queryPayload);
-
 		// A large value comes back as a partial reply (root plus direct branches,
 		// possibly preceded by DATA chunks). It must decode against this store so
 		// missing branches resolve lazily and the acquire fallback can complete it.
@@ -104,8 +101,14 @@ public final class LatticeTransfer {
 
 		// The client's request times out and reports a closed connection as a result.
 		// The reply arrives on a transport thread, which must not do store work.
-		return peer.request(queryMessage)
-			.thenComposeAsync(result -> acquireReply(peer,store,result),ThreadUtils.getVirtualExecutor());
+		return peer.request(query(path))
+			.thenComposeAsync(result -> acquireReply(store,result,hash -> peer.acquire(hash,store)),
+				ThreadUtils.getVirtualExecutor());
+	}
+
+	static Message query(ACell[] path) {
+		return Message.create(MessageType.LATTICE_QUERY,Vectors.create(
+			MessageTag.LATTICE_QUERY,null,Vectors.create(path)));
 	}
 
 	/**
@@ -117,18 +120,23 @@ public final class LatticeTransfer {
 	 *
 	 * <p>Either way the value ends persisted, never announced.</p>
 	 */
-	private static CompletableFuture<ACell> acquireReply(Convex peer,AStore store,Result result) {
+	static CompletableFuture<ACell> acquireReply(AStore store,Result result,
+			Function<Hash,CompletableFuture<ACell>> acquire) {
 		if (result.isError()) return CompletableFuture.failedFuture(new ResultException(result));
 		ACell receivedValue = result.getValue();
 		if (receivedValue == null) return CompletableFuture.completedFuture(null);
 
 		HashSet<Hash> missing = new HashSet<>();
 		Ref.get(receivedValue).findMissing(missing, 1);
-		if (!missing.isEmpty()) {
-			return peer.<ACell>acquire(Hash.get(receivedValue), store)
-				.orTimeout(PULL_ACQUIRE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-		}
 		try {
+			if (!missing.isEmpty()) {
+				// The selected subtree may be embedded in its parent. The publisher
+				// then has no separate entry for its hash. Stage the top cell from
+				// the reply so acquisition requests only the missing branches.
+				Cells.store(receivedValue,store);
+				return acquire.apply(Hash.get(receivedValue))
+					.orTimeout(PULL_ACQUIRE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+			}
 			// Not announced: the value has not been through this node's merge, and
 			// announcing it would mark its cells as already shared, leaving them out of
 			// the novelty of this node's next publication.

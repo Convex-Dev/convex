@@ -555,6 +555,7 @@ it accepts at either scope.
 | Operation | How to use it |
 | --- | --- |
 | Pull once | `LatticeTransfer.pullPath(peer, store, path)` acquires the value into a caller-supplied store. `group.pullPath(peer, path)` uses the group's store. `node.pullPath(group, peer, path)` also delivers it to the host, syncs and reads the local result. |
+| Pull from a peer that connected to you | `node.pullInboundPath(group, peerKey, path)` uses the group's upgraded inbound connection for the query and any missing data. The group must accept pushes from that key and the peer must allow reads. The result goes through the same host merge and sync as `node.pullPath`. |
 | Push once | `group.pushPath(peer, path)` or `node.pushPath(group, peer, path)` sends the announced value at the same path. `LatticeTransfer.pushPath(peer, value, path)` sends a caller-supplied value that fits in one message. |
 | Keep a group view current | The propagator broadcasts changes to its projected root and can periodically reannounce it. |
 | Keep one path current | An application can send successive path updates and pull the current value after a gap. A single query does not register a remote subscription or narrow the group's broadcasts. |

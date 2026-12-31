@@ -220,13 +220,18 @@ joined.
 
 ```java
 var room = node.createRoom(aliceKey, "Gardening");   // creates, joins and shares
-node.joinRoom(id);                                   // fetches from connected peers
-node.rooms().room(id).post(aliceKey, "Which roses?");
+room.post(aliceKey, "Which roses?");
 node.getNodeServer().getHost().sync();               // shares the post
 ```
 
 `createRoom(did, key, name)` opens the room as another identity that the key signs for,
 such as a hosted agent.
+
+To join an existing public room, call `node.joinRoom(id)`. A return value of
+`true` means the node newly joined. It requests history asynchronously from
+connected peers, including those with an authenticated inbound route. Watch the
+node's cursor and check `node.rooms().room(id)` for the local copy. It can remain
+`null` if no peer supplies the room.
 
 Joined rooms are kept in the node's private `:local` record. Joining a room also
 replicates the public social state of its recent authors, as the

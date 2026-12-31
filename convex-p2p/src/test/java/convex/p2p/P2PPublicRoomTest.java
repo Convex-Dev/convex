@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.File;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -12,18 +13,25 @@ import org.junit.jupiter.api.Test;
 
 import convex.auth.did.DID;
 import convex.core.crypto.AKeyPair;
-import convex.core.data.Strings;
-import convex.core.data.prim.CVMBool;
-import convex.core.data.prim.CVMLong;
+import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AMap;
 import convex.core.data.AString;
 import convex.core.data.Blob;
 import convex.core.data.Maps;
+import convex.core.data.Strings;
 import convex.core.data.Vectors;
+import convex.core.data.prim.CVMBool;
+import convex.core.data.prim.CVMLong;
+import convex.core.exceptions.ResultException;
+import convex.core.lang.RT;
 import convex.core.store.MemoryStore;
 import convex.etch.EtchStore;
+import convex.net.PeerConnectionException;
+import convex.node.LatticeGroupPolicy;
+import convex.node.LatticePropagatorConfig;
 import convex.node.NodeConfig;
+import convex.social.PublicRooms;
 
 /** Public rooms and the people in them, shared by nodes that want them. */
 class P2PPublicRoomTest {
@@ -83,6 +91,84 @@ class P2PPublicRoomTest {
 				bh.sync();
 				await(when(a,() -> room.get(answer)!=null));
 				assertEquals(b.rooms().room(id).get(answer),room.get(answer));
+			}
+		}
+	}
+
+	/** The only publisher cannot be dialled. Joining must not wait for another announcement. */
+	@Test void inboundOnlyLateJoinFetchesQuietRoomHistory() throws Exception {
+		try (var hs=new MemoryStore(); var as=new MemoryStore()) {
+			var hub=P2PNode.create(hs,NodeConfig.localNetwork(),hubKey).serveAllInbound();
+			var a=P2PNode.create(as,NodeConfig.create(Maps.of(NodeConfig.PORT,-1,NodeConfig.ALLOW_PRIVATE_URL,true,
+				LatticePropagatorConfig.ROOT_ANNOUNCEMENT_INTERVAL,0)),aliceNode);
+			try (var hh=hub.getNodeServer().getHost(); var ah=a.getNodeServer().getHost(); hub; a) {
+				hub.launch();
+				a.launch();
+				var peer=a.connect(hubKey.getAccountKey(),hub.getHostAddress()).get(10,TimeUnit.SECONDS);
+				var inbound=hub.whenInboundConnectionUpgraded(aliceNode.getAccountKey()).get(10,TimeUnit.SECONDS);
+				a.propagationGroup().setPolicy(LatticeGroupPolicy.DEFAULT.withUpdates(k -> false));
+				var room=a.createRoom(alice,"Gardening");
+				var id=room.roomID();
+				var post=room.post(alice,"Which roses?");
+				ah.sync();
+				var history=room.value();
+				await(a.propagationGroup().whenAnnounced(root -> history.equals(RT.getIn(root,Keywords.APP,PublicRooms.KEY,id))));
+				// Confirm delivery while the hub still has no interest in this room.
+				assertFalse(a.getNodeServer().push(a.propagationGroup(),peer).get(10,TimeUnit.SECONDS).isError());
+				assertNull(hub.rooms().room(id));
+				assertTrue(hub.joinRoom(id));
+				await(when(hub,() -> hub.rooms().room(id)!=null && hub.rooms().room(id).get(post)!=null));
+				assertEquals(room.get(post),hub.rooms().room(id).get(post));
+				assertNull(hub.propagationGroup().getConnectionManager().getConnection(aliceNode.getAccountKey()));
+				hub.propagationGroup().getConnectionManager().removeUpgradedInboundConnection(inbound);
+				var lost=assertThrows(ExecutionException.class,() -> await(hub.getNodeServer().pullInboundPath(
+					hub.propagationGroup(),aliceNode.getAccountKey(),Keywords.APP,PublicRooms.KEY,id)));
+				assertInstanceOf(PeerConnectionException.class,lost.getCause());
+			}
+		}
+	}
+
+	/** Even the first copy of a large room and its author's profile can arrive on the return route. */
+	@Test void inboundPullAcquiresMissingBranchesAndHonoursBothPolicies() throws Exception {
+		try (var hs=new MemoryStore(); var as=new MemoryStore()) {
+			var hub=P2PNode.create(hs,NodeConfig.localNetwork(),hubKey).serveAllInbound();
+			var a=P2PNode.create(as,NodeConfig.create(Maps.of(NodeConfig.PORT,-1,NodeConfig.ALLOW_PRIVATE_URL,true,
+				LatticePropagatorConfig.MAX_DELTA_MESSAGE_SIZE,4096,LatticePropagatorConfig.MAX_DELTA_BROADCAST_SIZE,4096)),aliceNode);
+			try (var hh=hub.getNodeServer().getHost(); var ah=a.getNodeServer().getHost(); hub; a) {
+				hub.launch();
+				a.launch();
+				await(a.connect(hubKey.getAccountKey(),hub.getHostAddress()));
+				var key=aliceNode.getAccountKey();
+				await(hub.whenInboundConnectionUpgraded(key));
+				// Suppress broadcasts so no branch can arrive before it is requested.
+				var quiet=LatticeGroupPolicy.DEFAULT.withUpdates(k -> false);
+				a.propagationGroup().setPolicy(quiet);
+				a.social(alice).user(alice.getAccountKey()).profile().setName("Alice");
+				var room=a.createRoom(alice,"Gardening");
+				var id=room.roomID();
+				var post=room.post(alice,"Roses ".repeat(3000));
+				ah.sync();
+				var history=room.value();
+				await(a.propagationGroup().whenAnnounced(root -> history.equals(RT.getIn(root,Keywords.APP,PublicRooms.KEY,id))));
+				var group=hub.propagationGroup();
+				var server=hub.getNodeServer();
+				group.setPolicy(LatticeGroupPolicy.READ_ONLY);
+				var local=assertThrows(ExecutionException.class,() ->
+					await(server.pullInboundPath(group,key,Keywords.APP,PublicRooms.KEY,id)));
+				assertInstanceOf(PeerConnectionException.class,local.getCause());
+				group.setPolicy(LatticeGroupPolicy.DEFAULT);
+				a.propagationGroup().setPolicy(quiet.withRead(k -> false));
+				var remote=assertThrows(ExecutionException.class,() ->
+					await(server.pullInboundPath(group,key,Keywords.APP,PublicRooms.KEY,id)));
+				assertInstanceOf(ResultException.class,remote.getCause());
+				assertNull(hs.refForHash(room.envelope(post).getHash()));
+				assertTrue(history.isEmbedded());
+				assertNull(as.refForHash(history.getHash()));
+				a.propagationGroup().setPolicy(quiet);
+				assertTrue(hub.joinRoom(id));
+				await(when(hub,() -> hub.rooms().room(id)!=null && hub.rooms().room(id).get(post)!=null));
+				assertEquals(room.get(post),hub.rooms().room(id).get(post));
+				await(when(hub,() -> Strings.create("Alice").equals(hub.social().user(alice.getAccountKey()).profile().name())));
 			}
 		}
 	}
@@ -156,16 +242,25 @@ class P2PPublicRoomTest {
 		try (var store=EtchStore.createTemp("p2p-service")) { file=store.getFile(); }
 		AMap<AString,ACell> settings=Maps.of(NodeConfig.PORT,CVMLong.create(-1),
 			P2PNode.STORE,file.getPath(),P2PNode.KEYPAIR,aliceNode.getSeed().toHexString());
-		Blob id;
-		try (var hub=P2PService.open(new MemoryStore(),NodeConfig.localNetwork(),AKeyPair.generate());
+		Blob id,post;
+		var config=NodeConfig.create(NodeConfig.localNetwork().getMap()
+			.assoc(LatticePropagatorConfig.MAX_DELTA_MESSAGE_SIZE,CVMLong.create(4096))
+			.assoc(LatticePropagatorConfig.MAX_DELTA_BROADCAST_SIZE,CVMLong.create(4096)));
+		try (var hub=P2PService.open(new MemoryStore(),config,AKeyPair.generate());
 				var service=P2PService.open(settings)) {
-			id=hub.node().createRoom(alice,"Gardening ".repeat(100)).roomID();
+			var room=hub.node().createRoom(alice,"Gardening ".repeat(100));
+			id=room.roomID();
+			post=room.post(alice,"Roses ".repeat(3000));
+			hub.node().getNodeServer().getHost().sync();
+			var history=room.value();
+			await(hub.node().propagationGroup().whenAnnounced(root -> history.equals(RT.getIn(root,Keywords.APP,PublicRooms.KEY,id))));
 			service.node().joinRoom(id);
 			service.node().connect(hub.node().getNodeKey(),hub.node().getHostAddress()).get(10,TimeUnit.SECONDS);
 			assertNotNull(service.node().rooms().room(id).name());
 		}
 		try (var service=P2PService.open(settings)) {
 			assertEquals(Strings.create("Gardening ".repeat(100)),service.node().rooms().room(id).name());
+			assertNotNull(service.node().rooms().room(id).get(post));
 		}
 	}
 
