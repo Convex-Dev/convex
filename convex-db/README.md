@@ -269,7 +269,11 @@ decodes itself, as pgjdbc requests for numbers, timestamps and byte strings once
 statement is prepared server-side.
 
 A client can limit the rows it receives, or fetch a large result in batches within a
-transaction (`setMaxRows` and `setFetchSize` in pgjdbc).
+transaction (`setMaxRows` and `setFetchSize` in pgjdbc). A portal expires when its
+transaction ends, including at `Sync` outside an explicit transaction. A named
+prepared statement survives and can be bound again. Its result description stays
+fixed even while a portal is suspended. If a new binding would change that
+description, the server returns SQLSTATE `0A000`.
 
 ### Client discovery
 

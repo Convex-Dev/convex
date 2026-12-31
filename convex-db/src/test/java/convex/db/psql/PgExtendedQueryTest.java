@@ -122,8 +122,7 @@ public class PgExtendedQueryTest {
 		assertEquals("TD[" + dbName + "]CZ", simple("SHOW search_path"));
 	}
 
-	@Test
-	void searchPathRebindsNamedQueriesAndFollowsTransactions() {
+	private void openMultiSchema() {
 		channel.finishAndReleaseAll();
 		var database = MultiSchemaDatabase.create();
 		channel = new EmbeddedChannel(new PgProtocolHandler(() -> {
@@ -132,6 +131,11 @@ public class PgExtendedQueryTest {
 		}, null));
 		channel.writeInbound(new PgMessageDecoder.StartupMessage(3, 0, Map.of("user", "testuser", "database", "test")));
 		responses();
+	}
+
+	@Test
+	void searchPathRebindsNamedQueriesAndFollowsTransactions() {
+		openMultiSchema();
 		assertEquals("CCCCCZ", simple("CREATE SCHEMA \"A,B\"; CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER); "
 				+ "CREATE TABLE \"A,B\".t(id INTEGER PRIMARY KEY, v INTEGER); INSERT INTO t VALUES(1,10); "
 				+ "INSERT INTO \"A,B\".t VALUES(1,20)"));
@@ -354,6 +358,45 @@ public class PgExtendedQueryTest {
 		assertEquals(1, prepares.get());
 	}
 
+	@Test void suspendedStatementKeepsItsResultTypeAcrossSearchPaths() {
+		openMultiSchema();
+		assertEquals("CCCCCZ", simple("CREATE SCHEMA other; CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER); "
+				+ "CREATE TABLE other.t(id INTEGER PRIMARY KEY, v VARCHAR); INSERT INTO t VALUES(1,10); "
+				+ "INSERT INTO other.t VALUES(1,'text')"));
+		for (boolean parameter : List.of(true, false)) {
+			assertEquals("CZ", simple("BEGIN"));
+			parse("s", "SELECT v FROM t" + (parameter ? " WHERE id=$1" : ""), parameter ? new int[]{PgType.INT4} : new int[0]);
+			var args = parameter ? new String[]{"1"} : new String[0];
+			bindPortal("first", "s", args);
+			assertEquals("2D[10]sZ", fetch("first", 1));
+			assertEquals("CZ", simple("SET LOCAL search_path TO other"));
+			channel.writeInbound(new PgMessageDecoder.Describe((byte) 'P', "first"));
+			channel.writeInbound(PgMessageDecoder.Flush.INSTANCE);
+			assertEquals("T", responses(), "a suspended portal still describes its original rows");
+			assertEquals(1, openStatements.get());
+			assertEquals("2E(0A000 RevalidateCachedQuery)Z", run("s", args));
+			assertEquals("CZ", simple("ROLLBACK"));
+			assertEquals("2D[10]CZ", run("s", args));
+			assertEquals(1, openStatements.get());
+		}
+	}
+
+	@Test void transactionEndExpiresAllPortalsButKeepsTheStatement() {
+		parse("s", "SELECT id FROM users WHERE id=$1", PgType.INT8);
+		for (String end : List.of("COMMIT", "ROLLBACK")) {
+			assertEquals("CZ", simple("BEGIN"));
+			bindPortal("bound", "s", "1");
+			bindPortal("done", "s", "2");
+			assertEquals("22D[2]CZ", fetch("done", 0));
+			assertEquals("CZ", simple(end));
+			assertEquals("E(34000)Z", fetch("done", 0));
+			assertEquals("E(34000)Z", fetch("bound", 0));
+		}
+		assertEquals("2D[1]CZ", run("s", "1"));
+		assertEquals("E(34000)Z", fetch("", 0), "Sync ends the implicit transaction");
+		assertEquals("2D[2]CZ", run("s", "2"));
+	}
+
 	@Test
 	public void testClosingSuspendedPortals() {
 		insertItems(3);
@@ -450,25 +493,27 @@ public class PgExtendedQueryTest {
 
 	@Test
 	public void testPortalOutlivesReplacedStatementWithoutLeaking() {
+		assertEquals("CZ", simple("BEGIN"));
 		parse("s1", "SELECT name FROM users WHERE id = $1", PgType.INT8);
-		bind("s1", "2");
+		for (int i = 0; i < 3; i++) bindPortal("old" + i, "s1", "2");
 		channel.writeInbound(PgMessageDecoder.Flush.INSTANCE);
-		assertEquals("2", responses());
+		assertEquals("222", responses());
 		parse("s1", "SELECT email FROM users WHERE id = $1", PgType.INT8);
 		for (int i = 0; i < 3; i++) {
-			channel.writeInbound(new PgMessageDecoder.Describe((byte) 'P', ""));
+			channel.writeInbound(new PgMessageDecoder.Describe((byte) 'P', "old" + i));
 			channel.writeInbound(PgMessageDecoder.Flush.INSTANCE);
 			assertEquals("T", responses());
 			assertEquals(0, openStatements.get());
-			channel.writeInbound(new PgMessageDecoder.Execute("", 0));
+			channel.writeInbound(new PgMessageDecoder.Execute("old" + i, 0));
 			channel.writeInbound(PgMessageDecoder.Sync.INSTANCE);
 			assertEquals("D[Bob]CZ", responses());
 			assertEquals(0, openStatements.get());
 		}
 		assertEquals("2D[bob@example.com]CZ", run("s1", "2"));
+		bind("s1", "2");
 		channel.writeInbound(new PgMessageDecoder.Close((byte) 'S', "s1"));
 		channel.writeInbound(PgMessageDecoder.Flush.INSTANCE);
-		assertEquals("3", responses());
+		assertEquals("23", responses());
 		channel.writeInbound(new PgMessageDecoder.Execute("", 0));
 		channel.writeInbound(PgMessageDecoder.Sync.INSTANCE);
 		assertEquals("D[bob@example.com]CZ", responses());
@@ -495,6 +540,7 @@ public class PgExtendedQueryTest {
 
 	@Test
 	public void testDetachedPortalClosesStatementOnError() {
+		assertEquals("CZ", simple("BEGIN"));
 		parse("s1", "SELECT 10 / $1 FROM users WHERE id = 2", PgType.INT8);
 		bind("s1", "0");
 		channel.writeInbound(PgMessageDecoder.Flush.INSTANCE);

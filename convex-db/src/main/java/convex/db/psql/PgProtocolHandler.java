@@ -442,7 +442,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private void endTransaction(boolean commit) throws SQLException {
 		if (transactionStatus == ReadyForQuery.IDLE) return;
 		transactionStatus = ReadyForQuery.IDLE;
-		closeSuspended();
+		closePortals();
 		boolean committed = false;
 		try {
 			if (commit) {
@@ -475,7 +475,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private void sendReadyForQuery(ChannelHandlerContext ctx) {
 		control.ready();
 		boolean idle = transactionStatus == ReadyForQuery.IDLE;
-		if (idle) closeSuspended();
+		if (idle) closePortals();
 		write(ctx, idle ? ReadyForQuery.IDLE_INSTANCE : new ReadyForQuery(transactionStatus));
 		ctx.flush();
 	}
@@ -613,10 +613,14 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	// ========== Extended Query Protocol ==========
 
-	/**
-	 * Prepared statement info - stores the query and parameter types.
-	 */
-	private record PreparedStmt(String name, String query, int[] paramTypes) {}
+	/** The result description belongs to the Parse, even while a portal owns the JDBC statement. */
+	private static final class PreparedStmt {
+		final PgMessageDecoder.Parse parse;
+		RowDescription description;
+		Kept kept;
+
+		PreparedStmt(PgMessageDecoder.Parse parse) { this.parse = parse; }
+	}
 
 	/**
 	 * Portal info - a bound prepared statement ready for execution.
@@ -627,11 +631,8 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	private final Map<String, PreparedStmt> statements = new java.util.HashMap<>();
 	// Portals are bound statements ready to execute (Bind creates these)
 	private final Map<String, Portal> portals = new java.util.HashMap<>();
-	// The JDBC statement prepared for each statement above, made on its first Execute and
-	// reused for every later one: binding new values and executing again skips parsing and
-	// planning. By identity: a statement parsed again under the same name is a new one.
+	// The reusable JDBC statement and the search path under which it was prepared.
 	private record Kept(PreparedStatement statement, List<String> path) {}
-	private final Map<PreparedStmt, Kept> jdbcStatements = new java.util.IdentityHashMap<>();
 
 	/**
 	 * The rest of a portal's rows, after an Execute that reached its limit. It owns the JDBC
@@ -648,10 +649,10 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		Suspended rest = suspended.remove(portalName);
 		if (rest == null) return;
 		PreparedStmt stmt = rest.stmt();
-		boolean reusable = statements.get(stmt.name()) == stmt && !jdbcStatements.containsKey(stmt);
+		boolean reusable = statements.get(stmt.parse.name()) == stmt && stmt.kept == null;
 		try {
 			if (reusable) {
-				jdbcStatements.put(stmt, rest.kept()); // first, so it is closed with the rest if this fails
+				stmt.kept = rest.kept(); // first, so it is closed with the rest if this fails
 				rest.rows().close();
 			} else {
 				rest.kept().statement().close(); // closes its rows
@@ -661,12 +662,10 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		}
 	}
 
-	/** Drops every portal with rows left, at the end of their transaction. */
-	private void closeSuspended() {
-		for (String name : List.copyOf(suspended.keySet())) {
-			portals.remove(name);
-			closeRows(name);
-		}
+	/** Bound, suspended and completed portals all expire together. Parsed statements survive. */
+	private void closePortals() {
+		portals.clear();
+		for (String name : List.copyOf(suspended.keySet())) closeRows(name);
 	}
 
 	private List<String> currentPath() { return searchPath == null ? null : searchPath.current(); }
@@ -683,7 +682,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 			log.debug("Parse: name='{}', query='{}'", name, query);
 
 			// Store the prepared statement, closing an existing one with the same name (PostgreSQL behavior)
-			closeJdbcStatement(statements.put(name, new PreparedStmt(name, query, parse.paramTypes())));
+			closeJdbcStatement(statements.put(name, new PreparedStmt(parse)));
 
 			write(ctx, ParseComplete.INSTANCE);
 		} catch (Exception e) {
@@ -750,7 +749,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 				}
 
 				RowDescription rows = stoppable(ctx, () -> describeRows(stmt));
-				write(ctx, new ParameterDescription(stmt.paramTypes()));
+				write(ctx, new ParameterDescription(stmt.parse.paramTypes()));
 				write(ctx, (rows == null) ? NoData.INSTANCE : rows);
 			} else {
 				// Describe portal
@@ -764,9 +763,12 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 					return;
 				}
 
-				RowDescription rows = stoppable(ctx, () -> describeRows(portal.stmt()));
+				RowDescription rows = suspended.containsKey(describe.name()) ? portal.stmt().description
+						: stoppable(ctx, () -> describeRows(portal.stmt()));
 				write(ctx, (rows == null) ? NoData.INSTANCE : rows);
 			}
+		} catch (ResultTypeChanged e) {
+			writeExtendedError(ctx, e.response());
 		} catch (Exception e) {
 			reportQueryFailure(e);
 			writeExtendedError(ctx, ErrorResponse.fromException(e));
@@ -795,7 +797,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 				return;
 			}
 
-			String query = portal.stmt().query();
+			String query = portal.stmt().parse.query();
 			if (query == null || query.trim().isEmpty()) {
 				write(ctx, new EmptyQueryResponse());
 				return;
@@ -815,15 +817,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 				if (ended) closeRows(portalName);
 			}
 		} catch (ResultTypeChanged e) {
-			log.debug("Execute error: {}", e.getMessage());
-			// PostgreSQL's routine for this error, by which clients such as pgjdbc know to
-			// prepare the statement again
-			writeExtendedError(ctx, ErrorResponse.builder()
-				.severity("ERROR")
-				.code(e.getSQLState())
-				.message(e.getMessage())
-				.routine("RevalidateCachedQuery")
-				.build());
+			writeExtendedError(ctx, e.response());
 		} catch (SQLException e) {
 			reportQueryFailure(e);
 			writeExtendedError(ctx, ErrorResponse.fromException(e));
@@ -841,7 +835,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	/** A portal may outlive its named statement, but cannot keep an unreachable JDBC cache entry. */
 	private void closeDetachedPortalStatement(Portal portal) {
-		if (portal != null && statements.get(portal.stmt().name()) != portal.stmt()) {
+		if (portal != null && statements.get(portal.stmt().parse.name()) != portal.stmt()) {
 			closeJdbcStatement(portal.stmt());
 		}
 	}
@@ -855,19 +849,19 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		byte[][] paramValues = portal.paramValues();
 		short[] paramFormats = portal.paramFormats();
 		short[] resultFormats = portal.resultFormats();
-		String sql = rewriteQuery(stmt.query());
+		String sql = rewriteQuery(stmt.parse.query());
 		String jdbcSql = jdbcSql(sql);
 
 		// A described portal must keep its result type even if it has no parameters, and one
 		// with a row limit needs a statement that can stay open.
-		if ((paramValues == null || paramValues.length == 0) && !jdbcStatements.containsKey(stmt)
+		if ((paramValues == null || paramValues.length == 0) && stmt.kept == null && stmt.description == null
 				&& (maxRows <= 0 || !returnsRows(jdbcSql))) {
-			executeQuery(ctx, stmt.query(), false, resultFormats);
+			executeQuery(ctx, stmt.parse.query(), false, resultFormats);
 			return;
 		}
 
-		int[] paramTypes = stmt.paramTypes();
-		boolean kept = jdbcStatements.containsKey(stmt);
+		int[] paramTypes = stmt.parse.paramTypes();
+		boolean kept = stmt.kept != null;
 		PreparedStatement pstmt = keptStatement(stmt, jdbcSql);
 		boolean hasResultSet;
 		try {
@@ -875,15 +869,19 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		} catch (SQLException | RuntimeException e) {
 			// A table the kept statement uses has changed since it was prepared
 			if (!kept || !isStalePlan(e)) throw e;
-			pstmt = prepareAgain(stmt, pstmt, jdbcSql);
+			pstmt = prepare(stmt, jdbcSql);
 			hasResultSet = bindAndExecute(pstmt, paramValues, paramFormats, paramTypes);
 		}
 		if (hasResultSet) {
 			ResultSet rs = pstmt.getResultSet();
 			boolean open = false;
 			try {
+				if (stmt.description == null) stmt.description = RowDescription.fromMetaData(rs.getMetaData());
 				open = !sendRows(ctx, rs, resultFormats, maxRows);
-				if (open) suspended.put(portalName, new Suspended(rs, stmt, jdbcStatements.remove(stmt)));
+				if (open) {
+					suspended.put(portalName, new Suspended(rs, stmt, stmt.kept));
+					stmt.kept = null;
+				}
 			} finally {
 				if (!open) rs.close();
 			}
@@ -931,19 +929,20 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	}
 
 	/**
-	 * Prepares a kept statement again after a table it uses changed (CAD039). Like PostgreSQL,
-	 * the new JDBC statement replaces the old one only if it returns rows of the same
-	 * description, since the client may decode rows by the old one. Otherwise the old one
-	 * stays, so every execution fails with 0A000 until the client parses the statement again.
+	 * Prepare on first use, after a binding change or while another portal owns the old
+	 * statement. A client can still decode rows by the original description (CAD039).
 	 */
-	private PreparedStatement prepareAgain(PreparedStmt stmt, PreparedStatement old, String jdbcSql) throws SQLException {
+	private PreparedStatement prepare(PreparedStmt stmt, String jdbcSql) throws SQLException {
 		PreparedStatement fresh = connection.prepareStatement(jdbcSql);
-		if (!java.util.Objects.equals(describe(old), describe(fresh))) {
-			fresh.close();
-			throw new ResultTypeChanged();
+		try {
+			if (stmt.description != null && !stmt.description.equals(describe(fresh))) throw new ResultTypeChanged();
+		} catch (SQLException | RuntimeException e) {
+			try { fresh.close(); } catch (SQLException close) { e.addSuppressed(close); }
+			throw e;
 		}
-		jdbcStatements.put(stmt, new Kept(fresh, currentPath()));
-		old.close();
+		var old = stmt.kept;
+		stmt.kept = new Kept(fresh, currentPath());
+		if (old != null) old.statement().close();
 		return fresh;
 	}
 
@@ -976,28 +975,25 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 	 * returns no rows.
 	 */
 	private RowDescription describeRows(PreparedStmt stmt) throws SQLException {
-		if (PgTransactionControl.classify(stmt.query()) != null || deallocateTarget(stmt.query()) != null) return null;
+		String query = stmt.parse.query();
+		if (PgTransactionControl.classify(query) != null || deallocateTarget(query) != null) return null;
 		for (var setting : settings) {
-			var command = setting.parse(stmt.query());
+			var command = setting.parse(query);
 			if (command != null) return command.shows() ? setting.description() : null;
 		}
-		if (SET.matcher(stmt.query()).lookingAt()) return null;
-		String sql = rewriteQuery(stmt.query());
+		if (SET.matcher(query).lookingAt()) return null;
+		String sql = rewriteQuery(query);
 		String jdbcSql = jdbcSql(sql);
 		if (!returnsRows(jdbcSql)) return null;
-		return describe(keptStatement(stmt, jdbcSql));
+		var kept = keptStatement(stmt, jdbcSql);
+		if (stmt.description == null) stmt.description = describe(kept);
+		return stmt.description;
 	}
 
 	/** The JDBC statement kept for a client's prepared statement, prepared on first use. */
 	private PreparedStatement keptStatement(PreparedStmt stmt, String jdbcSql) throws SQLException {
-		var kept = jdbcStatements.get(stmt);
-		if (kept == null) {
-			kept = new Kept(connection.prepareStatement(jdbcSql), currentPath());
-			jdbcStatements.put(stmt, kept);
-		} else if (!Objects.equals(kept.path(), currentPath())) {
-			// A different table can have the same name but a different row description.
-			return prepareAgain(stmt, kept.statement(), jdbcSql);
-		}
+		var kept = stmt.kept;
+		if (kept == null || !Objects.equals(kept.path(), currentPath())) return prepare(stmt, jdbcSql);
 		return kept.statement();
 	}
 
@@ -1019,6 +1015,12 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 		ResultTypeChanged() {
 			super("cached plan must not change result type", "0A000");
+		}
+
+		/** pgjdbc recognises this routine and can prepare the statement again. */
+		ErrorResponse response() {
+			return ErrorResponse.builder().severity("ERROR").code(getSQLState()).message(getMessage())
+					.routine("RevalidateCachedQuery").build();
 		}
 	}
 
@@ -1270,7 +1272,9 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 
 	/** Closes the JDBC statement prepared for a statement that is closed or replaced, if there is one. */
 	private void closeJdbcStatement(PreparedStmt stmt) {
-		var kept = jdbcStatements.remove(stmt);
+		if (stmt == null) return;
+		var kept = stmt.kept;
+		stmt.kept = null;
 		if (kept != null) {
 			try {
 				kept.statement().close();
@@ -1284,7 +1288,7 @@ public class PgProtocolHandler extends ChannelInboundHandlerAdapter {
 		// A statement that fails to close, by any exception, leaves the rest and the connection to close
 		Cleanup cleanup = new Cleanup();
 		for (String portal : List.copyOf(suspended.keySet())) cleanup.run(() -> closeRows(portal));
-		for (PreparedStmt stmt : new java.util.ArrayList<>(jdbcStatements.keySet())) {
+		for (PreparedStmt stmt : statements.values()) {
 			cleanup.run(() -> closeJdbcStatement(stmt));
 		}
 		Connection c = connection;
