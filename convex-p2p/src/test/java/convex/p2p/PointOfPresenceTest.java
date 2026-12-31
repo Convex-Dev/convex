@@ -80,7 +80,7 @@ public class PointOfPresenceTest {
 		dave=P2PNode.create(daveStore,NodeConfig.port(-1),daveKey)
 			.pointsOfPresence(bobNodeKey);
 
-		bob.launch();
+		launchHub(bob);
 		alice.launch();
 		dave.launch();
 		Convex aliceToBob=alice.connect(bobNodeKey,bob.getHostAddress())
@@ -204,7 +204,7 @@ public class PointOfPresenceTest {
 			.serveAllInbound().relayMessages();
 		alice=P2PNode.create(aliceStore,NodeConfig.port(-1),aliceKey,P2PLattice.ROOT);
 		dave=P2PNode.create(daveStore,NodeConfig.port(-1),daveKey,P2PLattice.ROOT);
-		bob.launch();
+		launchHub(bob);
 		alice.launch();
 		dave.launch();
 		var first=Strings.create("first");
@@ -233,6 +233,16 @@ public class PointOfPresenceTest {
 		for (P2PNode leaf:List.of(alice,dave)) {
 			assertEquals(Set.of(hub),leaf.propagationGroup().getConnectionManager().getAuthenticatedRouteKeys());
 		}
+	}
+
+	/**
+	 * Launches a hub and waits until it serves its own record. It announces the record
+	 * after launch returns, and a leaf that connects before then pulls a registry without it.
+	 */
+	private static void launchHub(P2PNode hub) throws Exception {
+		hub.launch();
+		hub.propagationGroup().whenAnnounced(root ->
+			RT.getIn(root,P2PLattice.KEY_P2P,P2PLattice.KEY_NODES,hub.getNodeKey())!=null).get(5,TimeUnit.SECONDS);
 	}
 
 	private static AHashMap<Keyword,ACell> nodeInfo(P2PNode node,AccountKey key) {
