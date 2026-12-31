@@ -174,6 +174,47 @@ over HTTPS when the user asks. `did:convex` is resolved locally, from the
 - **A new key.** Wherever the user can act and holds no key, the same action
   makes one and saves it in the key ring.
 
+## Nodes and connections
+
+The desktop node connects to other nodes, and can let them connect to it. The
+platform's [connection capabilities](../../../convex-peer/docs/LATTICE_NETWORKING.md#connection-capabilities)
+and [discovery actions](../../../convex-p2p/docs/DISCOVERY.md) apply; the
+desktop adds the user's choices.
+
+- **A connection is between nodes.** It proves a node key and nothing about
+  the people a node serves. People stay authorised by their signatures on
+  what they publish, so an identity hosted by another node's key is shown and
+  verified as any other author is.
+- **A node is an identity too.** It is shown with the chip of its key's
+  `did:key`, and named in the address book like anyone else.
+- **Saving a node, connecting out to it and letting it connect in are separate
+  acts.** A node the desktop dials is served on that connection. Nodes that
+  dial in are refused unless the user has allowed them.
+- **Letting in is off until turned on.** The node listens only when the user
+  says so, on this computer alone unless they choose all networks. The user
+  then chooses between nodes they allow and anyone.
+- **A grant names one node key.** It is kept with the node's admission state,
+  beside its blocklist, and never in the address book. A blocked node stays
+  out even if allowed.
+- **A node that tries and is refused becomes a request.** It is shown once it
+  has proved its key, for the user to allow or block. Requests are not kept.
+- **What a person publishes about their nodes helps find a node.** It grants
+  nothing.
+
+A grant today covers the node's one public view. Other kinds of connection,
+such as a client of the node or a peer that shares private data, are separate
+grants to design; an allowed node's entry has room to say which it holds.
+
+| Part | Responsibility | Lifetime | Owner | Class |
+|------|----------------|----------|-------|-------|
+| Listener | Accepts sockets, when turned on | Node run | Desktop user | `LatticeListener`, node settings |
+| Node proof | Establishes the remote node key | Connection | Platform | Challenge and response |
+| Access policy | Who may read, receive updates and push | Node run | Desktop node | `LatticeGroupPolicy` |
+| Allowed nodes | Nodes the user lets connect in | Persistent, in the node's `:local` record | Desktop user | `AccessList`, to add beside the blocklist |
+| Blocked nodes | Nodes and addresses always refused | Persistent, in the node's `:local` record | Desktop user | `Blocklist` |
+| Requests | Proved nodes that were refused | Node run | Desktop node | To add |
+| Network view | Shows this node, its connections, the lists and requests | View | Window | To add, from Social's network tab |
+
 ## Open questions
 
 - **Names for accounts.** A local name for a `did:convex` identity has to
