@@ -1566,7 +1566,15 @@ public class LatticePropagator implements Closeable {
 			() -> LatticeTransfer.pullPath(peer,store,path));
 	}
 
-	CompletableFuture<ACell> pullInboundPath(AccountKey key,ACell[] path) {
+	/**
+	 * Acquires a value over the group's authenticated inbound route, subject to
+	 * its admission policy. Like {@link #pullPath(Convex, ACell...)}, this
+	 * returns untrusted data. The caller supplies the validating merge.
+	 * @param key authenticated node
+	 * @param path path in its announced view
+	 * @return acquired value or null for an absent path
+	 */
+	public CompletableFuture<ACell> pullInboundPath(AccountKey key,ACell... path) {
 		return requireEndpoint().pullInboundPath(key,path);
 	}
 

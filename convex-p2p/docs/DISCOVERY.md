@@ -18,6 +18,30 @@ exercises this with `P2PLattice.ROOT` and memory stores.
 | Recommend | A publisher can sign a reference to a node. Preserve the publisher's identity separately from the referenced key and the relay that supplied it. |
 | Grant access | The service decides which operations and data the caller may use. It must enforce that decision on each request. |
 
+## Public Social directories
+
+Open [SocialDirectory](../src/main/java/convex/p2p/SocialDirectory.java) once on
+a running Social node and close it before the node. It watches authenticated
+routes and signed identity publications, including peers that dialled in.
+`lookup(key)` returns a local snapshot. The first snapshot can have only the
+node DID. Looking again after 30 seconds requests a background refresh.
+Losing a route drops the view. Acquired public cells can remain in the store.
+
+The node names itself in its signed [identity](https://docs.convex.world/docs/cad/p2p_discovery).
+Use `SocialDirectory.metadata` to include a `:social` vector of up to 64 distinct
+Social DIDs (each up to 1024 bytes) alongside other metadata. Publish the whole
+identity again with a later timestamp to change or withdraw the list. Each
+subject also names the node in the `:nodes` vector of its signed Social profile
+(`setListed`) or its direct-key identity. A hosted user or agent signs for its
+[full DID](https://docs.convex.world/docs/cad/did) in the profile. A host must
+serve the listed profiles and following declarations for readers to find them.
+
+Only the identifiers travel with shared identity records. For the node key's
+own DID and each candidate the reader requests the signed `:profile` and
+`:following` sections from that peer. A separate Social component verifies each
+declaration for its subject. Browsing never pulls feeds, visits follow targets,
+pins social users, signs a follow or grants access.
+
 ## What replicates together
 
 [P2PLattice](../src/main/java/convex/p2p/P2PLattice.java) defines two independent
