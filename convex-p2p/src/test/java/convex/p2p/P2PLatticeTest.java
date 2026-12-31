@@ -34,6 +34,7 @@ import convex.lattice.cursor.Root;
 import convex.lattice.generic.KeyedLattice;
 import convex.lattice.generic.MaxLattice;
 import convex.lattice.generic.ReservedLattice;
+import convex.social.PublicRooms;
 import convex.social.Social;
 
 /**
@@ -278,6 +279,7 @@ public class P2PLatticeTest {
 	@Test
 	public void testNodeRootAddsApplicationRegions() {
 		assertNotNull(P2PLattice.NODE_ROOT.path(Social.KEY_SOCIAL));
+		assertSame(PublicRooms.LATTICE, P2PLattice.NODE_ROOT.path(Keywords.APP, PublicRooms.KEY));
 
 		// ...without disturbing the P2P regions
 		assertSame(P2PLattice.ROOT.path(Keywords.P2P, Keywords.NODES),

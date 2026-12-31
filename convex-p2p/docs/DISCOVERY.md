@@ -61,7 +61,7 @@ independently signed claim using this layout.
 
 [P2PApplication](../src/main/java/convex/p2p/P2PApplication.java) requests
 the whole `:p2p` and `:id` regions on bootstrap. It requests selected
-`:social` owners individually. Retained node and identity records can be
+`:social` owners and joined public rooms individually. Retained node and identity records can be
 published onwards. A hub can therefore learn and pass on X's association
 with both nodes even if the reader only wanted a route to A.
 

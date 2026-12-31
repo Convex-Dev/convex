@@ -10,7 +10,7 @@ and converge on shared state — and bundles the application regions those nodes
 serve, so one dependency gives you a complete node.
 
 > **Status: early implementation.** Authenticated bootstrap from configured seed
-> nodes, signed NodeInfo discovery, bounded desired-peer state, follow-filtered social replication,
+> nodes, signed NodeInfo discovery, bounded desired-peer state, follow-filtered social replication, public rooms,
 > outbound-only NAT leaf nodes and opt-in public Point of Presence message relay work
 > over TCP. On-chain bootstrap, direct hole punching, region-aware connection selection
 > and additional transports remain to be built.
@@ -136,7 +136,7 @@ convex-p2p is a **rollup**: one dependency that gives you a complete, runnable P
 It aggregates three things that would otherwise have to be assembled by hand —
 
 - the P2P infrastructure regions (`:p2p`, `:id`, `:kad`) it defines itself,
-- the application regions bundled with a node (currently `:social`),
+- the application regions bundled with a node (`:social`, and public rooms under `:app`),
 - and the node server that serves them, `P2PNode`.
 
 so that operators run *one* node rather than a P2P one and a social one. Which of the
@@ -188,11 +188,12 @@ Register application-specific state under `[:app <name>]` as specified by
 one application alongside the default regions.
 
 ```java
-KeyedLattice apps = KeyedLattice.create(MyApp.KEY, MyApp.LATTICE);
+KeyedLattice apps = P2PLattice.APPS.addLattice(MyApp.KEY, MyApp.LATTICE);
 KeyedLattice root = P2PLattice.NODE_ROOT.addLattice(Keywords.APP, apps);
 ```
 
-Put all applications served by this root in the same `apps` lattice. The root
+Put all applications served by this root in the same `apps` lattice. Starting from
+`P2PLattice.APPS` keeps the bundled public rooms. The root
 keys themselves are reserved for ecosystem regions allocated in
 [CAD053](https://docs.convex.world/docs/cad/lattice_regions).
 
@@ -248,7 +249,7 @@ alice.launch();
 bob.launch();
 
 // Bob proves his key; Alice pushes only her own signed NodeInfo entry, then
-// pulls :p2p, :id and Alice's currently desired social-owner paths.
+// pulls :p2p, :id and the rooms and social owners Alice currently wants.
 alice.connect(bobKey.getAccountKey(), bob.getHostAddress()).join();
 
 // Bob independently authenticates Alice on that same socket before upgrading it
@@ -272,10 +273,12 @@ is given to `connect` as a `PeerName`; names in the configuration are limited to
 
 `connect` completes after the bootstrap endpoint is authenticated and has
 acknowledged the path-scoped `[:p2p :nodes]` update, and after the connecting
-node has pulled and merged the bootstrap node's infrastructure regions and current
-desired social-owner slots. It never bootstraps from an unrestricted full root.
+node has pulled and merged the bootstrap node's infrastructure regions, joined rooms and
+current desired social-owner slots. It never bootstraps from an unrestricted full root.
 A node joining an established network therefore obtains its follow-filtered view
-without waiting for another publication or periodic root announcement.
+without waiting for another publication or periodic root announcement. A node that
+later follows someone, pins an owner or joins a room pulls that data at once from every
+node it has connected to.
 
 #### Convex DID peers
 
@@ -442,6 +445,10 @@ file runs a public node from the command line; `store` and `keypair` (an Ed25519
 in hex) are for the launcher and stay out of the node's configuration. A store needs a
 stable key, since the node keeps its own record and its contact records under it.
 
+A node that listens for connections can carry [public rooms](../convex-social/docs/ROOMS.md#public-rooms-on-a-node)
+for members who cannot reach each other. List their IDs under `rooms`, or pass `--room`.
+They are joined at start and remembered like seeds, until the node leaves them.
+
 ```json5
 {
   port: 18888,
@@ -450,6 +457,7 @@ stable key, since the node keeps its own record and its contact records under it
     {key: "0x1234…", url: "tcp://seed.example.com:18888"},
     {url: "did:web:seed2.example.com"},
   ],
+  rooms: ["0x0199…"],
   store: "~/.convex/p2p.etch",
   keypair: "0xabcd…",
 }
@@ -539,9 +547,9 @@ the P2P data is public, but it cannot stage unsolicited `DATA` or trigger missin
 acquisition. Complete values are handed to the P2P application, which takes the
 identity region whole, the node registry by its own rule
 ([retention](../convex-peer/docs/P2P_DESIGN.md#retention)) and, from the social
-region, only the owners it wants:
-locally registered social DIDs, explicit pins and their direct active follows. The
-same set bounds what the node publishes. Every social slot must have a valid signature
+region and the public rooms, only what it wants
+([default replication policy](../convex-social/docs/SOCIAL_DESIGN.md#default-replication-policy)).
+The same policy bounds what the node publishes. Every social slot must have a valid signature
 from a key authorised for its DID. The node's `maxConnections` bounds inbound
 sockets, its `maxNodeRecords` the node records it keeps (default 1024), and the
 group's `maxDesiredPeers` discovered candidates. Discovery

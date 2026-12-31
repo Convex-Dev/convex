@@ -21,6 +21,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -35,6 +36,7 @@ import convex.auth.did.DIDKeyAuthorizer;
 import convex.auth.did.DIDResolver;
 import convex.core.Result;
 import convex.core.crypto.AKeyPair;
+import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.AMap;
@@ -59,9 +61,11 @@ import convex.core.store.AStore;
 import convex.core.util.ConfigUtils;
 import convex.core.util.FileUtils;
 import convex.core.util.Shutdown;
+import convex.core.util.ThreadUtils;
 import convex.core.util.Utils;
 import convex.etch.EtchStore;
 import convex.lattice.LatticeHost;
+import convex.lattice.Watch;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.generic.KeyedLattice;
 import convex.net.PeerConnectionException;
@@ -77,6 +81,9 @@ import convex.node.LatticePropagator;
 import convex.node.LatticePropagatorConfig;
 import convex.node.NodeConfig;
 import convex.node.NodeServer;
+import convex.social.PublicRooms;
+import convex.social.Room;
+import convex.social.SignedSocialEvent;
 import convex.social.Social;
 
 /**
@@ -98,9 +105,11 @@ import convex.social.Social;
  *
  * <p><b>Bootstrap discovery.</b> A node can be told about one authenticated peer with
  * {@link #connect(AccountKey, InetSocketAddress)}. It pushes its own signed NodeInfo,
- * then pulls and merges the bootstrap node's {@code :p2p} and {@code :id} regions and
- * each currently desired complete social-owner slot. This lets existing and
- * late-joining nodes discover each other without accepting unrelated social owners.
+ * then pulls and merges the bootstrap node's {@code :p2p} and {@code :id} regions,
+ * each joined room and each currently desired complete social-owner slot. Anything it
+ * comes to want later, by following someone or joining a room, it pulls from the peers
+ * it is connected to. This lets existing and late-joining nodes discover each other
+ * without accepting unrelated social owners or rooms.
  * {@link #seed(List)} joins through seed nodes the same way and lets them go once
  * other peers can replace them. On-chain bootstrap and public PoP selection
  * remain to be built on top.</p>
@@ -160,6 +169,13 @@ public class P2PNode implements Closeable {
 	 */
 	public static final AString SEEDS=Strings.intern("seeds");
 
+	/**
+	 * Node configuration key: the public rooms a served node joins when it starts, a list
+	 * of room IDs in hex. A reachable node that has joined a room carries it for members
+	 * who cannot reach each other. Read with {@link #rooms(NodeConfig)}.
+	 */
+	public static final AString ROOMS=Strings.intern("rooms");
+
 	/** Most seed nodes a configuration may list, and a node's live list may hold. */
 	public static final int MAX_SEEDS=Seeds.MAX_SEEDS;
 
@@ -171,6 +187,9 @@ public class P2PNode implements Closeable {
 
 	private static final AString SEED_KEY=Strings.intern("key");
 	private static final AString SEED_URL=Strings.intern("url");
+
+	/** Regions of the root whose changes can change what this node wants. */
+	private static final Keyword[] INTEREST_REGIONS= {Social.KEY_SOCIAL,Keywords.APP};
 
 	/** Launcher configuration key: the Etch store file. Not a node setting. */
 	public static final AString STORE=Strings.intern("store");
@@ -202,6 +221,12 @@ public class P2PNode implements Closeable {
 	private volatile CompletableFuture<Void> seedBackoff;
 	/** The node each seed name proved it was, from its last connection. */
 	private final Map<PeerName,AccountKey> seedKeys=new ConcurrentHashMap<>();
+	/** What this node wanted when it last asked its peers for anything new. */
+	private final AtomicReference<Set<AVector<ACell>>> interests=new AtomicReference<>(Set.of());
+	/** The watch on the regions that decide interests, open from launch until this node closes. */
+	private volatile Watch interestWatch;
+	/** Whether a check for new interests is due to start, so a burst of changes shares one. */
+	private final AtomicBoolean interestsDue=new AtomicBoolean();
 	/** Freezes P2P application configuration at the same boundary as NodeServer. */
 	private boolean launchStarted;
 
@@ -286,6 +311,35 @@ public class P2PNode implements Closeable {
 			seeds.add(PeerResolver.parse(url.toString(),(key==null)?null:key.toString()));
 		}
 		return seeds;
+	}
+
+	/**
+	 * Reads the public rooms a configuration lists under {@link #ROOMS}.
+	 *
+	 * @param config node configuration
+	 * @return room IDs in configured order, empty if none
+	 * @throws IllegalArgumentException if the list or an ID is invalid
+	 */
+	public static List<Blob> rooms(NodeConfig config) {
+		List<Blob> rooms=new ArrayList<>();
+		ACell value=config.getMap().get(ROOMS);
+		if (value==null) return rooms;
+		if (!(value instanceof AVector<?> list)) throw new IllegalArgumentException(ROOMS+" must be a list of room IDs");
+		for (ACell entry:list) rooms.add(roomID(entry==null?null:entry.toString()));
+		return rooms;
+	}
+
+	/**
+	 * Reads a room ID as people share it.
+	 *
+	 * @param id room ID in hex
+	 * @return the room ID
+	 * @throws IllegalArgumentException if this is not a room ID
+	 */
+	public static Blob roomID(String id) {
+		Blob room=(id==null)?null:Blob.parse(id.trim());
+		if (!SignedSocialEvent.validID(room)) throw new IllegalArgumentException("Not a room ID: "+id);
+		return room;
 	}
 
 	/**
@@ -404,9 +458,65 @@ public class P2PNode implements Closeable {
 		return application.social(did,userKeyPair);
 	}
 
-	/** Retains an additional social DID independently of local follow lists. */
+	/** Retains an additional social DID independently of local follow lists, pulling it from connected peers. */
 	public void pinSocial(AString did) {
 		application.pinSocial(did);
+		pullNewInterests();
+	}
+
+	/**
+	 * The public rooms this node holds, for reading and posting. A new post is shared
+	 * when the host is synced.
+	 */
+	public PublicRooms rooms() {
+		return application.rooms();
+	}
+
+	/**
+	 * Creates a public room, joins it and shares it. Others join with its ID.
+	 *
+	 * @param creator key of the user opening the room, named as its creator
+	 * @param name name of the room
+	 * @return the new room
+	 */
+	public Room createRoom(AKeyPair creator,String name) {
+		Room room=rooms().create(creator,name);
+		joinRoom(room.roomID());
+		return room;
+	}
+
+	/**
+	 * Joins a public room: this node pulls it from connected peers, keeps it, shares it
+	 * with others and wants the public state of the people who have posted there
+	 * recently. The joined rooms are synced into this node's {@code :local} record, which
+	 * the host keeps; a node without a key forgets them when it closes.
+	 *
+	 * @param room room ID
+	 * @return whether it was not joined before
+	 * @throws IllegalArgumentException if this is not a room ID
+	 */
+	public boolean joinRoom(Blob room) {
+		boolean added=application.policy().join(room);
+		application.syncHost();
+		pullNewInterests();
+		return added;
+	}
+
+	/**
+	 * Leaves a public room and drops this node's copy of it. Other nodes keep theirs.
+	 *
+	 * @param room room ID
+	 * @return whether it was joined
+	 */
+	public boolean leaveRoom(Blob room) {
+		boolean removed=application.policy().leave(room);
+		application.syncHost();
+		return removed;
+	}
+
+	/** The IDs of the public rooms this node has joined, including any not yet received, oldest first. */
+	public List<Blob> joinedRooms() {
+		return application.policy().joinedRooms();
 	}
 
 	/**
@@ -579,6 +689,7 @@ public class P2PNode implements Closeable {
 			application.directory().publishOwnRecord(config.getAdvertisedURL(port));
 			refreshDiscovery();
 			offerContacts();
+			watchInterests();
 			for (Convex peer:manager.getPeers()) initialisePeer(peer);
 			if (port != null && port >= 0) {
 				log.info("Convex P2P node listening on port {}", port);
@@ -1354,14 +1465,63 @@ public class P2PNode implements Closeable {
 		}
 	}
 
-	/** Pulls the application's bootstrap paths from a new peer, in order, refreshing discovery after each. */
+	/** Pulls the application's bootstrap paths from a new peer, refreshing discovery after each. */
 	private CompletableFuture<Void> pullBootstrap(Convex peer) {
+		return pullPaths(peer,application.bootstrapPaths(),this::refreshDiscovery);
+	}
+
+	/** Pulls paths from a peer in order, calling the task after each. */
+	private CompletableFuture<Void> pullPaths(Convex peer,Iterable<AVector<ACell>> paths,Runnable merged) {
 		CompletableFuture<Void> chain=CompletableFuture.completedFuture(null);
-		for (ACell[] path:application.bootstrapPaths()) {
-			chain=chain.thenCompose(ignored -> server.pullPath(propagator,peer,true,path))
-				.thenRun(this::refreshDiscovery);
+		for (AVector<ACell> path:paths) {
+			ACell[] keys=path.toCellArray();
+			chain=chain.thenCompose(ignored -> server.pullPath(propagator,peer,true,keys)).thenRun(merged);
 		}
 		return chain;
+	}
+
+	/** Checks for new interests whenever follows or rooms change, until this node closes. */
+	private void watchInterests() {
+		interests.set(application.policy().paths());
+		interestWatch=getCursor().watch((before,after) -> {
+			Index<Keyword,ACell> was=before.getOrDefault(null), now=after.getOrDefault(null);
+			for (Keyword region:INTEREST_REGIONS) {
+				if (value(was,region)!=value(now,region)) {
+					pullNewInterests();
+					return;
+				}
+			}
+		});
+	}
+
+	private static ACell value(Index<Keyword,ACell> root,Keyword region) {
+		return root==null?null:root.get(region);
+	}
+
+	/**
+	 * Pulls what this node has come to want since it last asked, from every peer it is
+	 * connected to. A peer admitted later is asked for everything wanted by then.
+	 */
+	private void pullNewInterests() {
+		if (!server.isRunning() || !interestsDue.compareAndSet(false,true)) return;
+		// Off the caller's thread: a watch calls this while a change is being committed
+		ThreadUtils.runVirtual("p2p-interests",() -> {
+			// Cleared before reading, so a change from here on starts another check
+			interestsDue.set(false);
+			Set<AVector<ACell>> wanted=application.policy().paths();
+			Set<AVector<ACell>> before=interests.getAndSet(wanted);
+			List<AVector<ACell>> added=wanted.stream().filter(path -> !before.contains(path)).toList();
+			if (added.isEmpty()) return;
+			// Each peer here began its bootstrap, which read the interests of the time
+			for (Convex peer:initialisations.keySet()) {
+				if (!peer.isConnected()) continue;
+				pullPaths(peer,added,() -> {}).exceptionally(error -> {
+					// The peer's next announcement or bootstrap offers the same data again
+					log.debug("Could not pull new interests from node {}",peer.getVerifiedPeer(),error);
+					return null;
+				});
+			}
+		});
 	}
 
 	/**
@@ -1496,6 +1656,8 @@ public class P2PNode implements Closeable {
 	 */
 	@Override
 	public void close() throws IOException {
+		Watch watch=interestWatch;
+		if (watch!=null) watch.close();
 		try {
 			network.close();
 		} finally {
@@ -1510,7 +1672,7 @@ public class P2PNode implements Closeable {
 	 * any configured seeds and runs until the JVM is terminated.
 	 *
 	 * <p>The optional argument is a JSON5 file holding the node configuration, such as
-	 * {@code port}, {@code url}, {@code maxNodeRecords} and {@code seeds}, plus
+	 * {@code port}, {@code url}, {@code maxNodeRecords}, {@code seeds} and {@code rooms}, plus
 	 * {@code store}, the Etch store file, and {@code keypair}, the node key's Ed25519
 	 * seed in hex. A store needs a stable key, since the node keeps its own record and
 	 * its contact records under it. Without a store the node uses a temporary one, and
@@ -1529,8 +1691,9 @@ public class P2PNode implements Closeable {
 		}
 		// The key stays out of the configuration given to the node
 		NodeConfig config=NodeConfig.create(settings.dissoc(STORE).dissoc(KEYPAIR));
-		// Invalid seeds fail before the store opens
+		// Invalid seeds and rooms fail before the store opens
 		seeds(config);
+		rooms(config);
 		AKeyPair keyPair=(configuredKey!=null)?configuredKey:AKeyPair.generate();
 		log.info("Node key: {}", keyPair.getAccountKey().toChecksumHex());
 
@@ -1542,12 +1705,12 @@ public class P2PNode implements Closeable {
 
 	/**
 	 * Runs a public node as a service until the JVM shuts down. Launches the node,
-	 * adds the seeds the configuration lists to its live list and joins the network
-	 * through that list, as {@link #seed(List)} does, then on shutdown stops it in the order
+	 * joins the public rooms the configuration lists, adds the seeds it lists to the live
+	 * list and joins the network through that list, as {@link #seed(List)} does, then on shutdown stops it in the order
 	 * convex-peer/docs/SHUTDOWN.md prescribes and closes the store.
 	 *
 	 * @param store store the node opens its host from; closed when the service ends
-	 * @param config node configuration, including any {@link #SEEDS}
+	 * @param config node configuration, including any {@link #SEEDS} and {@link #ROOMS}
 	 * @param keyPair node key
 	 * @param started called once the node is launched, before the service waits
 	 * @throws IOException If the node cannot be launched
@@ -1557,9 +1720,11 @@ public class P2PNode implements Closeable {
 	public static void serve(AStore store,NodeConfig config,AKeyPair keyPair,Consumer<P2PNode> started)
 			throws IOException, InterruptedException {
 		List<PeerName> seeds;
+		List<Blob> rooms;
 		P2PNode node;
 		try {
 			seeds=seeds(config);
+			rooms=rooms(config);
 			node = P2PNode.create(store, config, keyPair).serveAllInbound();
 		} catch (RuntimeException e) {
 			store.close();
@@ -1582,6 +1747,7 @@ public class P2PNode implements Closeable {
 			host.autoFlush(Duration.ofSeconds(30)).failure()
 				.thenAcceptAsync(error -> log.warn("P2P store flush failed",error));
 			node.launch();
+			for (Blob room:rooms) node.joinRoom(room);
 			host.checkpoint();
 			node.seed(seeds);
 			started.accept(node);

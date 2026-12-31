@@ -212,6 +212,30 @@ var same = rooms.room(room.roomID());   // null if not held
   choose which to accept, keep and publish. `drop(id)` removes a local copy
   only, and a later delivery restores it.
 
+### Public rooms on a node
+
+[P2PNode](../../convex-p2p/src/main/java/convex/p2p/P2PNode.java) serves public
+rooms by default, at `[:app :social-rooms]`, and exchanges only the ones it has
+joined.
+
+```java
+var room = node.createRoom(aliceKey, "Gardening");   // creates, joins and shares
+node.joinRoom(id);                                   // fetches from connected peers
+node.rooms().room(id).post(aliceKey, "Which roses?");
+node.getNodeServer().getHost().sync();               // shares the post
+```
+
+Joined rooms are kept in the node's private `:local` record. Joining a room also
+replicates the public social state of its recent authors, as the
+[default replication policy](SOCIAL_DESIGN.md#default-replication-policy) describes.
+
+Members who cannot connect to each other, such as two people behind home routers,
+need a node they can both reach that has joined the room. Run one with
+`convex p2p start --room <id>`.
+
+Neither the size of a room nor who posts in it is limited, so treat this as
+experimental on an open network.
+
 ## Start offline
 
 Create the signed genesis once. Save it with the application's room
@@ -486,7 +510,7 @@ The [P2P examples](../../convex-p2p/src/test/java/convex/p2p/P2PRoomTest.java)
 exercise two arrangements over TCP. Both use the same `RoomLattice`.
 
 **Propagation group.** For a publicly readable example, register a room in
-an application's own section. Neither default P2P root includes rooms.
+an application's own section. This one admits only the writers its rule names.
 
 ```java
 var app = Keyword.intern("room-example");

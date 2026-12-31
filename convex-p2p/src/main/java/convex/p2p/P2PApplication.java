@@ -10,25 +10,31 @@ import java.util.function.ToIntFunction;
 import convex.auth.did.DID;
 import convex.auth.did.DIDKeyAuthorizer;
 import convex.core.crypto.AKeyPair;
+import convex.core.cvm.Keywords;
 import convex.core.data.ACell;
 import convex.core.data.AHashMap;
 import convex.core.data.ASet;
 import convex.core.data.AString;
+import convex.core.data.AVector;
 import convex.core.data.AccountKey;
 import convex.core.data.Index;
 import convex.core.data.Keyword;
 import convex.core.data.Sets;
 import convex.core.data.SignedData;
+import convex.core.data.Vectors;
 import convex.core.data.prim.CVMLong;
 import convex.core.store.Persister;
 import convex.core.util.Utils;
+import convex.lattice.ALattice;
 import convex.lattice.ALatticeApplication;
+import convex.lattice.AccessList;
 import convex.lattice.Regions;
 import convex.lattice.LatticeHost;
 import convex.lattice.LocalLattice;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.cursor.Root;
 import convex.lattice.generic.KeyedLattice;
+import convex.social.PublicRooms;
 import convex.social.Social;
 import convex.lattice.LatticeComponent;
 
@@ -38,18 +44,18 @@ import convex.lattice.LatticeComponent;
  * <p>This is the application a P2P host hands incoming values to. It owns their
  * merge: an incoming root, or a path value reduced to its path, is projected to what
  * this node wants. The projection reduces the social region to the owners this node
- * wants and leaves out {@code :local}, which this node neither accepts nor
- * publishes. Its {@link NodeRegistry} merges the {@code :p2p} region and keeps the
+ * wants and the public rooms to the ones it has joined, and leaves out {@code :local},
+ * which this node neither accepts nor publishes. Its {@link NodeRegistry} merges the {@code :p2p} region and keeps the
  * node records this node wants; the lattice merge takes the other regions as
  * declared, verifying each owner's slot. The two merge in separate updates, as
  * keyed regions do, so a reader may see one before the other. The application also
- * owns the P2P policy that reads the lattice: the social owners this node wants and
- * the paths to pull from a newly admitted peer.</p>
+ * owns the P2P policy that reads the lattice: the social owners and rooms this node
+ * wants and the paths to pull from its peers.</p>
  *
  * <p>It assembles each region's components side by side: the registry at
  * {@code [:p2p]} with its validated view, the {@link NodeDirectory}, and this node's
  * record at {@code [:local <node key> :p2p]}, the {@link ContactRecords} holding the
- * {@link Blocklist} and the {@link Seeds}. The registry reads the local record only through what the
+ * {@link Blocklist}, the {@link Seeds} and the joined rooms. The registry reads the local record only through what the
  * application supplies to it. It imports nothing from the node package. A
  * {@link P2PNode} assembles it with replication and calls it at the moments
  * replication knows about; a local application may use the same component over a
@@ -90,8 +96,8 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	/**
 	 * The optional node key identifies this node's record. The P2P signer can
 	 * independently serve several public-key owners, even without a node key.
-	 * The supplied root selects the regions it merges. Its social owner boundary is
-	 * bound to this same DID authoriser. Root delivery is a relay:
+	 * The supplied root selects the regions it merges. Its social owners and the authors
+	 * in its public rooms are verified with this same DID authoriser. Root delivery is a relay:
 	 * domain components own any synthesis requiring a fresh signature.
 	 */
 	public static P2PApplication connect(KeyedLattice lattice,LatticeHost<Index<Keyword,ACell>> host,
@@ -99,6 +105,10 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 			Supplier<CVMLong> clock,DIDKeyAuthorizer didAuthorizer) {
 		if (lattice.path(Social.KEY_SOCIAL)!=null) {
 			lattice=lattice.addLattice(Social.KEY_SOCIAL,Social.ownerLattice(didAuthorizer));
+		}
+		ALattice<?> bundled=lattice.path(Keywords.APP);
+		if (bundled instanceof KeyedLattice apps && apps.path(PublicRooms.KEY)!=null) {
+			lattice=lattice.addLattice(Keywords.APP,apps.addLattice(PublicRooms.KEY,PublicRooms.lattice(didAuthorizer)));
 		}
 		return new P2PApplication(lattice,host,ownKey,signer,clock,didAuthorizer);
 	}
@@ -115,7 +125,6 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		this.clock=java.util.Objects.requireNonNull(clock);
 		this.servedRegions=Sets.fromCollection(lattice.getKeys()).exclude(LocalLattice.KEY_LOCAL);
 		this.regions=new Regions(cursor());
-		this.socialPolicy=new SocialReplicationPolicy(regions,java.util.Objects.requireNonNull(didAuthorizer),clock);
 		this.directory=new NodeDirectory(this);
 		// Only a node that can sign its own :local slot keeps contact records
 		this.contacts=(ownKey==null || signer==null)?null:new ContactRecords(cursor(),ownKey,
@@ -124,6 +133,8 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		// without that record keeps them in memory of its own
 		this.blocklist=(contacts==null)?new Blocklist(new Root<>(),clock):contacts.blocklist();
 		this.seeds=(contacts==null)?new Seeds(new Root<>(),clock):contacts.seeds();
+		this.socialPolicy=new SocialReplicationPolicy(regions,java.util.Objects.requireNonNull(didAuthorizer),clock,
+			(contacts==null)?new AccessList<>(new Root<>(),clock):contacts.rooms());
 		// A node without contact records has reached no other node
 		Supplier<ToIntFunction<AccountKey>> standings=(contacts==null)
 			?() -> node -> ContactRecords.standing(null):contacts::standings;
@@ -176,15 +187,22 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	/**
 	 * Merges an incoming root projected to what this node wants ({@link #project}).
 	 * The registry takes the {@code :p2p} region and the lattice merge the rest,
-	 * verifying each owner's slot. A path delivery arrives here reduced to its path,
+	 * verifying each owner's slot and each room's posts. A path delivery arrives here reduced to its path,
 	 * so the same projection selects it. A value that is not an index changes nothing.
 	 */
 	@Override
 	@SuppressWarnings("unchecked")
 	public Index<Keyword,ACell> merge(ACell other) {
 		if (!(other instanceof Index<?,?>)) return cursor().get();
-		Index<Keyword,ACell> wanted=project((Index<Keyword,ACell>)other);
-		if (wanted==null) return cursor().get();
+		Index<Keyword,ACell> incoming=(Index<Keyword,ACell>)other;
+		ACell apps=incoming.get(Keywords.APP);
+		// Rooms go first: their verified posts decide some of the owners this node wants
+		if (apps!=null) mergeWanted(Index.of(Keywords.APP,apps));
+		return mergeWanted(incoming.dissoc(Keywords.APP));
+	}
+
+	private Index<Keyword,ACell> mergeWanted(Index<Keyword,ACell> incoming) {
+		Index<Keyword,ACell> wanted=project(incoming);
 		// The registry judges its own region
 		registry.merge(wanted.get(P2PLattice.KEY_P2P));
 		Index<Keyword,ACell> rest=wanted.dissoc(P2PLattice.KEY_P2P);
@@ -203,8 +221,9 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 
 	/**
 	 * Projects a root to what this node exchanges with others: every region as
-	 * declared except {@code :local}, which holds state that is not shared externally, and the
-	 * social region reduced to the owners this node wants. Incoming roots merge
+	 * declared except {@code :local}, which holds state that is not shared externally, with the
+	 * social region reduced to the owners this node wants and the public rooms to the ones
+	 * it has joined. Incoming roots merge
 	 * through it and a node publishes through it.
 	 */
 	Index<Keyword,ACell> project(Index<Keyword,ACell> root) {
@@ -229,6 +248,14 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	/** Retains an additional social DID independently of local follow lists. */
 	public void pinSocial(AString did) {
 		policy().pin(did);
+	}
+
+	/**
+	 * The public rooms this node holds. A node keeps and shares only the rooms it has
+	 * joined, which {@link P2PNode#joinRoom} and {@link P2PNode#createRoom} do.
+	 */
+	public PublicRooms rooms() {
+		return policy().rooms();
 	}
 
 	/** Returns the component representing one P2P user's owned regions, signed with this application's signer. */
@@ -256,14 +283,15 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 
 	/**
 	 * Paths a node pulls from a newly admitted peer, in order: the infrastructure
-	 * regions, then each currently wanted social owner's slot. Each arrives through
-	 * {@link #merge}, which verifies the owner envelopes without editing local intent.
+	 * regions, then everything its policy wants ({@link SocialReplicationPolicy#paths}).
+	 * Each arrives through {@link #merge}, which verifies the owner envelopes without
+	 * editing local intent.
 	 */
-	List<ACell[]> bootstrapPaths() {
-		List<ACell[]> paths=new ArrayList<>();
-		paths.add(new ACell[] {P2PLattice.KEY_P2P});
-		paths.add(new ACell[] {P2PLattice.KEY_ID});
-		for (AString did:policy().desiredOwners()) paths.add(new ACell[] {Social.KEY_SOCIAL,did});
+	List<AVector<ACell>> bootstrapPaths() {
+		List<AVector<ACell>> paths=new ArrayList<>();
+		paths.add(Vectors.of(P2PLattice.KEY_P2P));
+		paths.add(Vectors.of(P2PLattice.KEY_ID));
+		paths.addAll(policy().paths());
 		return paths;
 	}
 
@@ -272,7 +300,7 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		return directory;
 	}
 
-	/** This application's social retention and admission policy. */
+	/** This application's social and room retention and admission policy. */
 	SocialReplicationPolicy policy() {
 		return socialPolicy;
 	}

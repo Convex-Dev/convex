@@ -70,7 +70,7 @@ public class P2PPolicyTest {
 				(owner,value) -> ALICE.signData(value),() -> CVMLong.create(123),DIDKeyAuthorizer.CONVEX));
 			app.directory().publishOwnRecord(null);
 			ASet<Keyword> expected=Sets.of(P2PLattice.KEY_P2P,P2PLattice.KEY_ID,P2PLattice.KEY_KAD);
-			if (root==P2PLattice.NODE_ROOT) expected=expected.conj(Social.KEY_SOCIAL);
+			if (root==P2PLattice.NODE_ROOT) expected=expected.conj(Social.KEY_SOCIAL).conj(Keywords.APP);
 			assertEquals(expected,app.node(ALICE.getAccountKey()).getNodeInfo().get(Keywords.REGIONS));
 		}
 	}

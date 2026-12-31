@@ -125,22 +125,27 @@ merges entries below it. Continuing a deep page does not scan all newer posts.
 
 ## Default replication policy
 
-For local social DIDs `L`, operator pins `P`, and each local user's direct active
-follows `F(u)`, the desired owner set is:
+A node wants the [public rooms](ROOMS.md#public-rooms-on-a-node) `R` it has joined.
+For local social DIDs `L`, operator pins `P`, each local user's direct active
+follows `F(u)`, and the authors `A(r)` of the latest 100 posts in each joined room,
+the desired owner set is:
 
 ```text
-desired = L union P union (union F(u) for u in L)
+desired = L union P union (union F(u) for u in L) union (union A(r) for r in R)
 ```
 
-The expansion is deliberately one hop. A followed user's own follows do not
-recursively expand the set.
+The expansion is deliberately one hop. The follows of a followed user or a room's
+author do not recursively expand the set. Wanting a room's authors gives members
+their names and lets a node that carries the room carry its people too. An owner
+slot is one signed value, so it brings that author's whole public feed.
 
-`P2PNode` applies the desired set at both publication and inbound admission. On
-peer admission it requests `:p2p`, `:id`, and complete signed
-`[:social <desired-did>]` owner slots. Changing the set later does not trigger
-another bootstrap. An unsolicited owner outside the set is excluded from
+`P2PNode` applies this policy at both publication and inbound admission. On
+peer admission it requests `:p2p`, `:id`, each joined room at
+`[:app :social-rooms <room-id>]` and complete signed `[:social <desired-did>]`
+owner slots. When the node comes to want something new, it requests that from every
+peer it has connected to. An unsolicited owner or room outside the policy is excluded from
 incoming merges and from the next projected publication. Projection leaves
-previously acquired owners in the working root. See the
+previously acquired owners in the working root, and leaving a room drops it. See the
 [P2P guide](../../convex-p2p/docs/DISCOVERY.md#fetching-a-publishers-data)
 for the limits of a pull or publication filter.
 

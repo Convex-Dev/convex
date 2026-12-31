@@ -25,6 +25,7 @@ import convex.lattice.generic.KeyedLattice;
 import convex.lattice.generic.OwnerMapLattice;
 import convex.lattice.generic.ReservedLattice;
 import convex.lattice.generic.SignedLattice;
+import convex.social.PublicRooms;
 import convex.social.Social;
 
 /**
@@ -53,7 +54,7 @@ import convex.social.Social;
  * ecosystem regions such as {@code :social} belong directly under the root (CAD053).
  *
  * <pre>{@code
- * KeyedLattice apps = KeyedLattice.create(MyApp.KEY, MyApp.LATTICE);
+ * KeyedLattice apps = P2PLattice.APPS.addLattice(MyApp.KEY, MyApp.LATTICE);
  * KeyedLattice root = P2PLattice.NODE_ROOT.addLattice(Keywords.APP, apps);
  * }</pre>
  *
@@ -66,7 +67,8 @@ import convex.social.Social;
  *   └── :kad → ReservedLattice                     reserved, nothing merges yet
  *
  *   P2PLattice.NODE_ROOT                           what a node serves by default
- *   └── ROOT + :social → Social.SOCIAL_LATTICE
+ *   ├── ROOT + :social → Social.SOCIAL_LATTICE
+ *   └── :app → :social-rooms → PublicRooms.LATTICE
  * </pre>
  *
  * <h2>Independent top-level regions</h2>
@@ -205,6 +207,12 @@ public class P2PLattice {
 	);
 
 	/**
+	 * The applications bundled with a node under {@code :app}: public rooms. An
+	 * application serving its own state beside them adds it to this rule.
+	 */
+	public static final KeyedLattice APPS = KeyedLattice.create(PublicRooms.KEY, PublicRooms.LATTICE);
+
+	/**
 	 * The regions a standard node serves: {@link #ROOT} plus the application regions
 	 * rolled up into this package.
 	 *
@@ -218,7 +226,7 @@ public class P2PLattice {
 	 * every node is added here, alongside its dependency in this module's POM.
 	 */
 	public static final KeyedLattice NODE_ROOT =
-		ROOT.addLattice(Social.KEY_SOCIAL, Social.SOCIAL_LATTICE);
+		ROOT.addLattice(Social.KEY_SOCIAL, Social.SOCIAL_LATTICE).addLattice(Keywords.APP, APPS);
 
 	/**
 	 * Resolve concurrent edits to one identity or node record using its owner rule.

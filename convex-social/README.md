@@ -147,16 +147,18 @@ posts and reposts, each with its original author's signature.
 
 ### Node integration
 
-The public social graph uses the `:social` region. Rooms have no default
-network location. Applications can [compose a room](docs/ROOMS.md#sharing-a-room)
+The public social graph uses the `:social` region, and
+[public rooms](docs/ROOMS.md#public-rooms-on-a-node) sit under `:app`. Other rooms have
+no default network location. Applications can [compose a room](docs/ROOMS.md#sharing-a-room)
 with a propagation group or exchange its entries through P2P point messages.
 
 There is no separate "social node" to run. `convex-p2p` is a rollup package that bundles
 this region along with the P2P infrastructure and the node server, so its `P2PNode` is
-the only node server, serving `:social` by default as part of `P2PLattice.NODE_ROOT`:
+the only node server, serving `:social` and public rooms by default as part of
+`P2PLattice.NODE_ROOT`:
 
 ```java
-P2PNode node = P2PNode.create(store, config, keyPair);   // serves :social
+P2PNode node = P2PNode.create(store, config, keyPair);   // serves :social and public rooms
 ```
 
 An operator who does not want social passes the infrastructure-only region set instead,
@@ -194,7 +196,7 @@ node.getNodeServer().getHost().sync();
 ```
 
 `P2PNode.social` also registers the DID as local, so its own slot and direct active
-follows form the default replicated social view. An application that does not need
+follows join the [default replicated social view](docs/SOCIAL_DESIGN.md#default-replication-policy). An application that does not need
 follow-driven P2P policy binds its own `:social` region with `Social.connect`.
 Registering several DIDs on one P2P application returns the same social component;
 its signer selects each registered DID's key. Registering a replacement authorised
