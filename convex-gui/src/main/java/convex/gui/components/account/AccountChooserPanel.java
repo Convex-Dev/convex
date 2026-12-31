@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import convex.api.Convex;
+import convex.core.Result;
 import convex.core.crypto.AKeyPair;
 import convex.core.crypto.wallet.AWalletEntry;
 import convex.core.crypto.wallet.HotWalletEntry;
@@ -20,9 +21,12 @@ import convex.core.cvm.Address;
 import convex.core.cvm.Symbols;
 import convex.core.cvm.ops.Special;
 import convex.core.data.AccountKey;
+import convex.core.util.Utils;
 import convex.gui.components.BalanceLabel;
 import convex.gui.components.ConnectPanel;
 import convex.gui.components.DropdownMenu;
+import convex.gui.identity.Identity;
+import convex.gui.identity.IdentityChip;
 import convex.gui.keys.KeyAccess;
 import convex.gui.keys.KeyRing;
 import convex.gui.utils.Async;
@@ -31,7 +35,11 @@ import convex.gui.utils.Toolkit;
 import net.miginfocom.swing.MigLayout;
 
 /**
- * Panel allowing the selection of account and query mode for a Convex connection
+ * Panel allowing the selection of account and query mode for a Convex connection.
+ *
+ * <p>On a Convex network the account is who the user acts as. The panel shows the
+ * key that account holds there, and whether the user can sign with it, beside the
+ * key pair chosen for signing.
  */
 @SuppressWarnings("serial")
 public class AccountChooserPanel extends JPanel implements AutoCloseable {
@@ -44,6 +52,9 @@ public class AccountChooserPanel extends JPanel implements AutoCloseable {
 	public final KeyPairCombo keyCombo;
 
 	private BalanceLabel balanceLabel;
+
+	/** The key the account holds on the network */
+	final IdentityChip accountKey=new IdentityChip();
 
 	protected Convex convex;
 
@@ -83,6 +94,8 @@ public class AccountChooserPanel extends JPanel implements AutoCloseable {
 				AWalletEntry we=(AWalletEntry)e.getItem();
 				if (e.getStateChange()==ItemEvent.DESELECTED) {
 					previousSelection=we;
+					// Choosing no key pair selects nothing, so no selection event follows
+					if (keyCombo.getWalletEntry()==null) convex.setKeyPair(null);
 					return;
 				} else if (!showingSigner) {
 					setKeyPair(we);
@@ -95,9 +108,14 @@ public class AccountChooserPanel extends JPanel implements AutoCloseable {
 			mp.add(new JLabel("Balance: "));
 			balanceLabel = new BalanceLabel();
 			balanceLabel.setToolTipText("Convex Coin balance of the currently selected Account");
-			mp.add(balanceLabel);
-			// Keeps the balance current when it changes outside this panel
-			Refresh.whileShowing(balanceLabel, BALANCE_REFRESH_MS, this::updateBalance);
+			mp.add(balanceLabel, "wrap");
+
+			// A row of its own, so that the bar is no wider than its choices need
+			mp.add(new JLabel("Key:"));
+			mp.add(accountKey, "spanx, wmin 0");
+
+			// Keeps the account current when it changes outside this panel
+			Refresh.whileShowing(balanceLabel, BALANCE_REFRESH_MS, this::updateAccount);
 
 			add(mp,"dock west");
 		}
@@ -170,8 +188,11 @@ public class AccountChooserPanel extends JPanel implements AutoCloseable {
 	
 	public void updateAddress(Address a) {
 		convex.setAddress(a);
+		accountKey.showNone("...");
 		// Continue on the EDT, since choosing a key may ask for its password
 		convex.query(Special.forSymbol(Symbols.STAR_KEY)).thenAcceptAsync(r-> {
+			if (!Utils.equals(a, getAddress())) return; // another account was chosen meanwhile
+			showAccountKey(r);
 			if (r.isError()) {
 				// ignore?
 				System.err.println("Account key query failed: "+r);
@@ -223,10 +244,37 @@ public class AccountChooserPanel extends JPanel implements AutoCloseable {
 		modeCombo.setSelectedItem("Transact");
 	}
 
-	public void updateBalance() {
+	/** Queries the current account again, to show its balance and key as they are now */
+	public void updateAccount() {
+		updateBalance();
+		updateAccountKey();
+	}
+
+	private void updateBalance() {
 		updateBalance(getAddress());
 	}
 
+	private void updateAccountKey() {
+		Address a=getAddress();
+		convex.query(Special.forSymbol(Symbols.STAR_KEY), a).thenAcceptAsync(r->{
+			if (Utils.equals(a, getAddress())) showAccountKey(r);
+		}, Async.EDT);
+	}
+
+	/** Shows the result of querying the current account's key. Runs on the EDT. */
+	private void showAccountKey(Result r) {
+		AccountKey key=r.isError()?null:AccountKey.parse(r.getValue());
+		if (key!=null) {
+			accountKey.setIdentity(Identity.forKey(key));
+		} else if (getAddress()==null) {
+			accountKey.showNone("<no account>");
+		} else if (r.isError()) {
+			accountKey.showNone("<key not known: "+r.getErrorCode()+">");
+		} else {
+			accountKey.showNone("<account has no key>");
+			accountKey.setToolTipText("No key signs for this account, as for an actor");
+		}
+	}
 
 	private void updateBalance(Address a) {
 		balanceLabel.showResult(convex.query(Special.get("*balance*"),a));

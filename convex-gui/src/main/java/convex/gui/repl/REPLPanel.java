@@ -114,7 +114,7 @@ public class REPLPanel extends JPanel {
 		} else {
 			showResultValue((ACell)r.getValue());
 		}
-		execPanel.updateBalance();
+		execPanel.updateAccount();
 	}
 
 	protected void showResultValue(ACell m) {
