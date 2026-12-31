@@ -467,36 +467,54 @@ final class LatticeProtocolEndpoint implements Closeable {
 		if (!message.returnMessage(response)) log.debug("Unable to return lattice data: send buffer full");
 	}
 
+	/**
+	 * Answers a challenge, first challenging back a node the group wants to authenticate.
+	 * A dialling node sends its first requests once it is answered. A group that refuses
+	 * some request from a node with no proved key therefore answers only when the
+	 * challenge back has ended, so those requests are judged by the key proved.
+	 */
 	private void processChallenge(Message message) {
-		// Decided before answering, so a challenger that has the answer has also been
-		// challenged back, if it ever will be
-		admitChallenger(message);
-		message.respondToChallenge(transportSigner);
+		ChallengeSigner signer=transportSigner;
+		SignedData<ACell> challenge=challengeNaming(signer,message);
+		// Before answering, so a challenger that has the answer has also been challenged
+		// back, if it ever will be
+		CompletableFuture<Void> proof=(challenge==null) ? null
+			: inboundVerifier.maybeStart(message.getConnection(),propagator,challenge.getAccountKey(),false);
+		if (proof==null || !propagator.refusesUnverified()) {
+			message.respondToChallenge(signer);
+			return;
+		}
+		// Keeps the answer, of a fixed size, and not the message, whose size its sender chose
+		Result answer=signer.answer(challenge);
+		CVMLong id=RT.ensureLong(message.getRequestID());
+		AConnection connection=message.getConnection();
+		if (id!=null) proof.thenRun(() -> connection.returnMessage(Message.createResult(answer.withID(id))));
 	}
 
 	/**
-	 * Challenges back a node that challenged this group by name over an inbound
-	 * connection when the group wants to authenticate its key. A challenge
-	 * naming no key, or another node's, could be replayed and admits nothing.
+	 * The challenge in a message, if it names this group over an inbound connection with
+	 * no proved key and the group wants to authenticate the challenger; otherwise null.
+	 * A challenge naming no key, or another node's, could be replayed and admits nothing.
 	 */
-	private void admitChallenger(Message message) {
-		ChallengeSigner signer=transportSigner;
+	@SuppressWarnings("unchecked")
+	private SignedData<ACell> challengeNaming(ChallengeSigner signer,Message message) {
 		AConnection connection=message.getConnection();
 		if (signer==null || connection==null || connection.isTrusted()
-				|| !ownsInbound(connection)) return;
+				|| !ownsInbound(connection)) return null;
 		try {
 			AVector<ACell> payload=message.getPayload();
-			if (payload==null || payload.count()!=3 || !(payload.get(2) instanceof SignedData<?> signed)) return;
-			if (!(signed.getValue() instanceof AVector<?> challenge) || challenge.count()!=3) return;
-			if (!signer.getAccountKey().equals(RT.ensureAccountKey(challenge.get(1)))) return;
-			if (!Message.LATTICE_PEER_CHALLENGE_CONTEXT.equals(challenge.get(2))) return;
-			if (!signed.checkSignature()) return;
+			if (payload==null || payload.count()!=3 || !(payload.get(2) instanceof SignedData<?> signed)) return null;
+			if (!(signed.getValue() instanceof AVector<?> challenge) || challenge.count()!=3) return null;
+			if (!signer.getAccountKey().equals(RT.ensureAccountKey(challenge.get(1)))) return null;
+			if (!Message.LATTICE_PEER_CHALLENGE_CONTEXT.equals(challenge.get(2))) return null;
+			if (!signed.checkSignature()) return null;
 			AccountKey challenger=signed.getAccountKey();
 			if (challenger==null || challenger.equals(signer.getAccountKey())
-					|| !propagator.shouldAuthenticate(challenger)) return;
-			inboundVerifier.maybeStart(connection,propagator,challenger,false);
+					|| !propagator.shouldAuthenticate(challenger)) return null;
+			return (SignedData<ACell>)signed;
 		} catch (RuntimeException e) {
 			log.debug("Unable to admit challenger on {}: {}",connection.getRemoteAddress(),e.getMessage());
+			return null;
 		}
 	}
 

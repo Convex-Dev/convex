@@ -397,8 +397,12 @@ a fault.
 
 A group can challenge a node back when its signed challenge names the group's
 transport key. A challenge naming no key or a different node's key grants
-nothing. The two directions of authentication complete independently. Until
-the remote proves its key, access decisions see an unverified connection.
+nothing. Until the remote proves its key, access decisions see an unverified
+connection. A dialling node sends its first requests once its challenge is
+answered, so a group whose policy refuses an unverified connection a read or a push
+answers only when its challenge back has ended: proved, failed, or unanswered after
+five seconds. The dialling node's requests are then judged by the key it proved. Any
+other group answers at once, and the two directions complete independently.
 The application can also explicitly request an authenticated return route with
 `authenticateInboundRoute`, for example for direct messages.
 

@@ -457,6 +457,18 @@ public class LatticePropagator implements Closeable {
 		return Result.error(ErrorCodes.TRUST,"Lattice read refused");
 	}
 
+	/** Whether the policy refuses a read or a push from a connection that has proved no key. */
+	boolean refusesUnverified() {
+		try {
+			LatticeGroupPolicy current=policy;
+			return !current.allowsRead(null) || !current.allowsPush(null);
+		} catch (Throwable e) {
+			Utils.checkRequestFailure(e);
+			recordFailure("access policy",e);
+			return true;
+		}
+	}
+
 	/** A failure for one recipient must not stop publication to the others. */
 	boolean allowsUpdates(AccountKey key) {
 		try {

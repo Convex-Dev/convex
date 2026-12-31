@@ -45,7 +45,8 @@ final class LatticeInboundVerifier {
 	private record PendingVerification(LatticePropagator owner,
 			AccountKey claimedKey,
 			AtomicBoolean explicitRoute,
-			CompletableFuture<Message> future) {}
+			CompletableFuture<Message> future,
+			CompletableFuture<Void> ended) {}
 
 	/** Supplies the propagator group's transport identity at challenge time. */
 	private final Supplier<ChallengeSigner> signerSupplier;
@@ -65,16 +66,23 @@ final class LatticeInboundVerifier {
 		maybeStart(connection,owner,claimedKey,true);
 	}
 
-	void maybeStart(AConnection connection,LatticePropagator owner,AccountKey claimedKey,boolean explicitRoute) {
+	/**
+	 * As above, giving a key's proof an outbound route only if asked or the group sends it updates.
+	 *
+	 * @return completes once the attempt this call started has ended, proved or not; null
+	 *         if it started none
+	 */
+	CompletableFuture<Void> maybeStart(AConnection connection,LatticePropagator owner,AccountKey claimedKey,boolean explicitRoute) {
 		if (closed || connection == null || owner == null || connection.isClosed()
 				|| !connection.supportsMessage()
-				|| claimedKey == null) return;
+				|| claimedKey == null) return null;
 		if (connection.isTrusted()) {
 			if (explicitRoute && claimedKey.equals(connection.getTrustedKey())) upgrade(owner,connection,claimedKey);
-			return;
+			return null;
 		}
 		CompletableFuture<Message> resultFuture = new CompletableFuture<>();
-		PendingVerification pending = new PendingVerification(owner, claimedKey, new AtomicBoolean(explicitRoute), resultFuture);
+		PendingVerification pending = new PendingVerification(owner, claimedKey, new AtomicBoolean(explicitRoute), resultFuture,
+			new CompletableFuture<>());
 		// Serialise an explicit request with completion of a challenge already
 		// started for a reader. Only the same claimed key can share its proof.
 		PendingVerification registered=active.compute(connection,(c,current) -> {
@@ -84,9 +92,9 @@ final class LatticeInboundVerifier {
 		});
 		if (registered==null) {
 			if (explicitRoute && claimedKey.equals(connection.getTrustedKey())) upgrade(owner,connection,claimedKey);
-			return;
+			return null;
 		}
-		if (registered!=pending) return;
+		if (registered!=pending) return null;
 
 		Thread thread = null;
 		try {
@@ -101,14 +109,20 @@ final class LatticeInboundVerifier {
 			// Both registered before the check, so a close either finds this attempt or stops it here
 			if (closed) {
 				threads.remove(thread);
-				active.remove(connection, pending);
-				return;
+				end(connection, pending);
+			} else {
+				thread.start();
 			}
-			thread.start();
 		} catch (RuntimeException e) {
 			if (thread != null) threads.remove(thread);
-			active.remove(connection, pending);
+			end(connection, pending);
 		}
+		return pending.ended();
+	}
+
+	private void end(AConnection connection, PendingVerification pending) {
+		active.remove(connection, pending);
+		pending.ended().complete(null);
 	}
 
 	private void upgrade(LatticePropagator owner,AConnection connection,AccountKey key) {
@@ -159,7 +173,7 @@ final class LatticeInboundVerifier {
 				connection.getRemoteAddress(), e.getMessage());
 		} finally {
 			pending.future().cancel(false);
-			active.remove(connection, pending);
+			end(connection, pending);
 		}
 	}
 
