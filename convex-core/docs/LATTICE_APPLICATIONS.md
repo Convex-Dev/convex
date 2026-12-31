@@ -1563,19 +1563,20 @@ group's inbound value listener and message handler, and the node's peer resolver
 The P2P package's service, which `convex p2p start` runs, has these parts:
 
 - **Main class:** `P2PNode.main` reads a JSON5 configuration of node settings,
-  `seeds`, `store` and `keypair`. `P2PNode.serve` launches the node and joins the
-  network through the seeds; at shutdown it syncs the application and checkpoints
-  the host, then closes the node, host and store.
+  `seeds`, `rooms`, `store` and `keypair`, and runs a `P2PService` from it. The service
+  launches the node, joins its public rooms and joins the network through the seeds; when
+  closed or at shutdown it syncs the application and checkpoints the host, then closes the
+  node, host and store.
 - **Store:** the Etch file the configuration names, or a temporary store.
 - **Host and application:** `P2PNode.create` opens the host from the store and
   registers one application, `P2PApplication`. It owns the regions `:p2p` (node
   records), `:id`, `:social` and `:local`, and the bundled application regions of
   `P2PLattice.NODE_ROOT`. It holds P2P's decisions: the validated node records and
-  this node's own, the blocklist, seeds, contact records and the social owners the
-  node wants.
+  this node's own, the blocklist, seeds, contact records and the public rooms and
+  social owners the node wants.
 - **Node, propagator group and listener:** `create` builds a `LatticeNode` with
   an optional transport identity and one propagator group that publishes everything
-  except `:local`, with `:social` cut down to the owners the node wants.
+  except `:local`, with `:social` and the public rooms cut down to what the node wants.
   `serveAllInbound()` assigns every connection on the node's own listener to that
   propagator group, except one from a blocked address.
 - **Network decisions:** the `P2PNode` instance connects `P2PApplication`'s
@@ -1583,13 +1584,13 @@ The P2P package's service, which `convex p2p start` runs, has these parts:
   publishes the node's own record once the listener has its port, and offers the
   nodes in validated records as connection candidates. It joins through seeds
   whenever it has no route, pushes its record to each admitted peer and pulls
-  `:p2p`, `:id` and the social owners it wants from it. It challenges an inbound
+  `:p2p`, `:id` and the rooms and social owners it wants from it. It challenges an inbound
   connection that delivers a node's own valid record and, once the sender proves
   that node's key, makes it an authenticated route to that node. It keeps contact
   records, applies the blocklist and carries point messages. Joining through seeds, refusing, remembering contacts and pulling from
   new peers are generic network work that `P2PNode` does itself.
 
-`P2PNode` therefore does the main class's work (`main`, `serve` and the assembly in
+`P2PNode` therefore does part of the main class's work (`main` and the assembly in
 `create`) as well as connecting P2P's decisions to the node. In the intended design,
 `P2PApplication` answers the node's questions and `P2PNode` keeps only the main
 class's work. A service with other applications cannot yet use P2P's decisions on a

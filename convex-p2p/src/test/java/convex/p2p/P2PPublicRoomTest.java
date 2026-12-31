@@ -2,6 +2,7 @@ package convex.p2p;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.File;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -14,10 +15,14 @@ import convex.core.crypto.AKeyPair;
 import convex.core.data.Strings;
 import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
+import convex.core.data.ACell;
+import convex.core.data.AMap;
+import convex.core.data.AString;
 import convex.core.data.Blob;
 import convex.core.data.Maps;
 import convex.core.data.Vectors;
 import convex.core.store.MemoryStore;
+import convex.etch.EtchStore;
 import convex.node.NodeConfig;
 
 /** Public rooms and the people in them, shared by nodes that want them. */
@@ -124,11 +129,46 @@ class P2PPublicRoomTest {
 		}
 	}
 
+	/** A service keeps its rooms between runs, and closing it twice is harmless. */
+	@Test void serviceJoinsConfiguredRoomsAndKeepsThem() throws Exception {
+		File file;
+		try (var store=EtchStore.createTemp("p2p-service")) { file=store.getFile(); }
+		Blob wanted=P2PNode.roomID("01".repeat(22)+"0000");
+		AMap<AString,ACell> settings=Maps.of(NodeConfig.PORT,CVMLong.create(-1),
+			P2PNode.STORE,file.getPath(),P2PNode.KEYPAIR,aliceNode.getSeed().toHexString());
+		Blob id;
+		try (var service=P2PService.open(settings.assoc(P2PNode.ROOMS,Vectors.of(wanted.toHexString())))) {
+			id=service.node().createRoom(alice,"Gardening").roomID();
+			service.close();
+			service.await();
+		}
+		try (var service=P2PService.open(settings)) {
+			assertEquals(aliceNode.getAccountKey(),service.node().getNodeKey());
+			assertEquals(List.of(wanted,id),service.node().joinedRooms());
+			assertEquals(Strings.create("Gardening"),service.node().rooms().room(id).name());
+		}
+		assertThrows(IllegalArgumentException.class,() -> P2PService.open(settings.dissoc(P2PNode.KEYPAIR)));
+	}
+
+	/** One key can speak for several hosted people and agents in a public room. */
+	@Test void hostedAuthorsCanPost() throws Exception {
+		try (var store=new MemoryStore()) {
+			var node=leaf(store,aliceNode);
+			try (var host=node.getNodeServer().getHost(); node) {
+				var room=node.createRoom(alice,"Gardening");
+				var agent=DID.forKey(alice.getAccountKey()).append(":g:scout");
+				var post=room.post(agent,alice::signData,"Pruning time",null);
+				assertEquals(agent,node.rooms().room(room.roomID()).get(post).actor());
+				assertThrows(IllegalArgumentException.class,() -> room.post(agent,bob::signData,"Not me",null));
+			}
+		}
+	}
+
 	@Test void configuredRoomsAreReadAsHexIDs() {
 		String id="02".repeat(22)+"0000";
 		assertEquals(List.of(),P2PNode.rooms(NodeConfig.create()));
 		assertEquals(List.of(Blob.parse(id)),P2PNode.rooms(NodeConfig.create(Maps.of(P2PNode.ROOMS,Vectors.of(id)))));
-		for (var bad:new convex.core.data.ACell[] {Strings.create(id),Vectors.of("room"),Vectors.of("0x01"),
+		for (var bad:new ACell[] {Strings.create(id),Vectors.of("room"),Vectors.of("0x01"),
 				Vectors.of("02".repeat(24)),Vectors.of((Object)null)}) {
 			assertThrows(IllegalArgumentException.class,() -> P2PNode.rooms(NodeConfig.create(Maps.of(P2PNode.ROOMS,bad))));
 		}

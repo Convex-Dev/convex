@@ -39,8 +39,8 @@ public final class PublicRooms extends AMapComponent<Blob,AHashMap<Keyword,ACell
 	/** Application name under {@code :app} in a node's root. */
 	public static final Keyword KEY=Keyword.intern("social-rooms");
 
-	/** Public rooms whose authors are verified as {@code did:key} identities. */
-	public static final ALattice<Index<Blob,AHashMap<Keyword,ACell>>> LATTICE=lattice(DIDKeyAuthorizer.CONVEX);
+	/** Public rooms whose authors are direct or hosted {@code did:key} identities. */
+	public static final ALattice<Index<Blob,AHashMap<Keyword,ACell>>> LATTICE=lattice(DIDKeyAuthorizer.HOSTED);
 
 	private final ALattice<Index<Blob,AHashMap<Keyword,ACell>>> lattice;
 	private final DIDKeyAuthorizer authority;

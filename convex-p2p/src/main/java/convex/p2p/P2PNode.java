@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -51,6 +50,7 @@ import convex.core.data.Maps;
 import convex.core.data.SignedData;
 import convex.core.data.Strings;
 import convex.core.data.Vectors;
+import convex.core.data.prim.CVMBool;
 import convex.core.data.prim.CVMLong;
 import convex.core.lang.RT;
 import convex.core.message.AConnection;
@@ -59,12 +59,10 @@ import convex.core.message.MessageTag;
 import convex.core.message.MessageType;
 import convex.core.store.AStore;
 import convex.core.util.ConfigUtils;
-import convex.core.util.FileUtils;
-import convex.core.util.Shutdown;
 import convex.core.util.ThreadUtils;
 import convex.core.util.Utils;
-import convex.etch.EtchStore;
 import convex.lattice.LatticeHost;
+import convex.lattice.ValueComponent;
 import convex.lattice.Watch;
 import convex.lattice.cursor.AForkableCursor;
 import convex.lattice.generic.KeyedLattice;
@@ -448,14 +446,32 @@ public class P2PNode implements Closeable {
 		return new P2PNode(network,application,propagator,effectiveConfig,keyPair);
 	}
 
-	/** Registers a local {@code did:key} social user and returns the shared social component. */
-	public Social social(AKeyPair userKeyPair) {
-		return application.social(userKeyPair);
+	/** This node's key, which names it to other nodes, or null if it has none. */
+	public AccountKey getNodeKey() {
+		return application.ownKey();
 	}
 
-	/** Registers a local stable DID with one currently authorised signing key. */
+	/**
+	 * Registers a local {@code did:key} social user, pulling what they have published from
+	 * connected peers, and returns the shared social component.
+	 */
+	public Social social(AKeyPair userKeyPair) {
+		return registered(application.social(userKeyPair));
+	}
+
+	/** Registers a local stable DID with one currently authorised signing key, as {@link #social(AKeyPair)} does. */
 	public Social social(AString did,AKeyPair userKeyPair) {
-		return application.social(did,userKeyPair);
+		return registered(application.social(did,userKeyPair));
+	}
+
+	private Social registered(Social social) {
+		pullNewInterests();
+		return social;
+	}
+
+	/** The social users this node holds. Reading needs no key; only registered local users can write. */
+	public Social social() {
+		return application.social();
 	}
 
 	/** Retains an additional social DID independently of local follow lists, pulling it from connected peers. */
@@ -1524,6 +1540,11 @@ public class P2PNode implements Closeable {
 		});
 	}
 
+	/** The nodes this node has authenticated routes to now, as {@link LatticeConnectionManager#routes} gives them. */
+	public ValueComponent<AHashMap<AccountKey,AHashMap<Keyword,CVMBool>>> routes() {
+		return propagator.getConnectionManager().routes();
+	}
+
 	/**
 	 * Returns a future for the current or next authenticated connection to a node.
 	 * Useful when this node is expected to discover the peer from an incoming
@@ -1683,31 +1704,13 @@ public class P2PNode implements Closeable {
 	 * @throws InterruptedException If interrupted while running
 	 */
 	public static void main(String[] args) throws IOException, InterruptedException {
-		AMap<AString,ACell> settings=(args.length>0)?ConfigUtils.readConfigFile(args[0]):Maps.empty();
-		AString storeFile=RT.ensureString(settings.get(STORE));
-		AKeyPair configuredKey=keyPair(settings.get(KEYPAIR));
-		if (storeFile!=null && configuredKey==null) {
-			throw new IllegalArgumentException("A store needs a stable node key: set "+KEYPAIR);
+		try (P2PService service=P2PService.open((args.length>0)?ConfigUtils.readConfigFile(args[0]):Maps.empty())) {
+			service.await();
 		}
-		// The key stays out of the configuration given to the node
-		NodeConfig config=NodeConfig.create(settings.dissoc(STORE).dissoc(KEYPAIR));
-		// Invalid seeds and rooms fail before the store opens
-		seeds(config);
-		rooms(config);
-		AKeyPair keyPair=(configuredKey!=null)?configuredKey:AKeyPair.generate();
-		log.info("Node key: {}", keyPair.getAccountKey().toChecksumHex());
-
-		AStore store = (storeFile!=null)
-			? EtchStore.create(FileUtils.getFile(storeFile.toString()))
-			: EtchStore.createTemp("convex-p2p");
-		serve(store,config,keyPair,node -> {});
 	}
 
 	/**
-	 * Runs a public node as a service until the JVM shuts down. Launches the node,
-	 * joins the public rooms the configuration lists, adds the seeds it lists to the live
-	 * list and joins the network through that list, as {@link #seed(List)} does, then on shutdown stops it in the order
-	 * convex-peer/docs/SHUTDOWN.md prescribes and closes the store.
+	 * Runs a public node as a {@link P2PService} until the JVM shuts down.
 	 *
 	 * @param store store the node opens its host from; closed when the service ends
 	 * @param config node configuration, including any {@link #SEEDS} and {@link #ROOMS}
@@ -1719,44 +1722,9 @@ public class P2PNode implements Closeable {
 	 */
 	public static void serve(AStore store,NodeConfig config,AKeyPair keyPair,Consumer<P2PNode> started)
 			throws IOException, InterruptedException {
-		List<PeerName> seeds;
-		List<Blob> rooms;
-		P2PNode node;
-		try {
-			seeds=seeds(config);
-			rooms=rooms(config);
-			node = P2PNode.create(store, config, keyPair).serveAllInbound();
-		} catch (RuntimeException e) {
-			store.close();
-			throw e;
-		}
-		var host=node.getNodeServer().getHost();
-		// Runs once; a second caller waits until it has finished
-		Shutdown.Once shutdown=Shutdown.once(() -> {
-			// Sync the application's local state and checkpoint, then close the node
-			// (sends the checkpoint to peers), the host (stops flushing, saves anything
-			// merged since) and the store.
-			try (store; host; node) {
-				node.getApplication().sync();
-				host.checkpoint();
-			} catch (IOException | RuntimeException e) {
-				log.warn("Unable to finish P2P service shutdown",e);
-			}
-		});
-		try {
-			host.autoFlush(Duration.ofSeconds(30)).failure()
-				.thenAcceptAsync(error -> log.warn("P2P store flush failed",error));
-			node.launch();
-			for (Blob room:rooms) node.joinRoom(room);
-			host.checkpoint();
-			node.seed(seeds);
-			started.accept(node);
-			// Runs in Convex's shutdown order, before transports and Etch files close
-			Shutdown.addHook(Shutdown.SERVICE,shutdown);
-			shutdown.await();
-		} finally {
-			Shutdown.removeHook(Shutdown.SERVICE,shutdown);
-			shutdown.run();
+		try (P2PService service=P2PService.open(store,config,keyPair)) {
+			started.accept(service.node());
+			service.await();
 		}
 	}
 

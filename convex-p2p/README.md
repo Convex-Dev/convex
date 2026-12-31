@@ -449,6 +449,9 @@ A node that listens for connections can carry [public rooms](../convex-social/do
 for members who cannot reach each other. List their IDs under `rooms`, or pass `--room`.
 They are joined at start and remembered like seeds, until the node leaves them.
 
+An application can run the same service with `P2PService.open(settings)`, which takes the
+contents of this file. Closing it saves everything and stops the node, as JVM shutdown does.
+
 ```json5
 {
   port: 18888,

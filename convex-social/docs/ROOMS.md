@@ -195,7 +195,7 @@ be served as it is: an `Index` from room ID to room record, holding no grants
 or other local policy.
 
 ```java
-var rooms = new PublicRooms(cursor, DIDKeyAuthorizer.CONVEX, Utils::getCurrentTimestampCell);
+var rooms = new PublicRooms(cursor, DIDKeyAuthorizer.HOSTED, Utils::getCurrentTimestampCell);
 var room = rooms.create(alice, "Gardening");
 room.post(alice, "Which roses?");
 var same = rooms.room(room.roomID());   // null if not held
@@ -231,7 +231,8 @@ replicates the public social state of its recent authors, as the
 
 Members who cannot connect to each other, such as two people behind home routers,
 need a node they can both reach that has joined the room. Run one with
-`convex p2p start --room <id>`.
+`convex p2p start --room <id>`. The desktop app's
+[Social](../../convex-gui/README.md#social) window works with the same rooms.
 
 Neither the size of a room nor who posts in it is limited, so treat this as
 experimental on an open network.

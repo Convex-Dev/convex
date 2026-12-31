@@ -66,13 +66,21 @@ final class SocialReplicationPolicy {
 		this.joined=joined;
 		Regions apps=regions.create(Keywords.APP,(AForkableCursor<Index<Keyword,ACell>> region) -> new Regions(region));
 		rooms=apps.create(PublicRooms.KEY,(AForkableCursor<Index<Blob,AHashMap<Keyword,ACell>>> region) ->
-			new PublicRooms(region,authorizer,clock));
+			new PublicRooms(region,roomAuthors(authorizer),clock));
 		social=regions.create(Social.KEY_SOCIAL,(AForkableCursor<AHashMap<ACell,SignedData<Index<Keyword,ACell>>>> region) ->
 			Social.connect(region,authorizer,
 				(owner,value) -> {
 					AKeyPair key=localSigners.get(owner);
 					return key==null?null:key.signData(value);
 				},clock));
+	}
+
+	/**
+	 * Verifies authors in public rooms: a {@code did:key} names the key that controls it, so
+	 * its hosted identities can post on any node, as {@link Room} allows by default.
+	 */
+	static DIDKeyAuthorizer roomAuthors(DIDKeyAuthorizer authorizer) {
+		return (did,key) -> DIDKeyAuthorizer.HOSTED.safeAuthorises(did,key) || authorizer.authorises(did,key);
 	}
 
 	/** Shared multi-DID authoring view; key rotation is observed by existing user views. */

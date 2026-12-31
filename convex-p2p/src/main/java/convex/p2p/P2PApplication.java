@@ -97,7 +97,8 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	 * The optional node key identifies this node's record. The P2P signer can
 	 * independently serve several public-key owners, even without a node key.
 	 * The supplied root selects the regions it merges. Its social owners and the authors
-	 * in its public rooms are verified with this same DID authoriser. Root delivery is a relay:
+	 * in its public rooms are verified with this same DID authoriser, and rooms accept
+	 * hosted {@code did:key} authors too. Root delivery is a relay:
 	 * domain components own any synthesis requiring a fresh signature.
 	 */
 	public static P2PApplication connect(KeyedLattice lattice,LatticeHost<Index<Keyword,ACell>> host,
@@ -108,7 +109,7 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 		}
 		ALattice<?> bundled=lattice.path(Keywords.APP);
 		if (bundled instanceof KeyedLattice apps && apps.path(PublicRooms.KEY)!=null) {
-			lattice=lattice.addLattice(Keywords.APP,apps.addLattice(PublicRooms.KEY,PublicRooms.lattice(didAuthorizer)));
+			lattice=lattice.addLattice(Keywords.APP,apps.addLattice(PublicRooms.KEY,PublicRooms.lattice(SocialReplicationPolicy.roomAuthors(didAuthorizer))));
 		}
 		return new P2PApplication(lattice,host,ownKey,signer,clock,didAuthorizer);
 	}
@@ -229,6 +230,11 @@ public class P2PApplication extends ALatticeApplication<Index<Keyword,ACell>> {
 	Index<Keyword,ACell> project(Index<Keyword,ACell> root) {
 		Index<Keyword,ACell> wanted=socialPolicy.projectRoot(root);
 		return (wanted==null)?null:wanted.dissoc(LocalLattice.KEY_LOCAL);
+	}
+
+	/** The social users this node holds. Reading needs no key; only registered local users can write. */
+	public Social social() {
+		return policy().social();
 	}
 
 	/** Registers a local {@code did:key} social user and returns the shared social component. */
